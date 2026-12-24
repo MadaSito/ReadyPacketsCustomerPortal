@@ -5,8 +5,10 @@
 import { and, asc, count, desc, eq, inArray, or } from "drizzle-orm";
 import { conflict, DomainError, notFound, validation } from "../../core/errors.js";
 import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
-import { ulid } from "../../core/ids.js";
+import { ulid, ULID_PATTERN } from "../../core/ids.js";
+import { getRequestContext } from "../../core/requestContext.js";
 import { ATTRIBUTE_STRING_RE } from "../audit/envelope.js";
+
 import { scanValue } from "../../observability/redact.js";
 import type { ActorCheck } from "./actor.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -35,6 +37,27 @@ import {
   type WorkflowIssue,
   type WorkflowLayout,
 } from "./workflowDesign.js";
+
+/** S27-24: workflow issue codes are UPPER_SNAKE; anything else is left out of the audit attribute. */
+const ISSUE_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+/**
+ * S27-24 (LD-27-29): the closed set of publishDraft refusals audited as `workflow.publish.denied`. Anything else
+ * (STALE_VERSION, WORKFLOW_DRAFT_NOT_FOUND, WORKFLOW_NOT_FOUND, session/infrastructure errors) is rethrown unchanged
+ * without this event.
+ */
+export const PUBLISH_DENIED_REASON_CODES: ReadonlySet<string> = new Set([
+  "WORKFLOW_DRAFT_INVALID",
+  "ACTOR_NOT_AUTHORIZED",
+  "ACTOR_UNVERIFIABLE",
+  "ACCOUNT_STEP_PENDING",
+  "STEP_UP_REQUIRED",
+  "WORKFLOW_RULES_DISABLED",
+  "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+  "STAGE_TARGETS_UNCHECKED",
+  "WORKFLOW_KEY_TAKEN",
+  "WORKFLOW_CHANGED_SINCE_DRAFT",
+]);
 
 export interface WorkflowDeps {
   db: Db;
@@ -384,6 +407,62 @@ export function createWorkflowService(deps: WorkflowDeps) {
       restoredFromVersionNumber = source?.n ?? null;
     }
     return { workflowPublicId, baseVersionNumber, restoredFromVersionNumber };
+  }
+
+  /**
+   * S27-24 (LD-27-29): `workflow.publish.denied` for a publish refused with a reason in PUBLISH_DENIED_REASON_CODES.
+   * Written outside the (rolled-back) publish transaction, like the other refusals in this module; the refusal stands
+   * even if the write fails. Recorded only when the request context carries the authenticated session of the same
+   * principal, so the event can never be written without a session. The draft id is the resource only when the draft
+   * was already loaded for that principal (`loadedDraftPublicId`), otherwise none: actor refusals happen before the
+   * lookup and must not reveal whether a draft exists. Codes only: for WORKFLOW_DRAFT_INVALID the distinct issue codes
+   * (sorted, joined while they fit one attribute) and their count, never messages, paths, labels or draft content.
+   * The request's correlation comes from the audit emitter's context.
+   */
+  async function auditPublishDenied(principal: SessionPrincipal, loadedDraftPublicId: string | null, error: DomainError): Promise<void> {
+    if (!PUBLISH_DENIED_REASON_CODES.has(error.reasonCode)) return;
+    const sessionActor = getRequestContext()?.actor;
+    if (!sessionActor || sessionActor.userId !== principal.userId || sessionActor.sessionId !== principal.sessionId) return;
+    const draftPublicId = loadedDraftPublicId !== null && ULID_PATTERN.test(loadedDraftPublicId) ? loadedDraftPublicId : null;
+    const isInvalid = error.reasonCode === "WORKFLOW_DRAFT_INVALID";
+    const listed = isInvalid && Array.isArray(error.details?.issueCodes) ? (error.details.issueCodes as readonly unknown[]) : [];
+    const codes = [...new Set(listed.filter((code): code is string => typeof code === "string" && ISSUE_CODE_RE.test(code)))].sort();
+    const kept: string[] = [];
+    for (const code of codes) {
+      const joined = [...kept, code].join(",");
+      if (joined.length > 128 || !ATTRIBUTE_STRING_RE.test(joined) || scanValue(joined).hits.length > 0) break;
+      kept.push(code);
+    }
+    try {
+      let workflowPublicId = "none";
+      if (draftPublicId !== null) {
+        const [draft] = await deps.db
+          .select({ workflowPublicId: orderWorkflows.publicId })
+          .from(orderWorkflowDrafts)
+          .innerJoin(orderWorkflows, eq(orderWorkflows.id, orderWorkflowDrafts.workflowId))
+          .where(eq(orderWorkflowDrafts.publicId, draftPublicId))
+          .limit(1);
+        workflowPublicId = draft?.workflowPublicId ?? "none";
+      }
+      await deps.audit.record({
+        category: "admin",
+        eventName: "workflow.publish.denied",
+        action: "publish",
+        outcome: "denied",
+        severity: "WARN",
+        reasonCode: error.reasonCode,
+        actor: { userId: principal.userId, role: principal.role },
+        resource: { type: "order_workflow_draft", publicId: draftPublicId },
+        attributes: {
+          workflow_public_id: workflowPublicId,
+          ...(kept.length > 0 ? { issue_codes: kept.join(",") } : {}),
+          ...(isInvalid && (kept.length < codes.length || codes.length < new Set(listed).size) ? { issue_codes_truncated: true } : {}),
+        },
+        ...(isInvalid ? { safeCounts: { issues: listed.length } } : {}),
+      });
+    } catch {
+      // The publish is refused regardless; nothing was written that needs audit atomicity.
+    }
   }
 
   const staleDraft = () => conflict("STALE_VERSION", "This draft was changed by someone else. Reload and try again.");
@@ -923,128 +1002,137 @@ export function createWorkflowService(deps: WorkflowDeps) {
         acknowledgedDisabledGates?: string[];
       },
     ) {
-      return deps.db.transaction(async (tx) => {
-        await assertDesigner(principal, tx, true);
-        const row = await loadDraftRow(tx, input.draftId, true);
-        if (row.version !== input.expectedVersion) throw staleDraft();
-        const draft = draftDefinitionSchema.parse(row.definition);
-        const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
-        const issues = await assertPublishable(draft, tx, stageKeyLineage);
-        const definition = toPublishable(draft);
-        await assertRulesAllowed(definition, tx);
-        // Increment 27 (H-27a.3, N-27r, L-27ap): disabling a phase with a payment trigger, policy acknowledgement,
-        // staff review gate, or definition-level acceptanceGate requires explicit admin acknowledgement.
-        // Fail closed on stage parse failure so malformed stages can never bypass acknowledgement.
-        const disabledGated = disabledGatedStageKeysForPublish(definition);
-        if (disabledGated.length > 0) {
-          const acked = new Set(input.acknowledgedDisabledGates ?? []);
-          const missing = disabledGated.filter((key) => !acked.has(key));
-          if (missing.length > 0) {
-            throw validation(
-              "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
-              `Confirm disabling gated phase${missing.length === 1 ? "" : "s"} (${missing.join(", ")}) before publishing.`,
-              {
-                disabledGatedStages: disabledGated,
-                unacknowledgedDisabledGates: missing,
-              },
-            );
+      // S27-24: set only once the draft row was loaded for this (re-validated) principal.
+      let loadedDraftPublicId: string | null = null;
+      try {
+        return await deps.db.transaction(async (tx) => {
+          await assertDesigner(principal, tx, true);
+          const row = await loadDraftRow(tx, input.draftId, true);
+          loadedDraftPublicId = row.publicId;
+          if (row.version !== input.expectedVersion) throw staleDraft();
+          const draft = draftDefinitionSchema.parse(row.definition);
+          const stageKeyLineage = await loadStageKeyLineage(tx, row.workflowId, [row.baseVersionId, row.restoredFromVersionId]);
+          const issues = await assertPublishable(draft, tx, stageKeyLineage);
+          const definition = toPublishable(draft);
+          await assertRulesAllowed(definition, tx);
+          // Increment 27 (H-27a.3, N-27r, L-27ap): disabling a phase with a payment trigger, policy acknowledgement,
+          // staff review gate, or definition-level acceptanceGate requires explicit admin acknowledgement.
+          // Fail closed on stage parse failure so malformed stages can never bypass acknowledgement.
+          const disabledGated = disabledGatedStageKeysForPublish(definition);
+          if (disabledGated.length > 0) {
+            const acked = new Set(input.acknowledgedDisabledGates ?? []);
+            const missing = disabledGated.filter((key) => !acked.has(key));
+            if (missing.length > 0) {
+              throw validation(
+                "STAGE_DISABLED_GATE_UNACKNOWLEDGED",
+                `Confirm disabling gated phase${missing.length === 1 ? "" : "s"} (${missing.join(", ")}) before publishing.`,
+                {
+                  disabledGatedStages: disabledGated,
+                  unacknowledgedDisabledGates: missing,
+                },
+              );
+            }
           }
-        }
-        let extraWarningsCount = 0;
-        if (definition.stages?.length) {
-          // Fail closed: a format-3 publish needs the target checks wired.
-          if (!deps.checkStageTargets) throw validation("STAGE_TARGETS_UNCHECKED", "Phase targets could not be checked. Try again later.");
-          const targetWarnings = (await deps.checkStageTargets(definition.stages, tx)) ?? [];
-          const policyIssues = await stagePolicyIssues(deps, definition.stages, tx);
-          const blockingPolicyIssues = policyIssues.filter((issue) => issue.severity === "error");
-          if (blockingPolicyIssues.length)
-            throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
-              issues: blockingPolicyIssues.map((issue) => issue.message),
-              issuePaths: blockingPolicyIssues.map((issue) => issue.path),
-              issueCodes: blockingPolicyIssues.map((issue) => issue.code),
-            });
-          extraWarningsCount = targetWarnings.length + policyIssues.length;
-        }
-        const layout = pruneLayout(row.layout ? layoutSchema.parse(row.layout) : null, draft);
-        const [hasDefault] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.isDefault, true)).limit(1);
-        let workflowRow: typeof orderWorkflows.$inferSelect;
-        let versionNumber: number;
-        if (row.workflowId !== null) {
-          const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.id, row.workflowId)).limit(1).for("update");
-          if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
-          if (workflow.currentVersionId !== row.baseVersionId)
-            throw conflict("WORKFLOW_CHANGED_SINCE_DRAFT", "A newer version of this workflow was published after this draft was started. Discard the draft and start again from the current version.");
-          workflowRow = workflow;
-          const [latest] = await tx
-            .select({ n: orderWorkflowVersions.versionNumber })
-            .from(orderWorkflowVersions)
-            .where(eq(orderWorkflowVersions.workflowId, workflow.id))
-            .orderBy(desc(orderWorkflowVersions.versionNumber))
-            .limit(1);
-          versionNumber = (latest?.n ?? 0) + 1;
-        } else {
-          const [taken] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.workflowKey, row.workflowKey)).limit(1);
-          if (taken) throw conflict("WORKFLOW_KEY_TAKEN", "A workflow with that key already exists.");
-          const publicId = ulid(deps.clock.now().getTime());
-          await tx.insert(orderWorkflows).values({ publicId, workflowKey: row.workflowKey, name: row.name, isDefault: false });
-          const [created] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, publicId)).limit(1);
-          workflowRow = created!;
-          versionNumber = 1;
-        }
-        // The first published workflow becomes the default so new orders never fall back to the standard silently.
-        const makeDefault = input.makeDefault || !hasDefault;
-        const versionId = await insertVersion(tx, workflowRow.id, versionNumber, definition, principal.userId);
-        await tx.insert(orderWorkflowVersionLayouts).values({ versionId, layout, changeNote: input.changeNote ?? null, createdAt: deps.clock.now() });
-        if (makeDefault) await tx.update(orderWorkflows).set({ isDefault: false }).where(eq(orderWorkflows.isDefault, true));
-        await tx
-          .update(orderWorkflows)
-          .set({ name: row.name, currentVersionId: versionId, isDefault: makeDefault || workflowRow.isDefault, version: workflowRow.version + 1 })
-          .where(and(eq(orderWorkflows.id, workflowRow.id), eq(orderWorkflows.version, workflowRow.version)));
-        let restoredFromVersionNumber: number | null = null;
-        if (row.restoredFromVersionId !== null) {
-          const [source] = await tx.select({ n: orderWorkflowVersions.versionNumber }).from(orderWorkflowVersions).where(eq(orderWorkflowVersions.id, row.restoredFromVersionId)).limit(1);
-          restoredFromVersionNumber = source?.n ?? null;
-        }
-        await tx.delete(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.id, row.id));
-        // L-27ax: always record acknowledged disabled-gate count in safeCounts; emit the comma-joined key list only
-        // when it fits ATTRIBUTE_STRING_RE (<= 128 chars) and passes scanValue, otherwise flag truncation explicitly.
-        const ackJoined = disabledGated.join(",");
-        const ackListSafe =
-          disabledGated.length > 0 &&
-          ackJoined.length <= 128 &&
-          ATTRIBUTE_STRING_RE.test(ackJoined) &&
-          scanValue(ackJoined).hits.length === 0;
-        await deps.audit.record(
-          {
-            category: "admin",
-            eventName: "workflow.changed",
-            action: "publish",
-            outcome: "completed",
-            actor: { userId: principal.userId, role: principal.role },
-            resource: { type: "order_workflow", publicId: workflowRow.publicId },
-            attributes: {
-              version_number: versionNumber,
-              make_default: makeDefault,
-              source: row.source,
-              draft_id: row.publicId,
-              warnings: issues.length + extraWarningsCount,
-              ...(restoredFromVersionNumber !== null ? { restored_from_version_number: restoredFromVersionNumber } : {}),
-              ...(disabledGated.length > 0
-                ? ackListSafe
-                  ? { acknowledged_disabled_gates: ackJoined }
-                  : { acknowledged_disabled_gates_truncated: true }
-                : {}),
+          let extraWarningsCount = 0;
+          if (definition.stages?.length) {
+            // Fail closed: a format-3 publish needs the target checks wired.
+            if (!deps.checkStageTargets) throw validation("STAGE_TARGETS_UNCHECKED", "Phase targets could not be checked. Try again later.");
+            const targetWarnings = (await deps.checkStageTargets(definition.stages, tx)) ?? [];
+            const policyIssues = await stagePolicyIssues(deps, definition.stages, tx);
+            const blockingPolicyIssues = policyIssues.filter((issue) => issue.severity === "error");
+            if (blockingPolicyIssues.length)
+              throw validation("WORKFLOW_DRAFT_INVALID", "Fix the problems listed before publishing.", {
+                issues: blockingPolicyIssues.map((issue) => issue.message),
+                issuePaths: blockingPolicyIssues.map((issue) => issue.path),
+                issueCodes: blockingPolicyIssues.map((issue) => issue.code),
+              });
+            extraWarningsCount = targetWarnings.length + policyIssues.length;
+          }
+          const layout = pruneLayout(row.layout ? layoutSchema.parse(row.layout) : null, draft);
+          const [hasDefault] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.isDefault, true)).limit(1);
+          let workflowRow: typeof orderWorkflows.$inferSelect;
+          let versionNumber: number;
+          if (row.workflowId !== null) {
+            const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.id, row.workflowId)).limit(1).for("update");
+            if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+            if (workflow.currentVersionId !== row.baseVersionId)
+              throw conflict("WORKFLOW_CHANGED_SINCE_DRAFT", "A newer version of this workflow was published after this draft was started. Discard the draft and start again from the current version.");
+            workflowRow = workflow;
+            const [latest] = await tx
+              .select({ n: orderWorkflowVersions.versionNumber })
+              .from(orderWorkflowVersions)
+              .where(eq(orderWorkflowVersions.workflowId, workflow.id))
+              .orderBy(desc(orderWorkflowVersions.versionNumber))
+              .limit(1);
+            versionNumber = (latest?.n ?? 0) + 1;
+          } else {
+            const [taken] = await tx.select({ id: orderWorkflows.id }).from(orderWorkflows).where(eq(orderWorkflows.workflowKey, row.workflowKey)).limit(1);
+            if (taken) throw conflict("WORKFLOW_KEY_TAKEN", "A workflow with that key already exists.");
+            const publicId = ulid(deps.clock.now().getTime());
+            await tx.insert(orderWorkflows).values({ publicId, workflowKey: row.workflowKey, name: row.name, isDefault: false });
+            const [created] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, publicId)).limit(1);
+            workflowRow = created!;
+            versionNumber = 1;
+          }
+          // The first published workflow becomes the default so new orders never fall back to the standard silently.
+          const makeDefault = input.makeDefault || !hasDefault;
+          const versionId = await insertVersion(tx, workflowRow.id, versionNumber, definition, principal.userId);
+          await tx.insert(orderWorkflowVersionLayouts).values({ versionId, layout, changeNote: input.changeNote ?? null, createdAt: deps.clock.now() });
+          if (makeDefault) await tx.update(orderWorkflows).set({ isDefault: false }).where(eq(orderWorkflows.isDefault, true));
+          await tx
+            .update(orderWorkflows)
+            .set({ name: row.name, currentVersionId: versionId, isDefault: makeDefault || workflowRow.isDefault, version: workflowRow.version + 1 })
+            .where(and(eq(orderWorkflows.id, workflowRow.id), eq(orderWorkflows.version, workflowRow.version)));
+          let restoredFromVersionNumber: number | null = null;
+          if (row.restoredFromVersionId !== null) {
+            const [source] = await tx.select({ n: orderWorkflowVersions.versionNumber }).from(orderWorkflowVersions).where(eq(orderWorkflowVersions.id, row.restoredFromVersionId)).limit(1);
+            restoredFromVersionNumber = source?.n ?? null;
+          }
+          await tx.delete(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.id, row.id));
+          // L-27ax: always record acknowledged disabled-gate count in safeCounts; emit the comma-joined key list only
+          // when it fits ATTRIBUTE_STRING_RE (<= 128 chars) and passes scanValue, otherwise flag truncation explicitly.
+          const ackJoined = disabledGated.join(",");
+          const ackListSafe =
+            disabledGated.length > 0 &&
+            ackJoined.length <= 128 &&
+            ATTRIBUTE_STRING_RE.test(ackJoined) &&
+            scanValue(ackJoined).hits.length === 0;
+          await deps.audit.record(
+            {
+              category: "admin",
+              eventName: "workflow.changed",
+              action: "publish",
+              outcome: "completed",
+              actor: { userId: principal.userId, role: principal.role },
+              resource: { type: "order_workflow", publicId: workflowRow.publicId },
+              attributes: {
+                version_number: versionNumber,
+                make_default: makeDefault,
+                source: row.source,
+                draft_id: row.publicId,
+                warnings: issues.length + extraWarningsCount,
+                ...(restoredFromVersionNumber !== null ? { restored_from_version_number: restoredFromVersionNumber } : {}),
+                ...(disabledGated.length > 0
+                  ? ackListSafe
+                    ? { acknowledged_disabled_gates: ackJoined }
+                    : { acknowledged_disabled_gates_truncated: true }
+                  : {}),
+              },
+              safeCounts: {
+                states: definition.states.length,
+                transitions: definition.transitions.length,
+                ...(disabledGated.length > 0 ? { acknowledged_disabled_gates: disabledGated.length } : {}),
+              },
             },
-            safeCounts: {
-              states: definition.states.length,
-              transitions: definition.transitions.length,
-              ...(disabledGated.length > 0 ? { acknowledged_disabled_gates: disabledGated.length } : {}),
-            },
-          },
-          tx,
-        );
-        return { workflowPublicId: workflowRow.publicId, versionNumber, isDefault: makeDefault || workflowRow.isDefault };
-      });
+            tx,
+          );
+          return { workflowPublicId: workflowRow.publicId, versionNumber, isDefault: makeDefault || workflowRow.isDefault };
+        });
+      } catch (error) {
+        // S27-24 (LD-27-29): a refusal in the closed set is audited after the transaction rolled back (never through it).
+        if (error instanceof DomainError) await auditPublishDenied(principal, loadedDraftPublicId, error);
+        throw error;
+      }
     },
 
     /**

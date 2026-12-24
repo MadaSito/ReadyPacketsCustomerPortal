@@ -30,7 +30,7 @@ export interface SiemCatalogueEntry {
   readonly withheldLocalKeys: readonly string[];
   /** True when eligible for outbound SIEM delivery when destination category + minSeverity match. */
   readonly forwardable: boolean;
-  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23" | "24" | "26";
+  readonly increment: "baseline" | "05" | "06" | "07" | "08" | "09" | "10" | "12" | "13" | "14" | "17" | "18" | "19" | "20" | "21" | "22" | "23" | "24" | "26" | "27";
 }
 
 /**
@@ -2382,6 +2382,19 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     withheldLocalKeys: [],
     forwardable: true,
     increment: "21",
+  },
+  {
+    eventName: "workflow.publish.denied",
+    category: "admin",
+    defaultSeverity: "WARN",
+    resourceType: "order_workflow_draft",
+    description:
+      "S27-24 (LD-27-29): an administrator's workflow draft publish was refused (closed reason_code set: draft invalid, actor re-check, rules off, unacknowledged disabled gate, targets unchecked, key taken, changed since draft); issue count forwarded; issue codes and the workflow id local only; never draft content, labels or messages.",
+    forwardedAttributes: [],
+    forwardedSafeCounts: ["issues"],
+    withheldLocalKeys: ["issue_codes", "issue_codes_truncated", "workflow_public_id"],
+    forwardable: true,
+    increment: "27",
   },
   {
     eventName: "file.customer_version.changed",
