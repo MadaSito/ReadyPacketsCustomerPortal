@@ -383,4 +383,75 @@ describe("audit envelope safeCounts filtering", () => {
     expect(oovProjected.attributes).toEqual({});
     expect(oovProjected.dropped_attributes).toBe(3);
   });
+
+  it("L-A2: preserves 64-hex SHA-256 digest on workflow transfer audit events in local, external, and SIEM projections while rejecting non-hex values", async () => {
+    const { buildEnvelope, projectForExternal, sanitiseAttribute } = await import("./envelope.js");
+    const { projectAuditEnvelopeForSiem } = await import("../siem/projection.js");
+    const cryptoStub = { pseudonym: () => "a".repeat(32) };
+    const ctx = {
+      eventId: "01JD0000000000000000000122",
+      observedAt: new Date("2026-12-23T17:00:00.000Z"),
+      durability: "durable" as const,
+      crypto: cryptoStub,
+      request: undefined,
+      config: { serviceName: "readypackets-test", installationId: "inst-test", releaseRef: "test", deploymentProfile: "development" },
+    };
+    const validDigest = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+
+    for (const [eventName, action, extraAttrs] of [
+      ["workflow.exported", "export", {}],
+      ["workflow.import_previewed", "preview", { digest_matches: true }],
+      ["workflow.imported", "import", {}],
+    ] as const) {
+      const env = buildEnvelope(
+        {
+          category: "business",
+          eventName,
+          action,
+          outcome: "completed",
+          attributes: { digest: validDigest, ...extraAttrs },
+        },
+        ctx,
+      );
+      expect(env.dropped_attributes).toBe(0);
+      expect(env.attributes.digest).toBe(validDigest);
+
+      const ext = projectForExternal(env);
+      expect(ext.dropped_attributes).toBe(0);
+      expect(ext.attributes.digest).toBe(validDigest);
+
+      const siem = projectAuditEnvelopeForSiem(env, projectForExternal as never);
+      expect(siem.dropped_attributes).toBe(0);
+      expect(siem.attributes.digest).toBe(validDigest);
+    }
+
+    for (const bad of [
+      "9F86D081884C7D659A2FEAA0C55AD015A3BF4F1B2B0B822CD15D6C15B0F00A08", // uppercase
+      "abc123", // too short
+      "a".repeat(63),
+      "a".repeat(65),
+      "prefix_1234567890abcdef1234567890abcdef",
+      "not-a-digest",
+      12345,
+      true,
+    ]) {
+      expect(sanitiseAttribute("digest", bad)).toBeUndefined();
+    }
+
+    // Tampered non-64-hex digest on an already-constructed envelope is still withheld on external & SIEM projection.
+    const tampered = {
+      ...buildEnvelope(
+        { category: "business", eventName: "workflow.exported", action: "export", outcome: "completed", attributes: { digest: validDigest } },
+        ctx,
+      ),
+      attributes: { digest: "not-a-sha256-hex" },
+    };
+    const tamperedExt = projectForExternal(tampered);
+    expect(tamperedExt.attributes.digest).toBeUndefined();
+    expect(tamperedExt.dropped_attributes).toBe(1);
+
+    const tamperedSiem = projectAuditEnvelopeForSiem(tampered, projectForExternal as never);
+    expect(tamperedSiem.attributes.digest).toBeUndefined();
+    expect(tamperedSiem.dropped_attributes).toBe(1);
+  });
 });

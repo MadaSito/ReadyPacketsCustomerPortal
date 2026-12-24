@@ -180,6 +180,18 @@ const workflowsAdmin = router({
     .use(requireCapability("workflows.manage"))
     .input(z.strictObject({ versionId: id }))
     .query(({ ctx, input }) => ctx.services.orders.workflows.getVersion(input.versionId)),
+  /**
+   * Increment 27 (§6.6, C10, L-27d, N-27t): read-only phase comparison. Full administrator with workflows.manage, and
+   * its own rate-limit budget (the diff re-serialises on its truncation path). No audit until Increment 34 (N-27j).
+   */
+  compareVersions: adminProcedure
+    .use(requireCapability("workflows.manage"))
+    .meta({ rateLimit: "expensive" })
+    .input(
+      z.strictObject({ workflowId: id, fromVersionId: id, toVersionId: id.optional(), toDraftId: id.optional() })
+        .refine((value) => (value.toVersionId === undefined) !== (value.toDraftId === undefined), { message: "Choose exactly one version or draft to compare with." }),
+    )
+    .query(({ ctx, input }) => ctx.services.orders.workflows.compareVersions(input)),
   /** Increment 21 (R15): a draft of the workflow from an older published version (publish re-validates). */
   restoreVersion: adminProcedure
     .use(requireCapability("workflows.manage"))
@@ -221,16 +233,24 @@ const workflowsAdmin = router({
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.saveDraft(ctx.session, input)),
     validate: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ definition: z.unknown() }))
+      .input(z.strictObject({ definition: z.unknown(), draftId: id.optional(), workflowId: id.optional() }))
       // A mutation only so the body travels in POST (no writes, no audit).
-      .mutation(({ ctx, input }) => ctx.services.orders.workflows.validate(input.definition)),
+      .mutation(({ ctx, input }) => ctx.services.orders.workflows.validate(input.definition, { draftId: input.draftId, workflowId: input.workflowId })),
     discard: adminProcedure
       .use(requireCapability("workflows.manage"))
       .input(z.strictObject({ draftId: id, expectedVersion: version }))
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.discardDraft(ctx.session, input)),
     publish: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ draftId: id, expectedVersion: version, makeDefault: z.boolean(), changeNote: nfc(0, 500).optional() }))
+      .input(
+        z.strictObject({
+          draftId: id,
+          expectedVersion: version,
+          makeDefault: z.boolean(),
+          changeNote: nfc(0, 500).optional(),
+          acknowledgedDisabledGates: z.array(stageKeySchema).max(50).optional(),
+        }),
+      )
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.publishDraft(ctx.session, input)),
   }),
 });

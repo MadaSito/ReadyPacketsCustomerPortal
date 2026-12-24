@@ -8,8 +8,20 @@
  * Data only: no code, scripts, expressions or URLs.
  */
 import { z } from "zod";
+import { validation } from "../../core/errors.js";
 import { fallbackStatusCatalogLookup, orderStatusColorSchema, type OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
-import { deriveStages, MAX_STAGES, stageAutoAcceptIssues, stageCustomerSubmits, validateStages, WORKFLOW_MARKUP_MESSAGE, WORKFLOW_MARKUP_RE, workflowStagesSchema } from "../../../shared/workflowStages.js";
+import {
+  deriveStages,
+  findDisabledGatedStages,
+  MAX_STAGES,
+  stageAutoAcceptIssues,
+  stageCustomerSubmits,
+  validateDisabledStages,
+  validateStages,
+  WORKFLOW_MARKUP_MESSAGE,
+  WORKFLOW_MARKUP_RE,
+  workflowStagesSchema,
+} from "../../../shared/workflowStages.js";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import { ORDER_FOLDER_SEGMENTS_MAX } from "../../../shared/orderFolderPlan.js";
 import {
@@ -152,9 +164,113 @@ function stateName(state: { key: string; label: string }, index: number): string
   return label ? `Status ${index + 1} (“${label}”)` : `Status ${index + 1}`;
 }
 
+export interface StageKeyLineageContext {
+  /** All stage keys ever published across any version of this workflow. */
+  historicalKeys: ReadonlySet<string>;
+  /**
+   * Stage keys still live in the lineage of this edit or import (e.g. `baseVersionKeys ∪ restoredFromVersionKeys`
+   * for drafts, or `latestPublishedKeys` for imports onto an existing workflow).
+   * A key in `historicalKeys` absent from `allowedLineageKeys` is retired and may not be reused.
+   */
+  allowedLineageKeys: ReadonlySet<string>;
+}
+
+/**
+ * Increment 27 (§6.1 / §6.2 / §11.2, STAGE_KEY_RETIRED_REUSE):
+ * Pure lineage checker: refuses reusing any stage key that appeared in an earlier published version of the
+ * same workflow and is absent from `allowedLineageKeys`.
+ */
+export function validateStageKeyLineage(
+  definition: Pick<WorkflowDraftDefinition, "stages">,
+  lineage: StageKeyLineageContext,
+): WorkflowIssue[] {
+  if (!definition.stages?.length || lineage.historicalKeys.size === 0) return [];
+  const issues: WorkflowIssue[] = [];
+  definition.stages.forEach((raw, index) => {
+    if (!raw || typeof raw !== "object" || typeof (raw as { key?: unknown }).key !== "string") return;
+    const key = (raw as { key: string }).key.trim();
+    if (!key) return;
+    if (lineage.historicalKeys.has(key) && !lineage.allowedLineageKeys.has(key)) {
+      issues.push({
+        severity: "error",
+        code: "STAGE_KEY_RETIRED_REUSE",
+        path: `stages.${index}.key`,
+        message: `Phase key “${key}” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.`,
+      });
+    }
+  });
+  return issues;
+}
+
+/** Increment 27 (N-27an): maximum retired stage keys returned on `drafts.get` / `drafts.save` for client key generators. */
+export const MAX_RETIRED_STAGE_KEYS = 200;
+
+/**
+ * Increment 27 (N-27an): sorted, capped list of retired stage keys (historical minus allowed lineage)
+ * so Studio "Add phase" / "Clone phase" key generators avoid retired keys the admin never typed.
+ */
+export function retiredStageKeysFromLineage(
+  lineage?: StageKeyLineageContext,
+  cap = MAX_RETIRED_STAGE_KEYS,
+): string[] {
+  if (!lineage || lineage.historicalKeys.size === 0) return [];
+  const retired: string[] = [];
+  for (const key of lineage.historicalKeys) {
+    if (!lineage.allowedLineageKeys.has(key)) retired.push(key);
+  }
+  retired.sort();
+  return retired.length > cap ? retired.slice(0, cap) : retired;
+}
+
+/**
+ * Increment 27 (H-27a.3, N-27r): returns sorted, deduplicated keys of disabled phases that carry a payment
+ * trigger, policy acknowledgement, staff review gate, or definition-level `acceptanceGates` entry whose
+ * `point.stepKey` belongs to that disabled phase's `statusKeys`. Delegates directly to `shared/workflowStages.ts`'s
+ * `findDisabledGatedStages`. Lenient (returns `[]` on parse failure) for non-publish inspection callers.
+ */
+export function disabledGatedStageKeys(
+  definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
+): string[] {
+  if (!definition.stages?.length) return [];
+  const parsed = workflowStagesSchema.safeParse(definition.stages);
+  if (!parsed.success) return [];
+  const found = findDisabledGatedStages({
+    stages: parsed.data,
+    acceptanceGates: definition.acceptanceGates,
+  });
+  return [...new Set(found.map((info) => info.key))].sort();
+}
+
+/**
+ * Increment 27 (L-27ap): fail-closed variant for `publishDraft`. If `definition.stages` fails
+ * `workflowStagesSchema.safeParse`, throws a `VALIDATION` error instead of returning `[]` so a
+ * malformed stage definition can never bypass the disabled-gate acknowledgement check on publish.
+ */
+export function disabledGatedStageKeysForPublish(
+  definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
+): string[] {
+  if (!definition.stages?.length) return [];
+  const parsed = workflowStagesSchema.safeParse(definition.stages);
+  if (!parsed.success) {
+    throw validation(
+      "INVALID_WORKFLOW_DRAFT",
+      "Workflow phases failed validation; disabled-phase gate acknowledgement cannot be bypassed.",
+    );
+  }
+  const found = findDisabledGatedStages({
+    stages: parsed.data,
+    acceptanceGates: definition.acceptanceGates,
+  });
+  return [...new Set(found.map((info) => info.key))].sort();
+}
+
 export interface ValidateDraftOptions {
   /** Optional status key -> category map from the live status catalogue so custom `done` / `canceled` statuses are caught too. */
   statusCategories?: ReadonlyMap<string, OrderStatusCategory>;
+  /** Increment 27: optional stage-key lineage context for this workflow (retired keys cannot be reused). */
+  stageKeyLineage?: StageKeyLineageContext;
+  /** True when the production webhooks feature flag (`integrations.production`) is enabled. */
+  productionEnabled?: boolean;
 }
 
 /** Every issue, in a stable order (states, then transitions, then whole-workflow checks). Pure. */
@@ -273,7 +389,12 @@ export function validateDraft(definition: WorkflowDraftDefinition, options?: Val
       warn("NO_CUSTOMER_NOTICE", "transitions", "No transition notifies the customer. Customers will only see changes when they open the order.");
   }
   validateRules(definition, firstIndexByKey, error, warn);
-  validateDraftStages(definition, firstIndexByKey, error, warn);
+  validateDraftStages(definition, firstIndexByKey, error, warn, options?.productionEnabled === true);
+  if (options?.stageKeyLineage) {
+    for (const issue of validateStageKeyLineage(definition, options.stageKeyLineage)) {
+      issues.push(issue);
+    }
+  }
   return issues;
 }
 
@@ -503,6 +624,7 @@ function validateDraftStages(
   statusIndex: Map<string, number>,
   error: (code: string, path: string, message: string) => void,
   warn: (code: string, path: string, message: string) => void,
+  productionEnabled = false,
 ) {
   const raw = definition.stages;
   if (raw === undefined) return;
@@ -526,6 +648,16 @@ function validateDraftStages(
   for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()), terminal)) error(issue.code, issue.path.join("."), issue.message);
   const transitions = definition.transitions.map((t) => ({ from: t.from.trim(), to: t.to.trim(), allowedBy: t.allowedBy }));
   for (const issue of stageAutoAcceptIssues(parsed.data, transitions)) error(issue.code, issue.path.join("."), issue.message);
+  // Increment 27 (H-27a.1, H-27a.2): disabled phases must be absent from the published status graph.
+  const initialState = definition.states.find((state) => state.kind === "initial")?.key.trim() ?? null;
+  for (const issue of validateDisabledStages({
+    stages: parsed.data,
+    transitions: transitions.map(({ from, to }) => ({ from, to })),
+    initialState,
+    terminalKeys: terminal,
+  })) {
+    error(issue.code, issue.path.join("."), issue.message);
+  }
   // Review L-A: team acceptance only applies to phases the customer submits; elsewhere it has no effect.
   parsed.data.forEach((stage, index) => {
     if (WORKFLOW_MARKUP_RE.test(stage.staffLabel))
@@ -535,6 +667,16 @@ function validateDraftStages(
     if (stage.adminTasks.includes("review_submission") && !stageCustomerSubmits(stage))
       warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, "Team acceptance only applies to phases the customer submits, so it has no effect on this phase.");
   });
+  if (
+    productionEnabled &&
+    !parsed.data.some((stage) => stage.disabled !== true && (stage.key === "phase_1_intake" || stage.progression === "submit_lock"))
+  ) {
+    warn(
+      "STAGE_PRODUCTION_INTAKE_MISSING",
+      "stages",
+      "Production webhooks are enabled, but this workflow has no submit-and-lock intake phase: automatic Phase II (P201) webhooks will not queue, and manual Phase II (P201) dispatches will skip the intake-lock check.",
+    );
+  }
 }
 
 /** A published definition as an editable draft (deep copy; requiresNote made explicit). */

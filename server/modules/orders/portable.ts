@@ -14,6 +14,7 @@ import { readSetting } from "../platform/index.js";
 import { assertCurrency } from "./catalog.js";
 import { identityPort, namePartsInTx, orderOwnerRefInTx, refHistoryIdAtInTx } from "./ports.js";
 import { insertOrderRowInTx } from "./orderInsert.js";
+import { assertStatusTargetOpen, disabledStageOwningStatus } from "./stageModel.js";
 import { isCanceledStatus, readStatusLookupInTx } from "./stageRuntime.js";
 import { allocateStemReference, buildReferenceStem, isReferenceReserved, normalizeReference, noteStemReferenceUsed, reserveReference, stemOfReference } from "./references.js";
 import {
@@ -266,11 +267,12 @@ export function createPortableHooks(deps: PortableDeps) {
   return {
     findImportedOrder,
 
-    /** Write-free: is this status key known to the current default workflow (or the built-in default if none is installed yet)? */
+    /** Write-free: is this status key known to the current default workflow (and not on a disabled phase)? */
     async isPortableStatusSupported(statusKey: string, tx?: DbOrTx): Promise<boolean> {
       if (typeof statusKey !== "string" || statusKey.length === 0 || statusKey.length > 64) return false;
       const current = await deps.workflows.currentDefault(tx ?? deps.db);
-      return findState(current ? current.definition : DEFAULT_WORKFLOW, statusKey) !== undefined;
+      const def = current ? current.definition : DEFAULT_WORKFLOW;
+      return findState(def, statusKey) !== undefined && disabledStageOwningStatus(def, statusKey) === undefined;
     },
 
     preflightImportOrder,
@@ -457,6 +459,8 @@ export function createPortableHooks(deps: PortableDeps) {
       // Never guess: an unknown source status refuses the import instead of silently mapping.
       if (!knownStatus) throw validation("IMPORT_STATUS_UNSUPPORTED", "The imported order status is not supported by this installation.");
       const statusKey = knownStatus.key;
+      // Increment 27 (§6.1, H-27a.4, D4): refuse importing an order into a status owned by a disabled phase.
+      assertStatusTargetOpen(workflow, statusKey);
 
       let reference: string | null = null;
       if (input.sourceReference) {
