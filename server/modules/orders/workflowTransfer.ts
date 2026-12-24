@@ -12,7 +12,7 @@
 import { createHash } from "node:crypto";
 import { DEFAULT_STAGE_FILE_SYNC } from "../../../shared/orderStageFileSync.js";
 import { ORDER_STATUS_COLORS, orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
-import { MAX_STAGES, stripStageDefaults } from "../../../shared/workflowStages.js";
+import { MAX_STAGES, phaseIssueText, stripStageDefaults } from "../../../shared/workflowStages.js";
 import { z } from "zod";
 import { validation } from "../../core/errors.js";
 import {
@@ -488,13 +488,13 @@ function stageAckFindings(definition: PackageDefinition, knownRefs: ReadonlySet<
     if (!ack) return;
     const path = `definition.stages.${index}.acknowledgement`;
     if (Object.hasOwn(ack, "policyPublicId"))
-      out.push({ severity: "error", code: "STAGE_ACK_POLICY_ID_FOREIGN", path: `${path}.policyPublicId`, message: `Phase ${index + 1}: the policy must be named by a reference in the file, not by an id from another installation. Export the workflow again.` });
+      out.push({ severity: "error", code: "STAGE_ACK_POLICY_ID_FOREIGN", path: `${path}.policyPublicId`, message: phaseIssueText(index, stage, "the policy must be named by a reference in the file, not by an id from another installation. Export the workflow again.") });
     if (!Object.hasOwn(ack, "policyRef")) return;
     const ref = ack.policyRef;
     if (typeof ref !== "string" || !POLICY_REF.test(ref) || !knownRefs.has(ref))
-      out.push({ severity: "error", code: "STAGE_ACK_REFERENCE_UNKNOWN", path: `${path}.policyRef`, message: `Phase ${index + 1} points to a policy that is not listed in the file.` });
+      out.push({ severity: "error", code: "STAGE_ACK_REFERENCE_UNKNOWN", path: `${path}.policyRef`, message: phaseIssueText(index, stage, "it points to a policy that is not listed in the file.") });
     else if (resolution && (!resolution.has(ref) || "removeGates" in (resolution.get(ref) ?? {})))
-      out.push({ severity: "warning", code: "STAGE_ACK_POLICY_UNRESOLVED", path: `${path}.policyRef`, message: `Phase ${index + 1}: choose a local policy for this phase in the designer before publishing.` });
+      out.push({ severity: "warning", code: "STAGE_ACK_POLICY_UNRESOLVED", path: `${path}.policyRef`, message: phaseIssueText(index, stage, "choose a local policy for this phase in the designer before publishing.") });
   });
 }
 
@@ -520,10 +520,10 @@ function stageTargetFindings(definition: PackageDefinition, out: TransferFinding
     if (!stage || typeof stage !== "object") return;
     const record = stage as { fileSync?: Record<string, unknown>; stageActions?: { webhookTargetKey?: unknown } };
     if (record.fileSync && Object.values(record.fileSync).some(Boolean))
-      out.push({ severity: "warning", code: "STAGE_FILE_SYNC_CLEARED", path: `definition.stages.${index}.fileSync`, message: `Phase ${index + 1}: file sync targets belong to the source installation and are cleared. Choose local ones before publishing.` });
+      out.push({ severity: "warning", code: "STAGE_FILE_SYNC_CLEARED", path: `definition.stages.${index}.fileSync`, message: phaseIssueText(index, stage, "file sync targets belong to the source installation and are cleared. Choose local ones before publishing.") });
     const target = record.stageActions?.webhookTargetKey;
     if (typeof target === "string" && !target.startsWith("production:"))
-      out.push({ severity: "warning", code: "STAGE_WEBHOOK_CLEARED", path: `definition.stages.${index}.stageActions.webhookTargetKey`, message: `Phase ${index + 1}: the webhook subscription belongs to the source installation and is cleared.` });
+      out.push({ severity: "warning", code: "STAGE_WEBHOOK_CLEARED", path: `definition.stages.${index}.stageActions.webhookTargetKey`, message: phaseIssueText(index, stage, "the webhook subscription belongs to the source installation and is cleared.") });
   });
 }
 
