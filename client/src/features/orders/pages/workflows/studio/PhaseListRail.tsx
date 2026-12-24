@@ -5,7 +5,7 @@
  * Responsive: collapsible summary strip on narrow viewports (< lg), docked rail on desktop.
  */
 import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, Copy, Eye, EyeOff, Plus, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { MAX_STAGES, type WorkflowStage } from "@shared/workflowStages";
 import { Badge, Button, cn } from "@/ui";
 
@@ -41,6 +41,46 @@ export function PhaseListRail({
   const rowButtonRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const moveUpRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
   const moveDownRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const removeBtnRefs = useRef<Map<string, HTMLButtonElement | null>>(new Map());
+  const cancelRemoveBtnRef = useRef<HTMLButtonElement | null>(null);
+  const confirmRegionRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmRemoveKey) return;
+    const region = confirmRegionRef.current;
+    if (!region) return;
+    const stage = stages.find((s) => s.key === confirmRemoveKey);
+    const label = stage ? stage.customerLabel.trim() || stage.key : confirmRemoveKey;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setConfirmRemoveKey(null);
+        setAnnouncement(`Cancelled removing ${label}.`);
+        window.setTimeout(() => {
+          removeBtnRefs.current.get(confirmRemoveKey)?.focus();
+        }, 0);
+      }
+    };
+    region.addEventListener("keydown", onKeyDown);
+    return () => region.removeEventListener("keydown", onKeyDown);
+  }, [confirmRemoveKey, stages]);
+
+  const openRemoveConfirm = (stageKey: string, label: string) => {
+    setConfirmRemoveKey(stageKey);
+    setAnnouncement(`Confirm removing ${label}. Choose Confirm remove or Cancel.`);
+    window.setTimeout(() => {
+      cancelRemoveBtnRef.current?.focus();
+    }, 0);
+  };
+
+  const cancelRemoveConfirm = (stageKey: string, label: string) => {
+    setConfirmRemoveKey(null);
+    setAnnouncement(`Cancelled removing ${label}.`);
+    window.setTimeout(() => {
+      removeBtnRefs.current.get(stageKey)?.focus();
+    }, 0);
+  };
 
   const activeStage = stages[selectedIndex];
   const activeName = activeStage?.customerLabel.trim() || activeStage?.key || `Phase ${selectedIndex + 1}`;
@@ -48,11 +88,8 @@ export function PhaseListRail({
 
   const commitRemove = (index: number, label: string) => {
     const remaining = stages.filter((_, i) => i !== index);
-    const nextSelectedIndex =
-      index < selectedIndex
-        ? selectedIndex - 1
-        : Math.min(selectedIndex, Math.max(0, remaining.length - 1));
-    const focusKey = remaining[nextSelectedIndex]?.key;
+    const focusIndex = Math.min(index, Math.max(0, remaining.length - 1));
+    const focusKey = remaining[focusIndex]?.key;
     setConfirmRemoveKey(null);
     onRemove(index);
     setAnnouncement(`Removed ${label}.`);
@@ -70,9 +107,17 @@ export function PhaseListRail({
     const label = stage.customerLabel.trim() || stage.key || `Phase ${index + 1}`;
     onMove(index, nextIndex);
     setAnnouncement(`Moved ${label} to position ${nextIndex + 1} of ${stages.length}.`);
-    // Keep focus on the moved control after React re-renders the reordered list.
+    // Keep focus on the moved control, or switch to the opposite Move button at the rail edge (S27-4).
+    const hitTopEdge = delta === -1 && nextIndex === 0;
+    const hitBottomEdge = delta === 1 && nextIndex === stages.length - 1;
     window.setTimeout(() => {
-      const targetMap = delta === -1 ? moveUpRefs.current : moveDownRefs.current;
+      const targetMap = hitTopEdge
+        ? moveDownRefs.current
+        : hitBottomEdge
+          ? moveUpRefs.current
+          : delta === -1
+            ? moveUpRefs.current
+            : moveDownRefs.current;
       targetMap.get(stage.key)?.focus();
     }, 0);
   };
@@ -127,7 +172,7 @@ export function PhaseListRail({
                 className={cn(
                   "grid min-w-0 gap-2 rounded-[var(--radius-control)] border p-2.5 transition-colors rp-forced-border",
                   isSelected ? "border-action bg-action-soft/60" : "border-line bg-surface-soft",
-                  isDisabled && "opacity-80",
+                  isDisabled && "border-dashed",
                 )}
               >
                 <button
@@ -217,6 +262,9 @@ export function PhaseListRail({
                     {isDisabled ? <Eye aria-hidden="true" className="size-4" /> : <EyeOff aria-hidden="true" className="size-4" />}
                   </button>
                   <button
+                    ref={(el) => {
+                      removeBtnRefs.current.set(stage.key, el);
+                    }}
                     type="button"
                     disabled={disabled || stages.length <= 1}
                     aria-label={`Remove ${label}`}
@@ -225,7 +273,7 @@ export function PhaseListRail({
                       const statusCount = stage.statusKeys.length;
                       const questionCount = stage.questions?.length ?? 0;
                       if (statusCount > 0 || questionCount > 0) {
-                        setConfirmRemoveKey(stage.key);
+                        openRemoveConfirm(stage.key, label);
                       } else {
                         commitRemove(index, label);
                       }
@@ -237,6 +285,7 @@ export function PhaseListRail({
                 </div>
                 {confirmRemoveKey === stage.key ? (
                   <div
+                    ref={confirmRegionRef}
                     role="region"
                     aria-label={`Confirm removing ${label}`}
                     className="grid gap-2 rounded-[var(--radius-control)] border border-danger/40 bg-surface p-2.5 text-xs text-body"
@@ -266,11 +315,12 @@ export function PhaseListRail({
                         Confirm remove {label}
                       </Button>
                       <Button
+                        ref={cancelRemoveBtnRef}
                         type="button"
                         size="sm"
                         variant="secondary"
                         className="min-h-11"
-                        onClick={() => setConfirmRemoveKey(null)}
+                        onClick={() => cancelRemoveConfirm(stage.key, label)}
                       >
                         Cancel
                       </Button>

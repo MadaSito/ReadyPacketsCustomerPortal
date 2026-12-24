@@ -37,20 +37,8 @@ const remove = "remove-gate";
 
 type WorkflowImportDecisions = Pick<TransferApplyInput, "decisions" | "policyMappings">;
 
-interface TransferBlockedActionLike {
-  action: string;
-  severity?: string;
-  code: string;
-  key?: string;
-  path?: string;
-  message: string;
-}
-
-function draftBlockedReasons(workflow: TransferPreview["workflows"][number]): readonly TransferBlockedActionLike[] {
-  const withBlocked = workflow as TransferPreview["workflows"][number] & {
-    blockedActions?: readonly TransferBlockedActionLike[];
-  };
-  return (withBlocked.blockedActions ?? []).filter((entry) => entry.action === "draft");
+function draftBlockedReasons(workflow: TransferPreview["workflows"][number]) {
+  return (workflow.blockedActions ?? []).filter((entry) => entry.action === "draft");
 }
 
 export function WorkflowImportDialog({ close, preview, apply, policies, policyAvailability, reloadPolicies }: {

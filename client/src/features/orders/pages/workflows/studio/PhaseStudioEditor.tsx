@@ -52,6 +52,7 @@ export function PhaseStudioEditor({
 }: PhaseStudioEditorProps) {
   const uid = useId().replace(/:/g, "");
   const tabRefs = useRef<Map<StudioSettingGroup, HTMLButtonElement | null>>(new Map());
+  const tabListRef = useRef<HTMLDivElement>(null);
   const panelHeadingRef = useRef<HTMLHeadingElement>(null);
 
   const phaseName = stage.customerLabel.trim() || stage.staffLabel.trim() || stage.key || `Phase ${stageIndex + 1}`;
@@ -62,7 +63,21 @@ export function PhaseStudioEditor({
 
   const focusTab = (group: StudioSettingGroup) => {
     onActiveGroupChange(group);
-    window.setTimeout(() => tabRefs.current.get(group)?.focus(), 0);
+    window.setTimeout(() => {
+      const btn = tabRefs.current.get(group);
+      btn?.focus();
+      const list = tabListRef.current;
+      if (btn && list) {
+        // Horizontal-only instant adjustment: honours prefers-reduced-motion and never scrolls the page vertically.
+        const btnLeft = btn.offsetLeft;
+        const btnRight = btnLeft + btn.offsetWidth;
+        if (btnLeft < list.scrollLeft) {
+          list.scrollLeft = btnLeft;
+        } else if (btnRight > list.scrollLeft + list.clientWidth) {
+          list.scrollLeft = btnRight - list.clientWidth;
+        }
+      }
+    }, 0);
   };
 
   const handleTabKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
@@ -87,7 +102,8 @@ export function PhaseStudioEditor({
       aria-label="Phase settings"
       className="min-w-0"
     >
-      <Card className="grid min-w-0 gap-4 p-4 sm:p-5">
+      <Card className="min-w-0">
+        <div className="flex min-w-0 flex-col gap-4">
         <div className="flex min-w-0 flex-wrap items-start justify-between gap-3 border-b border-line pb-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -133,9 +149,10 @@ export function PhaseStudioEditor({
         ) : null}
 
         <div
+          ref={tabListRef}
           role="tablist"
           aria-label={`Settings for ${phaseName}`}
-          className="flex min-w-0 items-center gap-1 overflow-x-auto border-b border-line pb-px"
+          className="relative flex min-w-0 max-w-full items-center gap-1 overflow-x-auto border-b border-line pb-px [scrollbar-width:thin]"
         >
           {STUDIO_SETTING_GROUPS.map((group, idx) => {
             const isSelected = group === activeGroup;
@@ -175,7 +192,7 @@ export function PhaseStudioEditor({
           id={`${uid}-panel-${activeGroup}`}
           role="tabpanel"
           aria-labelledby={`${uid}-tab-${activeGroup}`}
-          className="grid min-w-0 gap-4"
+          className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-4"
         >
           <h3
             ref={panelHeadingRef}
@@ -217,6 +234,7 @@ export function PhaseStudioEditor({
               </Button>
             </div>
           ) : null}
+        </div>
         </div>
       </Card>
     </section>

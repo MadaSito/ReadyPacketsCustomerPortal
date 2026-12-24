@@ -3,7 +3,7 @@
  * Conflict Recovery, Leave Guard, Deep Links, Keyboard Navigation, and Accessibility Tests.
  */
 import { useRef, useState } from "react";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
@@ -13,7 +13,7 @@ import { expectNoAxeViolations, renderUi } from "@/ui/testing";
 import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
 import { CustomerPreviewModal } from "./CustomerPreviewModal";
-import { studioGroupForIssuePath } from "./StudioValidationPanel";
+import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
 import { TemplateLibraryChooser, type DraftTemplateSource } from "./TemplateLibraryChooser";
 import { WorkflowStudioWorkspace } from "./WorkflowStudioWorkspace";
 
@@ -901,5 +901,430 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     expect(screen.getByRole("radio", { name: /Blank workflow/i })).toBeChecked();
 
     await expectNoAxeViolations(container);
+  });
+
+  it("LD-27-11: PhaseListRail inline remove confirmation focuses Cancel, announces via live region, and returns focus to Remove on Cancel and Escape", async () => {
+    const user = userEvent.setup();
+    const initialStages: WorkflowStage[] = [
+      makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] }),
+      makeStage({ key: "review", customerLabel: "Review", statusKeys: ["in_review"] }),
+    ];
+
+    function RailHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>(initialStages);
+      return (
+        <main>
+          <h1>Phase rail focus</h1>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={[
+              { key: "new", label: "New", tone: "info" },
+              { key: "in_review", label: "In review", tone: "info" },
+            ]}
+            workflowStatusKeys={["new", "in_review"]}
+            issues={[]}
+            validationOpen={false}
+            onValidationOpenChange={() => {}}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<RailHarness />);
+    const removeReview = screen.getByRole("button", { name: "Remove Review" });
+
+    // 1. Open confirmation -> focus moves to Cancel and live region announces
+    await user.click(removeReview);
+    const cancelBtn = await screen.findByRole("button", { name: /^Cancel$/i });
+    await waitFor(() => {
+      expect(cancelBtn).toHaveFocus();
+    });
+    expect(screen.getByText(/Confirm removing Review/i)).toBeInTheDocument();
+
+    // 2. Click Cancel -> closes confirmation and returns focus to Remove Review
+    await user.click(cancelBtn);
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: /Confirm removing Review/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Remove Review" })).toHaveFocus();
+    });
+
+    // 3. Re-open and press Escape -> closes confirmation and returns focus to Remove Review
+    await user.click(screen.getByRole("button", { name: "Remove Review" }));
+    const cancelBtnAgain = await screen.findByRole("button", { name: /^Cancel$/i });
+    await waitFor(() => {
+      expect(cancelBtnAgain).toHaveFocus();
+    });
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: /Confirm removing Review/i })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Remove Review" })).toHaveFocus();
+    });
+  });
+
+  it("LD-27-12: StudioValidationPanel closes instead of auto-opening a modal Drawer when viewport drops below 1280px", async () => {
+    const origInnerWidth = window.innerWidth;
+    const origMatchMedia = window.matchMedia;
+    let width = 1400;
+    const listeners = new Set<() => void>();
+    Object.defineProperty(window, "innerWidth", { configurable: true, get: () => width });
+    window.matchMedia = vi.fn().mockImplementation(() => ({
+      get matches() {
+        return width >= 1280;
+      },
+      media: "(min-width: 1280px)",
+      addEventListener: (_ev: string, fn: () => void) => listeners.add(fn),
+      removeEventListener: (_ev: string, fn: () => void) => listeners.delete(fn),
+    })) as unknown as typeof window.matchMedia;
+
+    try {
+      const onClose = vi.fn();
+      function DockHarness() {
+        const [open, setOpen] = useState(true);
+        return (
+          <StudioValidationPanel
+            open={open}
+            onClose={() => {
+              onClose();
+              setOpen(false);
+            }}
+            issues={[]}
+            onJumpToIssue={() => {}}
+          />
+        );
+      }
+
+      renderUi(<DockHarness />);
+      expect(screen.getByRole("complementary", { name: /Validation findings/i })).toBeInTheDocument();
+
+      await act(async () => {
+        width = 1024;
+        for (const fn of listeners) fn();
+        window.dispatchEvent(new Event("resize"));
+      });
+
+      await waitFor(() => {
+        expect(onClose).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      });
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it("LD-27-14: PublishDraftRowAction parses draft stages with shared schema and shows open-in-Studio callout on invalid stage data", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-bad-stages",
+      rowVersion: 2,
+      definition: {
+        version: 1,
+        name: "Corrupt stage draft",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [],
+        stages: [{ key: "BAD KEY WITH SPACES", customerLabel: "", statusKeys: [] }],
+      },
+    }));
+
+    renderUi(
+      <main>
+        <PublishDraftRowAction
+          draft={{
+            publicId: "draft-bad-stages",
+            name: "Corrupt stage draft",
+            rowVersion: 2,
+            newWorkflow: false,
+            errorCount: 0,
+          }}
+        />
+      </main>,
+    );
+
+    await user.click(screen.getByTestId("publish-draft-row"));
+    expect(await screen.findByText(/Could not check disabled phase gates/i)).toBeInTheDocument();
+    expect(screen.getByText(/Open this draft in the Workflow Studio/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Publish draft$/i })).not.toBeInTheDocument();
+  });
+
+  it("N-27be: PublishDraftRowAction fails closed with no Publish button and no drafts.publish call when drafts.get returns no definition", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-no-def",
+      rowVersion: 1,
+      definition: null,
+    }));
+
+    renderUi(
+      <main>
+        <PublishDraftRowAction
+          draft={{
+            publicId: "draft-no-def",
+            name: "Missing definition draft",
+            rowVersion: 1,
+            newWorkflow: false,
+            errorCount: 0,
+          }}
+        />
+      </main>,
+    );
+
+    await user.click(screen.getByTestId("publish-draft-row"));
+    expect(await screen.findByText(/Could not check disabled phase gates/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Publish draft|Publish version/i })).not.toBeInTheDocument();
+    expect(calls.filter((c) => c.path === "orders.admin.workflows.drafts.publish")).toHaveLength(0);
+  });
+
+  it("N-27bd: leave guard skips same-path hash links and never intercepts //host or javascript: anchors", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-guard-1",
+      workflowId: null,
+      workflowKey: "guard_wf",
+      name: "Guard workflow",
+      rowVersion: 1,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "Guard workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    }));
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("orders.statusCatalog.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    const preventAnchorDefault = (event: React.MouseEvent<HTMLAnchorElement>) => event.preventDefault();
+    const jsHref = ["javascript", ":void(0)"].join("");
+    renderUi(
+      <main id="main">
+        <a href="/admin/workflows/drafts/draft-guard-1#section" onClick={preventAnchorDefault}>
+          Same-path hash link
+        </a>
+        <a href="//evil.example.test/phish" onClick={preventAnchorDefault}>
+          Protocol-relative link
+        </a>
+        <a href={jsHref} onClick={preventAnchorDefault}>
+          Script link
+        </a>
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-guard-1" },
+    );
+
+    const labelInput = await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.type(labelInput, " Edited");
+
+    // 1. Same-path hash link must NOT open Leave without saving?
+    await user.click(screen.getByRole("link", { name: "Same-path hash link" }));
+    expect(screen.queryByText("Leave without saving?")).not.toBeInTheDocument();
+
+    // 2. Protocol-relative //host must NOT be intercepted or reach navigate
+    await user.click(screen.getByRole("link", { name: "Protocol-relative link" }));
+    expect(screen.queryByText("Leave without saving?")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Customer-facing phase label/i)).toBeInTheDocument();
+
+    // 3. javascript: href must NOT be intercepted or reach navigate
+    await user.click(screen.getByRole("link", { name: "Script link" }));
+    expect(screen.queryByText("Leave without saving?")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Customer-facing phase label/i)).toBeInTheDocument();
+  });
+
+  it("S27-2: StudioValidationPanel renders server issue messages verbatim as plain text", () => {
+    const serverMsg = "Phase Intake: key intake was retired in a previous version.";
+    renderUi(
+      <main>
+        <StudioValidationPanel
+          open
+          onClose={() => {}}
+          issues={[{ severity: "error", code: "RETIRED_STAGE_KEY", path: "stages.0.key", message: serverMsg }]}
+          onJumpToIssue={() => {}}
+        />
+      </main>,
+    );
+    expect(screen.getByText(serverMsg)).toBeInTheDocument();
+  });
+
+  it("S27-3: Save draft keeps focus off document.body after save completes", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-s27-3",
+      workflowPublicId: null,
+      workflowKey: "focus_wf",
+      name: "Focus workflow",
+      rowVersion: 1,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "Focus workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    }));
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("orders.statusCatalog.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+    handlers.set("orders.admin.workflows.drafts.save", () => ({
+      publicId: "draft-s27-3",
+      rowVersion: 2,
+      issues: [],
+      publishable: true,
+      updatedAt: "2026-12-23T20:00:00.000Z",
+    }));
+
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-s27-3" },
+    );
+
+    const labelInput = await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.type(labelInput, " Updated");
+    const saveBtn = screen.getByRole("button", { name: /^Save draft$/i });
+    await user.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByText(/^Saved$/i)).toBeInTheDocument();
+    });
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it("S27-4 + S27-8: moving phases to rail edges shifts focus to opposite Move button and disabled phases omit opacity-80", async () => {
+    const user = userEvent.setup();
+    function RailHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>([
+        makeStage({ key: "first", customerLabel: "First", statusKeys: ["new"] }),
+        makeStage({ key: "second", customerLabel: "Second", statusKeys: ["in_review"], disabled: true }),
+      ]);
+      return (
+        <main>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
+            issues={[]}
+            validationOpen={false}
+            onValidationOpenChange={() => {}}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<RailHarness />);
+
+    // S27-8: disabled phase list item must not use opacity-80
+    const disabledItem = screen.getByRole("button", { name: /2\. Second/i }).closest("li");
+    expect(disabledItem).not.toHaveClass("opacity-80");
+
+    // S27-4: move Second up to top edge (index 0) -> focus shifts to Move Second down
+    await user.click(screen.getByRole("button", { name: "Move Second up" }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move Second down" }));
+    });
+
+    // Move Second back down to bottom edge (index 1) -> focus shifts to Move Second up
+    await user.click(screen.getByRole("button", { name: "Move Second down" }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Move Second up" }));
+    });
+  });
+
+  it("S27-6 + S27-7: PublishDraftDialog shows plain-text WORKFLOW_DRAFT_INVALID issues with phase name, focus, Show jump, and accurate already-default copy", async () => {
+    const user = userEvent.setup();
+    const onJumpToIssue = vi.fn();
+    handlers.set("orders.admin.workflows.drafts.publish", () => {
+      throw {
+        data: {
+          safe: {
+            domainCode: "WORKFLOW_DRAFT_INVALID",
+            reasonCode: "WORKFLOW_DRAFT_INVALID",
+            safeMessage: "This draft has blocking problems and cannot be published yet.",
+            details: {
+              issues: ["Phase key intake was retired in an earlier version."],
+              issuePaths: ["stages.0.key"],
+              issueCodes: ["RETIRED_STAGE_KEY"],
+            },
+          },
+        },
+      };
+    });
+
+    // S27-7: when workflow is already the default, wording explains new orders will use this version once published
+    const { unmount } = renderUi(
+      <main>
+        <PublishDraftDialog
+          open
+          onOpenChange={() => {}}
+          draft={{
+            publicId: "draft-s27-6",
+            name: "Default Workflow",
+            rowVersion: 3,
+            newWorkflow: false,
+            isAlreadyDefault: true,
+          }}
+          stages={[{ key: "intake", customerLabel: "Intake", staffLabel: "Intake" }]}
+          onJumpToIssue={onJumpToIssue}
+        />
+      </main>,
+    );
+
+    expect(
+      screen.getByText(/This workflow is already the default, so new orders will use this version once published\./i),
+    ).toBeInTheDocument();
+
+    // S27-6: publish refusal renders plain-text issue naming phase, focuses summary, and wires Show jump
+    await user.click(screen.getByRole("button", { name: /^Publish$/i }));
+    const summaryBox = await screen.findByTestId("publish-blocking-summary");
+    expect(summaryBox).toBeInTheDocument();
+    expect(screen.getByText(/The draft has 1 problem to fix before it can be published\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Phase 1 \(Intake\):/)).toBeInTheDocument();
+    expect(screen.getByText(/Phase key intake was retired in an earlier version\./i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(summaryBox);
+    });
+
+    await user.click(screen.getByRole("button", { name: /^Show$/i }));
+    expect(onJumpToIssue).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "stages.0.key", message: "Phase key intake was retired in an earlier version." }),
+    );
+
+    // S27-7: when another workflow is default (isAlreadyDefault: false), keep existing wording
+    unmount();
+    renderUi(
+      <main>
+        <PublishDraftDialog
+          open
+          onOpenChange={() => {}}
+          draft={{
+            publicId: "draft-s27-7-other",
+            name: "Secondary Workflow",
+            rowVersion: 3,
+            newWorkflow: false,
+            isAlreadyDefault: false,
+          }}
+        />
+      </main>,
+    );
+    expect(screen.getByText(/If you leave this off, the current default stays as it is\./i)).toBeInTheDocument();
   });
 });

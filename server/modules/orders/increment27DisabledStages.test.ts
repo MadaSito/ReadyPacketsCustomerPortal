@@ -19,6 +19,7 @@ import { newRequestContext, runWithRequestContext } from "../../core/requestCont
 import type { Services } from "../../container.js";
 import type { Logger, Tx } from "../../core/types.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
+import { createLogger, setLogSink } from "../../observability/logger.js";
 import { createTestDeps, type fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createOrdersModule, type OrdersModule } from "./index.js";
@@ -131,69 +132,206 @@ function makeThreePhaseDraft(opts?: {
   };
 }
 
-describe("Increment 27 static scan — structural orders.statusKey & insert(orders) writer tripwire (N-27as, L-27bb)", () => {
-  /**
-   * L-27bb: uses the TypeScript compiler API to locate the innermost enclosing
-   * FunctionDeclaration / MethodDeclaration / ArrowFunction / FunctionExpression containing `offset`,
-   * returning its source slice from the function start up to `offset`.
-   */
-  function enclosingFunctionPrefixAst(sf: ts.SourceFile, src: string, offset: number): string {
-    let innermost: ts.Node | null = null;
+/**
+ * Increment 27 static scan — full TypeScript AST tripwire for orders.statusKey writers (N-27as, LD-27-15, N-27bh).
+ * Scope note: a guard call inside a dead branch (e.g. `if (false) assertStatusTargetOpen(...)`) stays out of scope.
+ */
+describe("Increment 27 static scan — AST orders.statusKey & insert(orders) writer tripwire (N-27as, LD-27-15, N-27bh)", () => {
+  interface AllowlistEntry {
+    file: string;
+    fnName: string;
+    reason: string;
+  }
+
+  const NON_LITERAL_UPDATE_ALLOWLIST: readonly AllowlistEntry[] = [
+    {
+      file: "modules/orders/stageRuntime.ts",
+      fnName: "recalcInTx",
+      reason: "builds a typed patch touching only progressPercent, attention, and attentionSince",
+    },
+  ];
+
+  function isFunctionLike(node: ts.Node): node is ts.FunctionLikeDeclaration {
+    return (
+      ts.isFunctionDeclaration(node) ||
+      ts.isMethodDeclaration(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node)
+    );
+  }
+
+  function declaredFunctionName(node: ts.Node): string | null {
+    if ((ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && node.name && ts.isIdentifier(node.name)) {
+      return node.name.text;
+    }
+    if ((ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && node.parent) {
+      if (ts.isVariableDeclaration(node.parent) && ts.isIdentifier(node.parent.name)) {
+        return node.parent.name.text;
+      }
+      if (ts.isPropertyAssignment(node.parent) && ts.isIdentifier(node.parent.name)) {
+        return node.parent.name.text;
+      }
+    }
+    return null;
+  }
+
+  /** Resolves all local identifier or namespace bindings imported for the `orders` table from a schema module. */
+  function collectOrdersTableBindings(sf: ts.SourceFile): { localNames: Set<string>; namespaceNames: Set<string> } {
+    const localNames = new Set<string>();
+    const namespaceNames = new Set<string>();
+    for (const stmt of sf.statements) {
+      if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+      const spec = stmt.moduleSpecifier.text;
+      if (!/(?:^|\/)schema(?:\.js|\.ts)?$/.test(spec)) continue;
+      const clause = stmt.importClause;
+      if (!clause?.namedBindings) continue;
+      if (ts.isNamedImports(clause.namedBindings)) {
+        for (const el of clause.namedBindings.elements) {
+          const importedName = el.propertyName ? el.propertyName.text : el.name.text;
+          if (importedName === "orders") {
+            localNames.add(el.name.text);
+          }
+        }
+      } else if (ts.isNamespaceImport(clause.namedBindings)) {
+        namespaceNames.add(clause.namedBindings.name.text);
+      }
+    }
+    return { localNames, namespaceNames };
+  }
+
+  function isOrdersTableExpr(expr: ts.Expression, bindings: { localNames: Set<string>; namespaceNames: Set<string> }): boolean {
+    if (ts.isIdentifier(expr)) return bindings.localNames.has(expr.text);
+    if (ts.isPropertyAccessExpression(expr) && ts.isIdentifier(expr.expression)) {
+      return bindings.namespaceNames.has(expr.expression.text) && expr.name.text === "orders";
+    }
+    return false;
+  }
+
+  /** Returns true iff `fnNode` contains a real CallExpression to `assertStatusTargetOpen` before `beforeOffset` (not inside nested functions). */
+  function hasCallBefore(sf: ts.SourceFile, fnNode: ts.Node, calleeName: string, beforeOffset: number): boolean {
+    let found = false;
     function visit(node: ts.Node) {
-      if (offset < node.getStart(sf) || offset >= node.getEnd()) return;
-      if (
-        ts.isFunctionDeclaration(node) ||
-        ts.isMethodDeclaration(node) ||
-        ts.isArrowFunction(node) ||
-        ts.isFunctionExpression(node)
-      ) {
-        innermost = node;
+      if (found) return;
+      if (node !== fnNode && isFunctionLike(node)) return;
+      if (ts.isCallExpression(node) && node.getStart(sf) < beforeOffset) {
+        const expr = node.expression;
+        if (
+          (ts.isIdentifier(expr) && expr.text === calleeName) ||
+          (ts.isPropertyAccessExpression(expr) && expr.name.text === calleeName)
+        ) {
+          found = true;
+          return;
+        }
       }
       ts.forEachChild(node, visit);
     }
-    visit(sf);
-    if (!innermost) return "";
-    return src.slice((innermost as ts.Node).getStart(sf), offset);
+    visit(fnNode);
+    return found;
   }
 
-  function scanStatusKeyUpdatesInSource(
+  function scanOrdersUpdatesAst(
     src: string,
     rel: string,
-  ): { updateHits: { file: string; line: number }[]; unguarded: { file: string; line: number }[] } {
+    allowlist: readonly AllowlistEntry[] = NON_LITERAL_UPDATE_ALLOWLIST,
+  ): {
+    updateHits: { file: string; line: number }[];
+    unguarded: { file: string; line: number }[];
+    matchedAllowlist: Set<string>;
+  } {
     const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+    const bindings = collectOrdersTableBindings(sf);
     const updateHits: { file: string; line: number }[] = [];
     const unguarded: { file: string; line: number }[] = [];
-    const lineOf = (idx: number) => src.slice(0, idx).split("\n").length;
-
-    const updateRe = /\.update\(\s*orders\s*\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = updateRe.exec(src)) !== null) {
-      const whereIdx = src.indexOf(".where(", m.index);
-      const span = src.slice(m.index, whereIdx > m.index ? whereIdx : m.index + 600);
-      const setMatch = /\.set\(\s*([\s\S]*?)\)\s*(?:\.where|$)/.exec(span) ?? /\.set\(\s*([^)]+)\)/.exec(span);
-      if (!setMatch) continue;
-      const setArg = setMatch[1]!.trim();
-      const prefix = enclosingFunctionPrefixAst(sf, src, m.index);
-      let writesStatusKey = false;
-      if (setArg.startsWith("{")) {
-        writesStatusKey = /\bstatusKey\b/.test(setArg);
-      } else {
-        const varMatch = /^([A-Za-z_$][\w$]*)/.exec(setArg);
-        if (varMatch) {
-          const varName = varMatch[1]!;
-          const patchRe = new RegExp(`\\b${varName}\\b[\\s\\S]{0,400}\\bstatusKey\\b|\\b${varName}\\.statusKey\\b`);
-          writesStatusKey = patchRe.test(prefix);
-        }
-      }
-      if (writesStatusKey) {
-        const line = lineOf(m.index);
-        updateHits.push({ file: rel, line });
-        if (!prefix.includes("assertStatusTargetOpen(")) {
-          unguarded.push({ file: rel, line });
-        }
-      }
+    const matchedAllowlist = new Set<string>();
+    if (bindings.localNames.size === 0 && bindings.namespaceNames.size === 0) {
+      return { updateHits, unguarded, matchedAllowlist };
     }
-    return { updateHits, unguarded };
+
+    const fnStack: ts.FunctionLikeDeclaration[] = [];
+
+    function visit(node: ts.Node) {
+      const pushed = isFunctionLike(node);
+      if (pushed) fnStack.push(node);
+
+      if (
+        ts.isCallExpression(node) &&
+        ts.isPropertyAccessExpression(node.expression) &&
+        node.expression.name.text === "set" &&
+        node.arguments.length >= 1
+      ) {
+        const receiver = node.expression.expression;
+        if (
+          ts.isCallExpression(receiver) &&
+          ts.isPropertyAccessExpression(receiver.expression) &&
+          receiver.expression.name.text === "update" &&
+          receiver.arguments.length >= 1 &&
+          isOrdersTableExpr(receiver.arguments[0]!, bindings)
+        ) {
+          const setArg = node.arguments[0]!;
+          let isPlainNonStatusLiteral = false;
+          let writesStatusKey = false;
+
+          if (ts.isObjectLiteralExpression(setArg)) {
+            let allPlainIdentifierKeys = true;
+            let hasStatusKey = false;
+            for (const prop of setArg.properties) {
+              if (ts.isSpreadAssignment(prop)) {
+                allPlainIdentifierKeys = false;
+                break;
+              }
+              if (
+                (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop)) &&
+                ts.isIdentifier(prop.name)
+              ) {
+                if (prop.name.text === "statusKey") hasStatusKey = true;
+              } else {
+                allPlainIdentifierKeys = false;
+                break;
+              }
+            }
+            if (allPlainIdentifierKeys) {
+              if (hasStatusKey) writesStatusKey = true;
+              else isPlainNonStatusLiteral = true;
+            }
+          }
+
+          // Fail closed: any non-plain-literal `.set(...)` argument is treated as a statusKey writer unless allowlisted.
+          if (!isPlainNonStatusLiteral && !writesStatusKey) {
+            let nearestDeclaredName: string | null = null;
+            for (let i = fnStack.length - 1; i >= 0; i -= 1) {
+              const candidate = declaredFunctionName(fnStack[i]!);
+              if (candidate) {
+                nearestDeclaredName = candidate;
+                break;
+              }
+            }
+            const allowEntry = allowlist.find((entry) => entry.file === rel && entry.fnName === nearestDeclaredName);
+            if (allowEntry) {
+              matchedAllowlist.add(`${allowEntry.file}#${allowEntry.fnName}`);
+            } else {
+              writesStatusKey = true;
+            }
+          }
+
+          if (writesStatusKey) {
+            const updateStart = receiver.getStart(sf);
+            const line = sf.getLineAndCharacterOfPosition(receiver.expression.name.getStart(sf)).line + 1;
+            updateHits.push({ file: rel, line });
+            const innermostFn = fnStack[fnStack.length - 1];
+            const guarded = innermostFn ? hasCallBefore(sf, innermostFn, "assertStatusTargetOpen", updateStart) : false;
+            if (!guarded) {
+              unguarded.push({ file: rel, line });
+            }
+          }
+        }
+      }
+
+      ts.forEachChild(node, visit);
+      if (pushed) fnStack.pop();
+    }
+
+    visit(sf);
+    return { updateHits, unguarded, matchedAllowlist };
   }
 
   /** Extracts the full AST source text of a named function or method in `src`. */
@@ -217,31 +355,134 @@ describe("Increment 27 static scan — structural orders.statusKey & insert(orde
     return found;
   }
 
-  it("rejects an unguarded orders.statusKey writer placed after an earlier guarded writer (L-27bb negative fixture)", () => {
-    const syntheticSrc = `
-      export function createService() {
+  it("enforces fail-closed AST detection and CallExpression guard across negative and positive fixtures (LD-27-15, N-27bh)", () => {
+    // 1. Sibling function after a guarded writer
+    const siblingNeg = `
+      import { orders } from "./schema.js";
+      export function createSvc() {
         return {
-          async guardedWriter(tx: unknown, bound: unknown, toStatus: string) {
+          async guarded(tx: any, bound: any, toStatus: string) {
             assertStatusTargetOpen(bound, toStatus);
-            await (tx as any).update(orders).set({ statusKey: toStatus }).where(1);
+            await tx.update(orders).set({ statusKey: toStatus }).where(1);
           },
-          async unguardedSibling(tx: unknown, toStatus: string) {
-            await (tx as any).update(orders).set({ statusKey: toStatus }).where(1);
+          async unguardedSibling(tx: any, toStatus: string) {
+            await tx.update(orders).set({ statusKey: toStatus }).where(1);
           },
         };
       }
     `;
-    const result = scanStatusKeyUpdatesInSource(syntheticSrc, "synthetic.ts");
-    expect(result.updateHits).toHaveLength(2);
-    expect(result.unguarded).toHaveLength(1);
-    expect(result.unguarded[0]!.line).toBeGreaterThan(result.updateHits[0]!.line);
+    expect(scanOrdersUpdatesAst(siblingNeg, "sibling.ts", []).unguarded).toHaveLength(1);
+    const siblingPos = siblingNeg.replace("async unguardedSibling(tx: any, toStatus: string) {", "async unguardedSibling(tx: any, bound: any, toStatus: string) { assertStatusTargetOpen(bound, toStatus);");
+    expect(scanOrdersUpdatesAst(siblingPos, "sibling.ts", []).updateHits).toHaveLength(2);
+    expect(scanOrdersUpdatesAst(siblingPos, "sibling.ts", []).unguarded).toEqual([]);
+
+    // 2. Patch built outside an inline db.transaction(async (tx) => ...) callback (LD-27-15)
+    const patchTxNeg = `
+      import { orders } from "./schema.js";
+      async function updateInTx(db: any, toStatus: string) {
+        const patch = { statusKey: toStatus };
+        await db.transaction(async (tx: any) => {
+          await tx.update(orders).set(patch).where(1);
+        });
+      }
+    `;
+    const patchTxNegRes = scanOrdersUpdatesAst(patchTxNeg, "patchTx.ts", []);
+    expect(patchTxNegRes.updateHits).toHaveLength(1);
+    expect(patchTxNegRes.unguarded).toHaveLength(1);
+    const patchTxPos = `
+      import { orders } from "./schema.js";
+      async function updateInTx(db: any, bound: any, toStatus: string) {
+        const patch = { statusKey: toStatus };
+        await db.transaction(async (tx: any) => {
+          assertStatusTargetOpen(bound, toStatus);
+          await tx.update(orders).set(patch).where(1);
+        });
+      }
+    `;
+    const patchTxPosRes = scanOrdersUpdatesAst(patchTxPos, "patchTx.ts", []);
+    expect(patchTxPosRes.updateHits).toHaveLength(1);
+    expect(patchTxPosRes.unguarded).toEqual([]);
+
+    // 3. Spread in .set({ ...extra })
+    const spreadNeg = `
+      import { orders } from "./schema.js";
+      async function spreadUpdate(tx: any, extra: any) {
+        await tx.update(orders).set({ ...extra }).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(spreadNeg, "spread.ts", []).unguarded).toHaveLength(1);
+    const spreadPos = `
+      import { orders } from "./schema.js";
+      async function spreadUpdate(tx: any, bound: any, extra: any) {
+        assertStatusTargetOpen(bound, extra.statusKey);
+        await tx.update(orders).set({ ...extra }).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(spreadPos, "spread.ts", []).updateHits).toHaveLength(1);
+    expect(scanOrdersUpdatesAst(spreadPos, "spread.ts", []).unguarded).toEqual([]);
+
+    // 4. Function parameter .set(patchParam)
+    const paramNeg = `
+      import { orders } from "./schema.js";
+      async function paramUpdate(tx: any, patchParam: any) {
+        await tx.update(orders).set(patchParam).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(paramNeg, "param.ts", []).unguarded).toHaveLength(1);
+    const paramPos = `
+      import { orders } from "./schema.js";
+      async function paramUpdate(tx: any, bound: any, patchParam: any) {
+        assertStatusTargetOpen(bound, patchParam.statusKey);
+        await tx.update(orders).set(patchParam).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(paramPos, "param.ts", []).updateHits).toHaveLength(1);
+    expect(scanOrdersUpdatesAst(paramPos, "param.ts", []).unguarded).toEqual([]);
+
+    // 5. Aliased import `import { orders as ordersTable } from "./schema.js"`
+    const aliasNeg = `
+      import { orders as ordersTable } from "./schema.js";
+      async function aliasUpdate(tx: any, toStatus: string) {
+        await tx.update(ordersTable).set({ statusKey: toStatus }).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(aliasNeg, "alias.ts", []).unguarded).toHaveLength(1);
+    const aliasPos = `
+      import { orders as ordersTable } from "./schema.js";
+      async function aliasUpdate(tx: any, bound: any, toStatus: string) {
+        assertStatusTargetOpen(bound, toStatus);
+        await tx.update(ordersTable).set({ statusKey: toStatus }).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(aliasPos, "alias.ts", []).updateHits).toHaveLength(1);
+    expect(scanOrdersUpdatesAst(aliasPos, "alias.ts", []).unguarded).toEqual([]);
+
+    // 6. Comment-only guard must NOT satisfy CallExpression check
+    const commentNeg = `
+      import { orders } from "./schema.js";
+      async function commentOnly(tx: any, toStatus: string) {
+        // assertStatusTargetOpen(bound, toStatus);
+        await tx.update(orders).set({ statusKey: toStatus }).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(commentNeg, "comment.ts", []).unguarded).toHaveLength(1);
+    const commentPos = `
+      import { orders } from "./schema.js";
+      async function commentOnly(tx: any, bound: any, toStatus: string) {
+        assertStatusTargetOpen(bound, toStatus);
+        await tx.update(orders).set({ statusKey: toStatus }).where(1);
+      }
+    `;
+    expect(scanOrdersUpdatesAst(commentPos, "comment.ts", []).updateHits).toHaveLength(1);
+    expect(scanOrdersUpdatesAst(commentPos, "comment.ts", []).unguarded).toEqual([]);
   });
 
-  it("verifies every .update(orders)..where( statusKey writer and every insert(orders)/insertOrderRowInTx caller is guarded (N-27as, L-27bb)", () => {
+  it("verifies every .update(orders)..where( statusKey writer and every insert(orders)/insertOrderRowInTx caller is guarded (N-27as, LD-27-15, N-27bh)", () => {
     const serverRoot = path.resolve(import.meta.dirname, "../..");
     const updateHits: { file: string; line: number }[] = [];
     const directInsertHits: { file: string; line: number }[] = [];
     const helperInsertHits: { file: string; line: number }[] = [];
+    const matchedAllowlist = new Set<string>();
 
     function lineOf(src: string, idx: number): number {
       return src.slice(0, idx).split("\n").length;
@@ -259,9 +500,10 @@ describe("Increment 27 static scan — structural orders.statusKey & insert(orde
         const rel = path.relative(serverRoot, full);
         const sf = ts.createSourceFile(rel, src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
 
-        // 1. Structural AST-scoped scan from every `.update(orders)` to its `.where(` across lines
-        const scanned = scanStatusKeyUpdatesInSource(src, rel);
+        // 1. Fail-closed AST scan of `.update(orders).set(...)` calls
+        const scanned = scanOrdersUpdatesAst(src, rel);
         updateHits.push(...scanned.updateHits);
+        for (const k of scanned.matchedAllowlist) matchedAllowlist.add(k);
         expect(
           scanned.unguarded,
           `unguarded orders.statusKey writers found: ${scanned.unguarded.map((u) => `${u.file}:${u.line}`).join(", ")}`,
@@ -274,27 +516,46 @@ describe("Increment 27 static scan — structural orders.statusKey & insert(orde
           directInsertHits.push({ file: rel, line: lineOf(src, m.index) });
         }
 
-        // 3. Scan `insertOrderRowInTx(` callers (each must either use initialState() or call assertStatusTargetOpen() in the same enclosing function)
-        const helperRe = /\binsertOrderRowInTx\s*\(/g;
-        while ((m = helperRe.exec(src)) !== null) {
-          if (rel === "modules/orders/orderInsert.ts") continue;
-          const line = lineOf(src, m.index);
-          helperInsertHits.push({ file: rel, line });
-          const prefix = enclosingFunctionPrefixAst(sf, src, m.index);
-          const guardedByInitial = prefix.includes("initialState(");
-          const guardedByAssert = prefix.includes("assertStatusTargetOpen(");
-          expect(
-            guardedByInitial || guardedByAssert,
-            `insertOrderRowInTx caller at ${rel}:${line} must either bind initialState() or call assertStatusTargetOpen() in the same function body`,
-          ).toBe(true);
+        // 3. Scan `insertOrderRowInTx(` callers (each must call initialState() or assertStatusTargetOpen() in its innermost enclosing function)
+        const fnStack: ts.FunctionLikeDeclaration[] = [];
+        function visitInsertHelpers(node: ts.Node) {
+          const pushed = isFunctionLike(node);
+          if (pushed) fnStack.push(node);
+          if (
+            rel !== "modules/orders/orderInsert.ts" &&
+            ts.isCallExpression(node) &&
+            ts.isIdentifier(node.expression) &&
+            node.expression.text === "insertOrderRowInTx"
+          ) {
+            const pos = node.getStart(sf);
+            const line = sf.getLineAndCharacterOfPosition(pos).line + 1;
+            helperInsertHits.push({ file: rel, line });
+            const enclosing = fnStack[fnStack.length - 1];
+            const guardedByInitial = enclosing ? hasCallBefore(sf, enclosing, "initialState", pos) : false;
+            const guardedByAssert = enclosing ? hasCallBefore(sf, enclosing, "assertStatusTargetOpen", pos) : false;
+            expect(
+              guardedByInitial || guardedByAssert,
+              `insertOrderRowInTx caller at ${rel}:${line} must either bind initialState() or call assertStatusTargetOpen() in the same function body`,
+            ).toBe(true);
+          }
+          ts.forEachChild(node, visitInsertHelpers);
+          if (pushed) fnStack.pop();
         }
+        visitInsertHelpers(sf);
       }
     }
 
     walk(serverRoot);
-    // All three orderService.ts writers must be discovered by the structural scan
-    expect(updateHits.length).toBeGreaterThanOrEqual(3);
-    expect(updateHits.every((h) => h.file === "modules/orders/orderService.ts")).toBe(true);
+    // Every allowlist entry must be matched (fails if an allowlisted function disappears or is unused)
+    expect([...matchedAllowlist].sort()).toEqual(
+      NON_LITERAL_UPDATE_ALLOWLIST.map((e) => `${e.file}#${e.fnName}`).sort(),
+    );
+    // Exact real statusKey writers in server/
+    expect(updateHits.map((h) => `${h.file}:${h.line}`)).toEqual([
+      "modules/orders/orderService.ts:1396",
+      "modules/orders/orderService.ts:1493",
+      "modules/orders/orderService.ts:1603",
+    ]);
 
     // Only the shared helper orderInsert.ts may call .insert(orders) directly
     expect(directInsertHits.length).toBe(1);
@@ -495,6 +756,34 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
         makeDefault: false,
       }),
     ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" } });
+
+    // N-27bi: discriminating stageKeySchema boundary on acknowledgedDisabledGates
+    // 48-char valid key passes input schema and reaches service -> STAGE_DISABLED_GATE_UNACKNOWLEDGED (not the gated key)
+    await expect(
+      adminCall.admin.workflows.drafts.publish({
+        draftId: created.publicId,
+        expectedVersion: saved.rowVersion,
+        makeDefault: false,
+        acknowledgedDisabledGates: ["a".repeat(48)],
+      }),
+    ).rejects.toMatchObject({ cause: { code: "VALIDATION", reasonCode: "STAGE_DISABLED_GATE_UNACKNOWLEDGED" } });
+    // 49-char key and key with out-of-pattern character are rejected at input schema -> BAD_REQUEST
+    await expect(
+      adminCall.admin.workflows.drafts.publish({
+        draftId: created.publicId,
+        expectedVersion: saved.rowVersion,
+        makeDefault: false,
+        acknowledgedDisabledGates: ["a".repeat(49)],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
+    await expect(
+      adminCall.admin.workflows.drafts.publish({
+        draftId: created.publicId,
+        expectedVersion: saved.rowVersion,
+        makeDefault: false,
+        acknowledgedDisabledGates: ["bad-key!"],
+      }),
+    ).rejects.toMatchObject({ code: "BAD_REQUEST" });
 
     // With acknowledgement -> succeeds and audits acknowledged_disabled_gates
     const published = await adminCall.admin.workflows.drafts.publish({
@@ -991,62 +1280,67 @@ describe("Increment 27 DB integration — publish acknowledgement, lineage, and 
     }
   });
 
-  it("editorDisplayNameInTx fails closed to null on missing port or decrypt failure (no warning), and logs one sanitized warning when identity throws (N-27bf)", async () => {
-    const warnings: { msg: string; meta?: Record<string, unknown> }[] = [];
-    const spyLogger: Logger = {
-      debug() {},
-      info() {},
-      warn(msg, meta) {
-        warnings.push({ msg, meta });
+  it("editorDisplayNameInTx fails closed to null on missing port or decrypt failure (no warning), and logs one sanitized warning via the real logger without userId when identity throws (N-27bf, N-27bg)", async () => {
+    const capturedLines: { level: string; line: string }[] = [];
+    const restoreSink = setLogSink({
+      write(level, line) {
+        capturedLines.push({ level, line });
       },
-      error() {},
-      child() {
-        return spyLogger;
-      },
-    };
+    });
+    const realLogger: Logger = createLogger({
+      logLevel: "info",
+      serviceName: "readypackets-test",
+      releaseRef: "test",
+      deploymentProfile: "development",
+    });
 
-    // 1. Missing identity port -> null, 0 warnings
-    const missingPortResult = await editorDisplayNameInTx({} as Services, t.db, 42, spyLogger);
-    expect(missingPortResult).toBeNull();
-    expect(warnings).toHaveLength(0);
+    try {
+      // 1. Missing identity port -> null, 0 warnings
+      const missingPortResult = await editorDisplayNameInTx({} as Services, t.db, 42, realLogger);
+      expect(missingPortResult).toBeNull();
+      expect(capturedLines).toHaveLength(0);
 
-    // 2. Decrypt failure handled inside identity.users.displayNameInTx (returns null) -> null, 0 warnings
-    const decryptNullServices = {
-      identity: {
-        users: {
-          displayNameInTx: async () => null,
-        },
-      },
-    } as unknown as Services;
-    const decryptNullResult = await editorDisplayNameInTx(decryptNullServices, t.db, 42, spyLogger);
-    expect(decryptNullResult).toBeNull();
-    expect(warnings).toHaveLength(0);
-
-    // 3. Identity port throwing (e.g. DB error propagating out of identity) -> null + 1 sanitized warning with correlationId
-    const throwingServices = {
-      identity: {
-        users: {
-          displayNameInTx: async () => {
-            throw new Error("DB error for Zeus Greene zeus@example.test");
+      // 2. Decrypt failure handled inside identity.users.displayNameInTx (returns null) -> null, 0 warnings
+      const decryptNullServices = {
+        identity: {
+          users: {
+            displayNameInTx: async () => null,
           },
         },
-      },
-    } as unknown as Services;
-    const ctx = newRequestContext("test");
-    ctx.correlationId = "corr-n27bf-1";
-    const thrownResult = await runWithRequestContext(ctx, () =>
-      editorDisplayNameInTx(throwingServices, t.db, 42, spyLogger),
-    );
-    expect(thrownResult).toBeNull();
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]!.meta).toEqual({
-      code: "WORKFLOW_EDITOR_NAME_UNAVAILABLE",
-      userId: 42,
-      correlationId: "corr-n27bf-1",
-    });
-    const serialized = JSON.stringify(warnings[0]);
-    expect(serialized).not.toContain("Zeus Greene");
-    expect(serialized).not.toContain("zeus@example.test");
-    expect(serialized).not.toContain("DB error");
+      } as unknown as Services;
+      const decryptNullResult = await editorDisplayNameInTx(decryptNullServices, t.db, 42, realLogger);
+      expect(decryptNullResult).toBeNull();
+      expect(capturedLines).toHaveLength(0);
+
+      // 3. Identity port throwing -> null + 1 real-logger warning with correlation_id from requestContext and NO userId/name/email/error text
+      const throwingServices = {
+        identity: {
+          users: {
+            displayNameInTx: async () => {
+              throw new Error("DB error for Zeus Greene zeus@example.test");
+            },
+          },
+        },
+      } as unknown as Services;
+      const ctx = newRequestContext("test");
+      ctx.correlationId = "corr-n27bg-1";
+      const thrownResult = await runWithRequestContext(ctx, () =>
+        editorDisplayNameInTx(throwingServices, t.db, 42, realLogger),
+      );
+      expect(thrownResult).toBeNull();
+      expect(capturedLines).toHaveLength(1);
+      expect(capturedLines[0]!.level).toBe("warn");
+      const parsed = JSON.parse(capturedLines[0]!.line) as Record<string, unknown>;
+      expect(parsed.code).toBe("WORKFLOW_EDITOR_NAME_UNAVAILABLE");
+      expect(parsed.correlation_id).toBe("corr-n27bg-1");
+      expect("userId" in parsed).toBe(false);
+      expect("user_id" in parsed).toBe(false);
+      expect("correlationId" in parsed).toBe(false);
+      expect(capturedLines[0]!.line).not.toContain("Zeus Greene");
+      expect(capturedLines[0]!.line).not.toContain("zeus@example.test");
+      expect(capturedLines[0]!.line).not.toContain("DB error");
+    } finally {
+      restoreSink();
+    }
   });
 });

@@ -75,6 +75,17 @@ export function StudioValidationPanel({
   const headingRef = useRef<HTMLHeadingElement>(null);
   const asideRef = useRef<HTMLElement>(null);
   const isDesktop = useIsDesktopValidationDock();
+  const prevIsDesktopRef = useRef(isDesktop);
+
+  // LD-27-12: if the docked panel was open on desktop and the viewport drops below 1280px,
+  // close it rather than auto-opening a modal Drawer unprompted.
+  useEffect(() => {
+    const wasDesktop = prevIsDesktopRef.current;
+    prevIsDesktopRef.current = isDesktop;
+    if (wasDesktop && !isDesktop && open) {
+      onClose();
+    }
+  }, [isDesktop, open, onClose]);
 
   useEffect(() => {
     if (!open || focusSeq === 0) return;
