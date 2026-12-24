@@ -1,7 +1,7 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
-import type { ReactElement } from "react";
+import { useLayoutEffect, type ReactElement } from "react";
 import superjson from "superjson";
 import { describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
@@ -261,16 +261,16 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(previewSpy).toHaveBeenCalledWith({ options: { staff: true, backups: false, configuration: true } });
 
     const scheduleButton = screen.getByRole("button", { name: "Schedule factory reset" });
-    expect(scheduleButton).toBeDisabled();
+    expect(scheduleButton).toHaveAttribute("aria-disabled", "true");
 
     // Check required acknowledgements (including evidence_channels_changed).
     await user.click(screen.getByRole("checkbox", { name: /I have exported any issued invoices/i }));
     await user.click(screen.getByRole("checkbox", { name: /I have reviewed recent changes to mail or SIEM destinations/i }));
-    expect(scheduleButton).toBeDisabled();
+    expect(scheduleButton).toHaveAttribute("aria-disabled", "true");
 
     // Type canonical host (case-insensitive).
     await user.type(screen.getByLabelText(/Type the canonical host name/i), "PORTAL.EXAMPLE.TEST");
-    expect(scheduleButton).toBeEnabled();
+    expect(scheduleButton).not.toHaveAttribute("aria-disabled");
 
     await expectNoAxeViolations(container);
 
@@ -1906,5 +1906,204 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(screen.getByText(/Some local backup archives were already deleted by this run/)).toBeInTheDocument();
     expect(screen.queryByText(/inspect or restore from backup\./)).not.toBeInTheDocument();
     partialRender.unmount();
+  });
+
+  it("L-25cc: binds acknowledgements and typed host to previewToken in the same render (before effects) so refreshing to a new token clears inputs, sets aria-disabled, and blocks submit", async () => {
+    const user = userEvent.setup();
+    const firstToken = ["preview", "tok", "a"].join("-");
+    const nextToken = ["preview", "tok", "b"].join("-");
+    const onConfirm = vi.fn();
+    let sawFirstRenderCleared = false;
+
+    function FirstRenderObserver({ preview }: { preview: PreviewView }) {
+      useLayoutEffect(() => {
+        if (preview.previewToken !== nextToken) return;
+        const boxes = screen.getAllByRole("checkbox");
+        const hostInput = screen.getByLabelText(/Type the canonical host name/i) as HTMLInputElement;
+        const submitBtn = screen.getByRole("button", { name: "Schedule factory reset" });
+        expect(boxes.length).toBeGreaterThan(0);
+        for (const box of boxes) {
+          expect(box).not.toBeChecked();
+        }
+        expect(hostInput.value).toBe("");
+        expect(submitBtn).toHaveAttribute("aria-disabled", "true");
+        // Activating the submit control during the very first render with the new token must send nothing.
+        fireEvent.click(submitBtn);
+        expect(onConfirm).not.toHaveBeenCalled();
+        sawFirstRenderCleared = true;
+      }, [preview.previewToken]);
+
+      return (
+        <PreviewConfirmPanel
+          preview={preview}
+          confirmPending={false}
+          confirmError={null}
+          previewStale={false}
+          onConfirm={onConfirm}
+          onRefreshPreview={vi.fn()}
+          onBack={vi.fn()}
+        />
+      );
+    }
+
+    const { rerender } = renderUi(
+      <FirstRenderObserver preview={{ ...previewFixture, previewToken: firstToken }} />,
+    );
+
+    // Tick every required acknowledgement and type the canonical host.
+    for (const box of screen.getAllByRole("checkbox")) {
+      await user.click(box);
+    }
+    await user.type(screen.getByLabelText(/Type the canonical host name/i), "portal.example.test");
+    const submitBtn = screen.getByRole("button", { name: "Schedule factory reset" });
+    expect(submitBtn).not.toHaveAttribute("aria-disabled");
+
+    // Refresh to a new preview token: same-render derivation clears boxes, host, and aria-disabled before effects run.
+    rerender(<FirstRenderObserver preview={{ ...previewFixture, previewToken: nextToken }} />);
+    expect(sawFirstRenderCleared).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Schedule factory reset" }));
+    expect(onConfirm).not.toHaveBeenCalled();
+  });
+
+  it("N-25cg (c): pins onStartAnother ref reset so a stale current poll after Abandon never bounces back to the report on Return to readiness checks", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const pausedRun: RunView = {
+        ...scheduledRunFixture,
+        runId: "run_n25cg_c",
+        state: "paused",
+        startedAt: "2026-12-23T20:10:00.000Z",
+        stage: "orders",
+        stageIndex: 3,
+        can: { cancel: false, start: false, continue: true, abandon: true },
+      };
+      const abandonedRun: RunView = {
+        ...pausedRun,
+        state: "abandoned",
+        finishedAt: "2026-12-23T20:15:00.000Z",
+        abandonedBy: "administrator",
+        can: { cancel: false, start: false, continue: false, abandon: false },
+      };
+
+      let abandoned = false;
+      let staleCurrentAfterAbandon = 1;
+      const reportSpy = vi.fn(() => abandonedRun);
+
+      renderConsole(<FactoryResetPage />, {
+        "factoryReset.readiness": () => ({
+          ...readyFixture,
+          canPreview: abandoned && staleCurrentAfterAbandon === 0,
+          openRun: abandoned && staleCurrentAfterAbandon === 0 ? null : pausedRun,
+          lastRun: abandoned
+            ? {
+                runId: abandonedRun.runId,
+                state: "abandoned",
+                finishedAt: abandonedRun.finishedAt!,
+              }
+            : null,
+        }),
+        "factoryReset.current": () => {
+          if (!abandoned) return pausedRun;
+          if (staleCurrentAfterAbandon > 0) {
+            staleCurrentAfterAbandon -= 1;
+            return pausedRun;
+          }
+          return null;
+        },
+        "factoryReset.report": reportSpy,
+        "factoryReset.abandon": () => {
+          abandoned = true;
+          return abandonedRun;
+        },
+      });
+
+      await user.click(await screen.findByRole("button", { name: "Abandon reset" }));
+      await user.type(
+        screen.getByLabelText("Type this installation's canonical host name to abandon"),
+        "portal.example.test",
+      );
+      await user.click(screen.getByRole("button", { name: "Confirm abandon" }));
+
+      // Stale current poll returns pausedRun once (re-arming lastActiveRunIdRef), then poll settles to null and shows report.
+      await vi.advanceTimersByTimeAsync(5_500);
+      await screen.findByRole("heading", { level: 2, name: "Factory reset abandoned" });
+
+      // Clicking Return to readiness checks relies on onStartAnother clearing lastActiveRunIdRef/handledEndedRunIdRef.
+      await user.click(screen.getByRole("button", { name: "Return to readiness checks" }));
+      await screen.findByRole("button", { name: "Preview factory reset" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(reportSpy).not.toHaveBeenCalled();
+      expect(screen.queryByRole("heading", { level: 2, name: "Factory reset abandoned" })).not.toBeInTheDocument();
+      const readinessH2 = await screen.findByRole("heading", {
+        level: 2,
+        name: "Latest factory reset run: abandoned",
+      });
+      expect(document.activeElement).toBe(readinessH2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("N-25cg (d): polls failed runs through the readiness.openRun fallback branch when initial factoryReset.current errors", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const failedRun: RunView = {
+        ...scheduledRunFixture,
+        runId: "run_n25cg_d",
+        state: "failed",
+        startedAt: "2026-12-23T20:10:00.000Z",
+        stage: "orders",
+        stageIndex: 3,
+        plainStatus: "Failed at orders stage.",
+        can: { cancel: false, start: false, continue: true, abandon: true },
+      };
+      const abandonedReport: RunView = {
+        ...failedRun,
+        state: "abandoned",
+        finishedAt: "2026-12-23T20:20:00.000Z",
+        abandonedBy: "administrator",
+        plainStatus: "Abandoned by another administrator.",
+        can: { cancel: false, start: false, continue: false, abandon: false },
+      };
+
+      let currentCalls = 0;
+      renderConsole(<FactoryResetPage />, {
+        "factoryReset.readiness": () => ({
+          ...readyFixture,
+          canPreview: currentCalls >= 2,
+          openRun: currentCalls >= 2 ? null : failedRun,
+        }),
+        "factoryReset.current": () => {
+          currentCalls += 1;
+          if (currentCalls === 1) {
+            throw new FakeTrpcError(503, {
+              domainCode: "TEMPORARY_UNAVAILABLE",
+              reasonCode: "TEMPORARY_UNAVAILABLE",
+              safeMessage: "Temporary error loading current run.",
+              requestId: "req_n25cg_d",
+            });
+          }
+          return null;
+        },
+        "factoryReset.report": () => abandonedReport,
+      });
+
+      // Wait for initial current call to error while RunActivePanel renders from readiness.openRun (failed).
+      await screen.findByRole("heading", { level: 2, name: "Factory reset failed" });
+      await waitFor(() => {
+        expect(currentCalls).toBe(1);
+      });
+
+      // Because currentQuery.state.status is "error", refetchInterval must consult readiness.openRun.state === "failed".
+      await vi.advanceTimersByTimeAsync(5_500);
+
+      await waitFor(() => {
+        expect(currentCalls).toBeGreaterThanOrEqual(2);
+      });
+      await screen.findByRole("heading", { level: 2, name: "Factory reset abandoned" });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

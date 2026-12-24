@@ -56,8 +56,19 @@ export function PreviewConfirmPanel({
   autoFocusHeading = false,
   focusNonce = 0,
 }: PreviewConfirmPanelProps) {
-  const [checkedAcks, setCheckedAcks] = useState<Partial<Record<RequiredAcknowledgement, boolean>>>({});
-  const [typedHost, setTypedHost] = useState("");
+  const [confirmState, setConfirmState] = useState<{
+    token: string;
+    acks: Partial<Record<RequiredAcknowledgement, boolean>>;
+    typedHost: string;
+  }>({
+    token: preview.previewToken,
+    acks: {},
+    typedHost: "",
+  });
+  const checkedAcks: Partial<Record<RequiredAcknowledgement, boolean>> =
+    confirmState.token === preview.previewToken ? confirmState.acks : {};
+  const typedHost =
+    confirmState.token === preview.previewToken ? confirmState.typedHost : "";
   const [nowMs, setNowMs] = useState(() => Date.now());
   const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
@@ -72,8 +83,6 @@ export function PreviewConfirmPanel({
   useEffect(() => {
     if (prevPreviewTokenRef.current === preview.previewToken) return;
     prevPreviewTokenRef.current = preview.previewToken;
-    setCheckedAcks({});
-    setTypedHost("");
     // If focus dropped to body (for example, the stale-preview callout's Refresh button unmounted),
     // restore focus to the preview heading so keyboard users never land on BODY.
     if (document.activeElement === null || document.activeElement === document.body) {
@@ -372,7 +381,14 @@ export function PreviewConfirmPanel({
                     label={acknowledgementCopyForPreview(ack, preview.evidence.independence)}
                     checked={Boolean(checkedAcks[ack])}
                     onCheckedChange={(checked) =>
-                      setCheckedAcks((prev) => ({ ...prev, [ack]: checked }))
+                      setConfirmState((prev) => ({
+                        token: preview.previewToken,
+                        acks: {
+                          ...(prev.token === preview.previewToken ? prev.acks : {}),
+                          [ack]: checked,
+                        },
+                        typedHost: prev.token === preview.previewToken ? prev.typedHost : "",
+                      }))
                     }
                   />
                 </div>
@@ -388,7 +404,14 @@ export function PreviewConfirmPanel({
             <Input
               id="factory-reset-confirm-host"
               value={typedHost}
-              onChange={(event) => setTypedHost(event.target.value)}
+              onChange={(event) => {
+                const nextHost = event.target.value;
+                setConfirmState((prev) => ({
+                  token: preview.previewToken,
+                  acks: prev.token === preview.previewToken ? prev.acks : {},
+                  typedHost: nextHost,
+                }));
+              }}
               placeholder={preview.confirmationHost}
               autoComplete="off"
               spellCheck={false}
@@ -402,7 +425,12 @@ export function PreviewConfirmPanel({
           ) : null}
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="submit" variant="danger" disabled={!canSubmit} loading={confirmPending}>
+            <Button
+              type="submit"
+              variant="danger"
+              aria-disabled={!canSubmit || confirmPending || undefined}
+              loading={confirmPending}
+            >
               Schedule factory reset
             </Button>
             <Button

@@ -237,17 +237,12 @@ export default function FactoryResetPage() {
     }
 
     const endedRunId = lastActiveRunIdRef.current;
-    if (endedRunId && terminalRun?.runId === endedRunId) {
-      lastActiveRunIdRef.current = null;
-      handledEndedRunIdRef.current = endedRunId;
-      return;
-    }
-
     if (
       !endedRunId ||
       !currentSucceeded ||
       handledEndedRunIdRef.current === endedRunId ||
       actionPending !== null ||
+      terminalRun?.runId === endedRunId ||
       preview !== null
     ) {
       return;
