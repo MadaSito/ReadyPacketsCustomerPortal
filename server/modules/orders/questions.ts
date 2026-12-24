@@ -6,10 +6,10 @@ import { conflict, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEmitter, Clock, DbOrTx, FieldCrypto, SessionPrincipal, Tx } from "../../core/types.js";
 import { users } from "../identity/schema.js";
-import { lockBlocks } from "./policy.js";
+import { lockBlocks, ORDER_NOT_FOUND } from "./policy.js";
 import { canCustomerAnswer, createPhaseWorkAccess, stageNotOpen, type PhaseRef, type QuestionsDeps } from "./questionsAccess.js";
 import { orderQuestionAnswers as answers, orderQuestions as questions } from "./questionsSchema.js";
-import { orderPhaseLocks, orderStageProgress } from "./schema.js";
+import { orderPhaseLocks, orders, orderStageProgress } from "./schema.js";
 import { stageIndexOfStatus, stageModelOf } from "./stageModel.js";
 import type { BoundWorkflow } from "./workflows.js";
 import { findState } from "./workflowTypes.js";
@@ -87,10 +87,12 @@ export interface ApplyPhaseTemplatesResult {
 }
 
 /**
- * Increment 26 (W4, L-26b, L-26f, N-26f, N-26j, N-26t, N-26u, N-26v): single helper that materializes
- * workflow-defined phase question templates into `order_questions` inside the caller's transaction (with the
- * order row already locked).
+ * Increment 26 (W4, L-26b, L-26f, N-26f, N-26j, N-26t, N-26u, N-26v, LD-26-1): single helper that materializes
+ * workflow-defined phase question templates into `order_questions` inside the caller's transaction.
  *
+ * - Serializes concurrent template writes itself by locking the target `orders` row `FOR UPDATE` as its first
+ *   database statement after the pure early returns (re-locking a row the caller already holds is a no-op; a
+ *   missing order fails with `ORDER_NOT_FOUND` rather than returning silently).
  * - Runs only for format-3 workflows (`!model.derived`) on unlocked orders (`lockState === "none"`),
  *   in a non-terminal, non-canceled status (`statusDef.kind !== "terminal" && !input.canceled`),
  *   on an unlocked phase in a working state (`"open"` or `"reopened"`).
@@ -117,6 +119,16 @@ export async function applyPhaseTemplatesInTx(
   if (toIndex < 0) return { applied: 0, skipped: 0 };
   const stage = model.stages[toIndex]!;
   if (!stage.questions?.length) return { applied: 0, skipped: 0 };
+
+  // LD-26-1: enforce order-row serialization inside the helper itself so concurrent callers cannot deadlock on
+  // `order_questions_template_uq` gap locks; re-locking an already-held row in the same tx is a no-op.
+  const [lockedOrder] = await tx
+    .select({ id: orders.id })
+    .from(orders)
+    .where(eq(orders.id, input.orderId))
+    .limit(1)
+    .for("update");
+  if (!lockedOrder) throw ORDER_NOT_FOUND();
 
   const [activeLock] = await tx
     .select({ id: orderPhaseLocks.id })
