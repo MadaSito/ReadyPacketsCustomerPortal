@@ -2,9 +2,9 @@
  * Factory reset readiness checklist and scope options (D2, D3, D4).
  * Options default to off; uses accessible 44 px checkboxes for keyboard and screen-reader accessibility.
  */
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { Link } from "wouter";
-import { Badge, Button, Callout, Card, Checkbox, formatDateTime } from "@/ui";
+import { Badge, Button, Callout, Card, Checkbox, formatDateTime, NAVIGATION_FOCUS_HEADING_CLASS } from "@/ui";
 import { RUN_STATE_META, type Readiness, type ResetOptions } from "../api";
 
 interface ReadinessPanelProps {
@@ -16,6 +16,7 @@ interface ReadinessPanelProps {
   onRefresh: () => void;
   refreshing: boolean;
   autoFocusHeading?: boolean;
+  lastRunHeadingRef?: RefObject<HTMLHeadingElement | null>;
 }
 
 export function ReadinessPanel({
@@ -27,6 +28,7 @@ export function ReadinessPanel({
   onRefresh,
   refreshing,
   autoFocusHeading = false,
+  lastRunHeadingRef,
 }: ReadinessPanelProps) {
   const headingRef = useRef<HTMLSpanElement | null>(null);
 
@@ -51,6 +53,10 @@ export function ReadinessPanel({
                 ? "warning"
                 : "info"
           }
+          titleAs="h2"
+          titleRef={lastRunHeadingRef}
+          titleTabIndex={-1}
+          titleClassName={`inline-block ${NAVIGATION_FOCUS_HEADING_CLASS}`}
           title={`Latest factory reset run: ${lastRunMeta.label.toLowerCase()}`}
           actions={
             <Button asChild variant="secondary" size="sm" className="min-h-11 min-w-11">
@@ -71,7 +77,7 @@ export function ReadinessPanel({
           <span
             ref={headingRef}
             tabIndex={-1}
-            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+            className={`inline-block ${NAVIGATION_FOCUS_HEADING_CLASS}`}
           >
             Readiness checks
           </span>

@@ -3,7 +3,18 @@
  * stage-by-stage progress, lease status, and continue/cancel/start/abandon controls (D5, D6, D9.5, D10).
  */
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueList } from "@/ui";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  Field,
+  formatDateTime,
+  Input,
+  KeyValueList,
+  NAVIGATION_FOCUS_HEADING_CLASS,
+  PROGRAMMATIC_FOCUS_TARGET_CLASS,
+} from "@/ui";
 import {
   describeEvidenceDelivery,
   formatRemaining,
@@ -40,7 +51,7 @@ export function RunActivePanel({
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAbandonForm, setShowAbandonForm] = useState(false);
   const [abandonHost, setAbandonHost] = useState("");
-  const headingRef = useRef<HTMLSpanElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
   const prevStateRef = useRef(run.state);
 
@@ -84,15 +95,11 @@ export function RunActivePanel({
     <div className="grid min-w-0 gap-4">
       <Callout
         tone={run.state === "failed" ? "danger" : "warning"}
-        title={
-          <span
-            ref={headingRef}
-            tabIndex={-1}
-            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
-          >
-            Factory reset {stateMeta.label.toLowerCase()}
-          </span>
-        }
+        titleAs="h2"
+        titleRef={headingRef}
+        titleTabIndex={-1}
+        titleClassName={`inline-block ${NAVIGATION_FOCUS_HEADING_CLASS}`}
+        title={`Factory reset ${stateMeta.label.toLowerCase()}`}
       >
         <p>{run.plainStatus}</p>
       </Callout>
@@ -101,7 +108,7 @@ export function RunActivePanel({
         <div
           ref={errorRef}
           tabIndex={-1}
-          className="rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+          className={`rounded-[var(--radius-card)] ${PROGRAMMATIC_FOCUS_TARGET_CLASS}`}
         >
           <Callout tone="danger" title="Action could not be completed" live="assertive">
             {actionError}

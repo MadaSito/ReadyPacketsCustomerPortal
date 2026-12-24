@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef } from "react";
 import { Link } from "wouter";
-import { Badge, Button, Callout, Card, formatDateTime, KeyValueList } from "@/ui";
+import { Badge, Button, Callout, Card, formatDateTime, KeyValueList, NAVIGATION_FOCUS_HEADING_CLASS } from "@/ui";
 import {
   describeEffectiveBackups,
   describeEvidenceDelivery,
@@ -31,7 +31,7 @@ const SPOOL_TONES: Record<
 };
 
 export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false }: RunReportPanelProps) {
-  const headingRef = useRef<HTMLSpanElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
 
   useEffect(() => {
     if (autoFocusHeading) {
@@ -64,15 +64,11 @@ export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false }
     <div className="grid min-w-0 gap-4">
       <Callout
         tone={run.state === "completed" ? "success" : run.state === "abandoned" ? "danger" : "info"}
-        title={
-          <span
-            ref={headingRef}
-            tabIndex={-1}
-            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
-          >
-            Factory reset {stateMeta.label.toLowerCase()}
-          </span>
-        }
+        titleAs="h2"
+        titleRef={headingRef}
+        titleTabIndex={-1}
+        titleClassName={`inline-block ${NAVIGATION_FOCUS_HEADING_CLASS}`}
+        title={`Factory reset ${stateMeta.label.toLowerCase()}`}
       >
         <p>{run.plainStatus}</p>
         {run.state === "abandoned" ? (

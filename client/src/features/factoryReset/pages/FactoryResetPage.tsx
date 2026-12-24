@@ -4,7 +4,7 @@
  * staged execution (start/continue/abandon), and final report views against the frozen r2.1 API.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { errorMessage, safeError } from "@/lib/trpc";
 import { Callout, ErrorState, formatDateTime, PageHeader, Skeleton, StepUpCancelledError, useStepUp } from "@/ui";
 import {
@@ -64,6 +64,11 @@ export default function FactoryResetPage() {
   const [actionPending, setActionPending] = useState<"cancel" | "start" | "continue" | "abandon" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [pendingFocusView, setPendingFocusView] = useState<"readiness" | "preview" | "active" | "report" | null>(null);
+  const panelContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastRunHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const lastActiveRunIdRef = useRef<string | null>(null);
+  const handledEndedRunIdRef = useRef<string | null>(null);
+  const awaitingFallbackReadinessFocusRef = useRef(false);
 
   const readinessQuery = useQuery({
     queryKey: ["factoryReset", "readiness"],
@@ -77,7 +82,11 @@ export default function FactoryResetPage() {
     enabled: hasReadinessOpenRun || confirmPending || confirmRecovering,
     refetchInterval: (query) => {
       if (confirmPending || confirmRecovering) return 3_000;
-      const openState = query.state.data?.state ?? readinessQuery.data?.openRun?.state;
+      if (query.state.status === "success") {
+        const state = query.state.data?.state;
+        return state === "scheduled" || state === "running" || state === "paused" ? 5_000 : false;
+      }
+      const openState = readinessQuery.data?.openRun?.state;
       return openState === "scheduled" || openState === "running" || openState === "paused" ? 5_000 : false;
     },
   });
@@ -159,6 +168,8 @@ export default function FactoryResetPage() {
     try {
       const updated = await stepUp.run(fn, { reason });
       if (isTerminalRun(updated)) {
+        lastActiveRunIdRef.current = null;
+        handledEndedRunIdRef.current = updated.runId;
         setPendingFocusView("report");
         setTerminalRun(updated);
       } else {
@@ -193,6 +204,97 @@ export default function FactoryResetPage() {
   const shouldAutoFocus =
     currentView !== null && pendingFocusView === currentView;
 
+  const currentData = currentQuery.data;
+  const currentSucceeded = currentQuery.isSuccess;
+  const refetchReadiness = readinessQuery.refetch;
+  const lastRunId = readiness?.lastRun?.runId ?? null;
+
+  useEffect(() => {
+    if (activeRun) {
+      lastActiveRunIdRef.current = activeRun.runId;
+      handledEndedRunIdRef.current = null;
+      awaitingFallbackReadinessFocusRef.current = false;
+      return;
+    }
+
+    const endedRunId = lastActiveRunIdRef.current;
+    if (
+      !endedRunId ||
+      !currentSucceeded ||
+      handledEndedRunIdRef.current === endedRunId ||
+      actionPending !== null ||
+      terminalRun?.runId === endedRunId ||
+      preview !== null
+    ) {
+      return;
+    }
+
+    handledEndedRunIdRef.current = endedRunId;
+    lastActiveRunIdRef.current = null;
+
+    const activeEl = document.activeElement;
+    const focusWasInPanelOrBody =
+      activeEl === null ||
+      activeEl === document.body ||
+      Boolean(panelContainerRef.current?.contains(activeEl));
+
+    let cancelled = false;
+    void qc.invalidateQueries({ queryKey: ["factoryReset", "readiness"] });
+
+    void (async () => {
+      const canStillFocus = () => {
+        const el = document.activeElement;
+        return (
+          focusWasInPanelOrBody &&
+          (el === null || el === document.body || Boolean(panelContainerRef.current?.contains(el)))
+        );
+      };
+
+      if (currentData && isTerminalRun(currentData) && currentData.runId === endedRunId) {
+        if (cancelled) return;
+        if (canStillFocus()) setPendingFocusView("report");
+        setTerminalRun(currentData);
+        return;
+      }
+
+      try {
+        const report = await api.report({ runId: endedRunId });
+        if (cancelled) return;
+        if (canStillFocus()) setPendingFocusView("report");
+        setTerminalRun(report);
+      } catch {
+        if (cancelled) return;
+        awaitingFallbackReadinessFocusRef.current = focusWasInPanelOrBody;
+        await refetchReadiness();
+        if (cancelled) return;
+        if (awaitingFallbackReadinessFocusRef.current && lastRunHeadingRef.current && canStillFocus()) {
+          lastRunHeadingRef.current.focus();
+          awaitingFallbackReadinessFocusRef.current = false;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeRun, actionPending, api, currentData, currentSucceeded, preview, qc, refetchReadiness, terminalRun?.runId]);
+
+  useEffect(() => {
+    if (awaitingFallbackReadinessFocusRef.current && currentView === "readiness" && lastRunHeadingRef.current) {
+      const activeEl = document.activeElement;
+      const focusInPanelOrBody =
+        activeEl === null ||
+        activeEl === document.body ||
+        Boolean(panelContainerRef.current?.contains(activeEl));
+      if (focusInPanelOrBody) {
+        lastRunHeadingRef.current.focus();
+      }
+      awaitingFallbackReadinessFocusRef.current = false;
+    } else if (currentView !== "readiness") {
+      awaitingFallbackReadinessFocusRef.current = false;
+    }
+  }, [currentView, lastRunId]);
+
   return (
     <>
       <PageHeader
@@ -214,6 +316,7 @@ export default function FactoryResetPage() {
         </div>
       ) : null}
 
+      <div ref={panelContainerRef}>
       {activeRun ? (
         <RunActivePanel
           run={activeRun}
@@ -302,8 +405,10 @@ export default function FactoryResetPage() {
           onRefresh={() => void readinessQuery.refetch()}
           refreshing={readinessQuery.isFetching}
           autoFocusHeading={shouldAutoFocus}
+          lastRunHeadingRef={lastRunHeadingRef}
         />
       ) : null}
+      </div>
     </>
   );
 }

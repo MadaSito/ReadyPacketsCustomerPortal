@@ -123,8 +123,14 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
     setPending(null);
     if (returnTo) {
       // Defer one frame so callers' `finally` blocks can clear `disabled` before restoring focus.
+      // Only restore if focus dropped to body/null so consumers that focus another field on cancel keep it.
       requestAnimationFrame(() => {
-        if (returnTo.isConnected && !returnTo.hasAttribute("disabled")) {
+        const active = document.activeElement;
+        if (
+          (active === null || active === document.body) &&
+          returnTo.isConnected &&
+          !returnTo.hasAttribute("disabled")
+        ) {
           returnTo.focus();
         }
       });

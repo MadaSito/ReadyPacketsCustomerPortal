@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Info, PowerOff, SearchX, Sparkles, XCircle, type LucideIcon } from "lucide-react";
 import { QueryClientContext } from "@tanstack/react-query";
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react";
 import { errorMessage, safeError } from "@/lib/trpc";
 import { Button } from "./Button";
 import { cn } from "./cn";
@@ -17,6 +17,14 @@ const calloutStyles: Record<CalloutTone, { box: string; icon: LucideIcon; iconCl
 export interface CalloutProps {
   tone?: CalloutTone;
   title?: ReactNode;
+  /** Semantic element for the title ("p" default, or "h2" when the callout leads a view and receives focus). */
+  titleAs?: "p" | "h2";
+  /** Optional ref attached directly to the title element (for programmatic focus on view transitions). */
+  titleRef?: Ref<HTMLElement>;
+  /** Optional tabIndex on the title element (e.g. -1 for programmatic focus). */
+  titleTabIndex?: number;
+  /** Optional extra classes on the title element (e.g. NAVIGATION_FOCUS_HEADING_CLASS). */
+  titleClassName?: string;
   children?: ReactNode;
   actions?: ReactNode;
   /** "polite" → role=status, "assertive" → role=alert; omit for static content. */
@@ -24,7 +32,18 @@ export interface CalloutProps {
   className?: string;
 }
 
-export function Callout({ tone = "info", title, children, actions, live, className }: CalloutProps) {
+export function Callout({
+  tone = "info",
+  title,
+  titleAs = "p",
+  titleRef,
+  titleTabIndex,
+  titleClassName,
+  children,
+  actions,
+  live,
+  className,
+}: CalloutProps) {
   const style = calloutStyles[tone];
   const Icon = style.icon;
   return (
@@ -34,7 +53,25 @@ export function Callout({ tone = "info", title, children, actions, live, classNa
     >
       <Icon aria-hidden="true" className={cn("mt-0.5 size-5 shrink-0", style.iconClass)} />
       <div className="min-w-0 flex-1 text-sm">
-        {title ? <p className="font-semibold text-ink">{title}</p> : null}
+        {title ? (
+          titleAs === "h2" ? (
+            <h2
+              ref={titleRef as Ref<HTMLHeadingElement>}
+              tabIndex={titleTabIndex}
+              className={cn("font-semibold text-ink", titleClassName)}
+            >
+              {title}
+            </h2>
+          ) : (
+            <p
+              ref={titleRef as Ref<HTMLParagraphElement>}
+              tabIndex={titleTabIndex}
+              className={cn("font-semibold text-ink", titleClassName)}
+            >
+              {title}
+            </p>
+          )
+        ) : null}
         {children ? <div className={cn("text-ink", title && "mt-1")}>{children}</div> : null}
         {actions ? <div className="mt-3 flex flex-wrap gap-2">{actions}</div> : null}
       </div>

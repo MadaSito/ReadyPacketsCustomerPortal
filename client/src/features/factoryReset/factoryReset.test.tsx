@@ -9,6 +9,7 @@ import type { AppRouter } from "@server/trpc/root";
 import { MaintenanceBanner } from "@/app/shell/common";
 import type { AuthApi } from "@/lib/authApi";
 import { TRPCProvider } from "@/lib/trpc";
+import { NAVIGATION_FOCUS_HEADING_CLASS, PROGRAMMATIC_FOCUS_TARGET_CLASS } from "@/ui";
 import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import MaintenancePage from "@/features/jobs/pages/MaintenancePage";
 import { BACKUPS_OUTCOMES } from "@shared/factoryResetOutcomes";
@@ -567,7 +568,8 @@ describe("Factory reset screens (Increment 25)", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(keptText)).toBeInTheDocument();
-    expect(screen.getByText("Backup archives kept on this server")).toBeInTheDocument();
+    expect(screen.getByText("Backup archives are not deleted by this reset")).toBeInTheDocument();
+    expect(screen.queryByText("Backup archives kept on this server")).not.toBeInTheDocument();
     await expectNoAxeViolations(container);
     unmount();
 
@@ -584,7 +586,8 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByRole("button", { name: "Preview factory reset" });
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(deletedText)).toBeInTheDocument();
-    expect(screen.getByText("Backup archives deleted on this server")).toBeInTheDocument();
+    expect(screen.getByText("Backup archives listed by this portal will be deleted")).toBeInTheDocument();
+    expect(screen.queryByText("Backup archives deleted on this server")).not.toBeInTheDocument();
     await expectNoAxeViolations(deletedRun.container);
     deletedRun.unmount();
 
@@ -1162,17 +1165,23 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByText("Readiness checks");
     expect(document.activeElement).toBe(document.body);
 
-    // 2. Preview renders -> focus moves to visible Callout title with focus-visible ring.
+    // 2. Preview renders -> focus moves to visible Callout h2 heading with NAVIGATION_FOCUS_HEADING_CLASS.
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
-    const previewTitle = await screen.findByText("Destructive action: review every count before scheduling");
+    const previewTitle = await screen.findByRole("heading", {
+      level: 2,
+      name: "Destructive action: review every count before scheduling",
+    });
     expect(document.activeElement).toBe(previewTitle);
-    expect(previewTitle.className).toContain("focus-visible:ring-2");
+    expect(previewTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
 
     // 2b. Refresh preview (remounts PreviewConfirmPanel with new previewToken) MUST NOT hijack focus back to title.
     const refreshPreviewBtn = screen.getByRole("button", { name: "Refresh preview" });
     await user.click(refreshPreviewBtn);
     await waitFor(() => expect(previewCount).toBe(2));
-    const refreshedPreviewTitle = screen.getByText("Destructive action: review every count before scheduling");
+    const refreshedPreviewTitle = screen.getByRole("heading", {
+      level: 2,
+      name: "Destructive action: review every count before scheduling",
+    });
     expect(document.activeElement).not.toBe(refreshedPreviewTitle);
 
     // 3. Step-up Escape on Schedule returns focus to Schedule factory reset button (even though disabled while pending).
@@ -1191,16 +1200,16 @@ describe("Factory reset screens (Increment 25)", () => {
       expect(document.activeElement).toBe(scheduleBtn);
     });
 
-    // 4. Confirm succeeds -> Active panel visible Callout title takes focus; Cancel -> Report Callout title takes focus.
+    // 4. Confirm succeeds -> Active panel visible Callout h2 takes focus; Cancel -> Report Callout h2 takes focus.
     await user.click(scheduleBtn);
-    const activeTitle = await screen.findByText(/Factory reset scheduled/i);
+    const activeTitle = await screen.findByRole("heading", { level: 2, name: /Factory reset scheduled/i });
     expect(document.activeElement).toBe(activeTitle);
-    expect(activeTitle.className).toContain("focus-visible:ring-2");
+    expect(activeTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
 
     await user.click(screen.getByRole("button", { name: "Cancel reset" }));
-    const cancelledTitle = await screen.findByText("Factory reset cancelled");
+    const cancelledTitle = await screen.findByRole("heading", { level: 2, name: "Factory reset cancelled" });
     expect(document.activeElement).toBe(cancelledTitle);
-    expect(cancelledTitle.className).toContain("focus-visible:ring-2");
+    expect(cancelledTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
 
     await expectNoAxeViolations(container);
     unmount();
@@ -1248,9 +1257,200 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(document.activeElement).toBe(document.body);
 
     await user.click(screen.getByRole("button", { name: "Start reset" }));
-    const completedTitle = await screen.findByText("Factory reset completed");
+    const completedTitle = await screen.findByRole("heading", { level: 2, name: "Factory reset completed" });
     expect(document.activeElement).toBe(completedTitle);
-    expect(completedTitle.className).toContain("focus-visible:ring-2");
+    expect(completedTitle.className).toContain(NAVIGATION_FOCUS_HEADING_CLASS);
+  });
+
+  it("N-25bm error wrappers use PROGRAMMATIC_FOCUS_TARGET_CLASS on PreviewConfirmPanel and RunActivePanel", () => {
+    const previewErr = renderUi(
+      <PreviewConfirmPanel
+        preview={previewFixture}
+        confirmPending={false}
+        confirmError="Could not schedule"
+        previewStale={false}
+        onConfirm={vi.fn()}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    const previewWrapper = screen
+      .getByText("Could not schedule factory reset")
+      .closest('[role="alert"]')?.parentElement;
+    expect(previewWrapper).toHaveAttribute("tabindex", "-1");
+    expect(previewWrapper?.className).toContain(PROGRAMMATIC_FOCUS_TARGET_CLASS);
+    expect(document.activeElement).toBe(previewWrapper);
+    previewErr.unmount();
+
+    const activeErr = renderUi(
+      <RunActivePanel
+        run={scheduledRunFixture}
+        actionPending={null}
+        actionError="Window still open"
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    const activeWrapper = screen
+      .getByText("Action could not be completed")
+      .closest('[role="alert"]')?.parentElement;
+    expect(activeWrapper).toHaveAttribute("tabindex", "-1");
+    expect(activeWrapper?.className).toContain(PROGRAMMATIC_FOCUS_TARGET_CLASS);
+    expect(document.activeElement).toBe(activeWrapper);
+    activeErr.unmount();
+  });
+
+  it("L-25bj: when an active run ends without this tab acting, fetches report, focuses report h2, invalidates readiness, and stops polling", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const runningRun: RunView = {
+        ...scheduledRunFixture,
+        runId: "run_poll_01",
+        state: "running",
+        startedAt: "2026-12-23T20:10:00.000Z",
+        stage: "orders",
+        stageIndex: 2,
+        can: { cancel: false, start: false, continue: false, abandon: false },
+      };
+      const completedReport: RunView = {
+        ...runningRun,
+        state: "completed",
+        stage: "report",
+        stageIndex: 11,
+        finishedAt: "2026-12-23T20:12:00.000Z",
+        plainStatus: "The factory reset completed.",
+      };
+      let currentRun: RunView | null = runningRun;
+      let lastRun: Readiness["lastRun"] = null;
+      let currentCalls = 0;
+      let readinessCalls = 0;
+
+      const first = renderConsole(<FactoryResetPage />, {
+        "factoryReset.readiness": () => {
+          readinessCalls += 1;
+          return {
+            ...readyFixture,
+            canPreview: currentRun === null,
+            openRun: currentRun,
+            lastRun,
+          };
+        },
+        "factoryReset.current": () => {
+          currentCalls += 1;
+          return currentRun;
+        },
+        "factoryReset.report": () => completedReport,
+      });
+
+      const refreshBtn = await screen.findByRole("button", { name: "Refresh" });
+      refreshBtn.focus();
+      expect(document.activeElement).toBe(refreshBtn);
+      const readinessBefore = readinessCalls;
+
+      // Run completes on the server; next poll sees current() === null.
+      currentRun = null;
+      lastRun = {
+        runId: "run_poll_01",
+        state: "completed",
+        finishedAt: "2026-12-23T20:12:00.000Z",
+      };
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      const reportHeading = await screen.findByRole("heading", { level: 2, name: "Factory reset completed" });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(reportHeading);
+      });
+      expect(readinessCalls).toBeGreaterThan(readinessBefore);
+
+      // Polling must stop once current() returns null.
+      const callsAfterStop = currentCalls;
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(currentCalls).toBe(callsAfterStop);
+      first.unmount();
+
+      // Fallback when report(runId) fails: refetched readiness shows Latest factory reset run h2 and focuses it, polling stops.
+      currentRun = { ...runningRun, runId: "run_poll_fallback", state: "scheduled" };
+      lastRun = null;
+      currentCalls = 0;
+      const fallback = renderConsole(<FactoryResetPage />, {
+        "factoryReset.readiness": () => ({
+          ...readyFixture,
+          canPreview: currentRun === null,
+          openRun: currentRun,
+          lastRun,
+        }),
+        "factoryReset.current": () => {
+          currentCalls += 1;
+          return currentRun;
+        },
+        "factoryReset.report": () => {
+          throw new Error("Report temporarily unavailable");
+        },
+      });
+
+      const fallbackRefresh = await screen.findByRole("button", { name: "Refresh" });
+      fallbackRefresh.focus();
+      currentRun = null;
+      lastRun = {
+        runId: "run_poll_fallback",
+        state: "expired",
+        finishedAt: "2026-12-23T20:15:00.000Z",
+      };
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      const latestHeading = await screen.findByRole("heading", {
+        level: 2,
+        name: "Latest factory reset run: expired",
+      });
+      await waitFor(() => {
+        expect(document.activeElement).toBe(latestHeading);
+      });
+      const fallbackCallsAfterStop = currentCalls;
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect(currentCalls).toBe(fallbackCallsAfterStop);
+      fallback.unmount();
+
+      // Outside focus must not be stolen when active run ends on poll.
+      currentRun = { ...runningRun, runId: "run_poll_outside", state: "scheduled" };
+      lastRun = null;
+      const outside = renderConsole(
+        <>
+          <button type="button">Outside navigation</button>
+          <FactoryResetPage />
+        </>,
+        {
+          "factoryReset.readiness": () => ({
+            ...readyFixture,
+            canPreview: currentRun === null,
+            openRun: currentRun,
+            lastRun,
+          }),
+          "factoryReset.current": () => currentRun,
+          "factoryReset.report": () => ({ ...completedReport, runId: "run_poll_outside", state: "cancelled" }),
+        },
+      );
+
+      await screen.findByRole("button", { name: "Refresh" });
+      const outsideBtn = screen.getByRole("button", { name: "Outside navigation" });
+      outsideBtn.focus();
+      currentRun = null;
+      lastRun = {
+        runId: "run_poll_outside",
+        state: "cancelled",
+        finishedAt: "2026-12-23T20:16:00.000Z",
+      };
+
+      await vi.advanceTimersByTimeAsync(5_500);
+      await screen.findByRole("heading", { level: 2, name: "Factory reset cancelled" });
+      expect(document.activeElement).toBe(outsideBtn);
+      outside.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("L-25bh: BACKUPS_NOT_AVAILABLE fallback matches server portal-behaviour wording and never claims no local archives or keeps no backups", async () => {

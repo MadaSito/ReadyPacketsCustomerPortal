@@ -4,7 +4,19 @@
  * required acknowledgements (including evidence_channels_changed), and typed canonical host confirmation.
  */
 import { useEffect, useRef, useState } from "react";
-import { Badge, Button, Callout, Card, Checkbox, Field, formatDateTime, Input, KeyValueList } from "@/ui";
+import {
+  Badge,
+  Button,
+  Callout,
+  Card,
+  Checkbox,
+  Field,
+  formatDateTime,
+  Input,
+  KeyValueList,
+  NAVIGATION_FOCUS_HEADING_CLASS,
+  PROGRAMMATIC_FOCUS_TARGET_CLASS,
+} from "@/ui";
 import {
   acknowledgementCopyForPreview,
   formatRemaining,
@@ -43,7 +55,7 @@ export function PreviewConfirmPanel({
   const [checkedAcks, setCheckedAcks] = useState<Partial<Record<RequiredAcknowledgement, boolean>>>({});
   const [typedHost, setTypedHost] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const headingRef = useRef<HTMLSpanElement | null>(null);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -91,15 +103,11 @@ export function PreviewConfirmPanel({
     <div className="grid min-w-0 gap-4">
       <Callout
         tone="danger"
-        title={
-          <span
-            ref={headingRef}
-            tabIndex={-1}
-            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
-          >
-            Destructive action: review every count before scheduling
-          </span>
-        }
+        titleAs="h2"
+        titleRef={headingRef}
+        titleTabIndex={-1}
+        titleClassName={`inline-block ${NAVIGATION_FOCUS_HEADING_CLASS}`}
+        title="Destructive action: review every count before scheduling"
       >
         Scheduling a factory reset opens a {preview.cancelWindowMinutes}-minute cancel window before any data is deleted, locks the system gate, and requires fresh administrator verification.
         Preview expires in <span className="font-semibold tabular-nums">{formatRemaining(preview.expiresAt, nowMs)}</span> ({formatDateTime(preview.expiresAt)}).
@@ -115,7 +123,7 @@ export function PreviewConfirmPanel({
         <div
           ref={errorRef}
           tabIndex={-1}
-          className="rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+          className={`rounded-[var(--radius-card)] ${PROGRAMMATIC_FOCUS_TARGET_CLASS}`}
         >
           <Callout tone="danger" title="Could not schedule factory reset" live="assertive">
             <p>{confirmError}</p>
@@ -292,8 +300,8 @@ export function PreviewConfirmPanel({
                   installationKind === "docker"
                     ? "Local backup archives"
                     : preview.options.backups
-                      ? "Backup archives deleted on this server"
-                      : "Backup archives kept on this server"
+                      ? "Backup archives listed by this portal will be deleted"
+                      : "Backup archives are not deleted by this reset"
                 }
               >
                 {preview.backupsNotice}
