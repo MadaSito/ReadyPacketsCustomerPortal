@@ -39,6 +39,7 @@ export function RestoreVersionButton({
         ref={triggerRef}
         size={size}
         variant="secondary"
+        className="min-h-11"
         leadingIcon={size === "md" ? <RotateCcw aria-hidden="true" /> : undefined}
         title={`Create a new draft of this same workflow copied from version ${versionNumber}`}
         onClick={() => setConfirmOpen(true)}

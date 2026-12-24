@@ -14,7 +14,7 @@ import { CUSTOMER_REF_PATTERN, namePrefixes, normalizeEmail, normalizeName, type
 import type { ApiCaller, ApiListQuery, ApiPage, CustomerDto } from "../publicApi/ports.js";
 import { customerRefHistory, customerRefReservations, USER_STATUSES, users, type UserRow, type UserStatus } from "./schema.js";
 import { RESEND_MIN_INTERVAL_MS } from "./settings.js";
-import { liveUserPredicate } from "./live.js";
+import { isErasedUserRow, liveUserPredicate } from "./live.js";
 import type { MfaMethod } from "../../../shared/mfaMethod.js";
 import { isMfaMethod, mfaStateOf, promotionRefused } from "./mfaMethod.js";
 import { cleanTrashReason, DELETED_ACCOUNT_NAME, tombstoneColumns, tombstoneEmail } from "./trash.js";
@@ -87,10 +87,6 @@ export type StandardiseRunResult = { converted: number; failed: number; remainin
 const toConvertWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 0 AND ${erasedSql} = 0)`;
 const alreadyStandardWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 1)`;
 const skippedNoNameWhere = sql`(${users.role} = 'customer' AND ${standardSql} = 0 AND ${erasedSql} = 1)`;
-/** Name erased or being erased (tombstone / permanent deletion started): never converted. */
-function isErasedRow(row: Pick<UserRow, "purgedAt" | "purgeStartedAt" | "statusReasonCode">): boolean {
-  return row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
-}
 
 export function createAdminService(i: AuthInternals, auth: AuthService) {
   const { deps, repo, tokens, sessions, mfa } = i;
@@ -353,7 +349,7 @@ export function createAdminService(i: AuthInternals, auth: AuthService) {
               if (error instanceof DomainError && error.reasonCode === "USER_NOT_FOUND") return null; // purged meanwhile
               throw error;
             });
-            if (!row || row.role !== "customer" || isErasedRow(row) || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
+            if (!row || row.role !== "customer" || isErasedUserRow(row) /* name erased or being erased: never converted */ || (row.customerRef !== null && GENERATED_CUSTOMER_REF_PATTERN.test(row.customerRef))) return false;
             const names = namePartsOf(deps.crypto, row);
             for (let attempt = 0; attempt < 6; attempt += 1) {
               const candidate = generateCustomerRef(names);

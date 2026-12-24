@@ -466,7 +466,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   {customerRemoveError}
                 </Callout>
               ) : null}
-              <div className="flex flex-wrap gap-x-6 gap-y-2">
+              <div className="flex flex-wrap gap-x-6 gap-y-3">
                 <Checkbox label="Include previous versions" checked={versions} onCheckedChange={setVersions} />
                 {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
               </div>

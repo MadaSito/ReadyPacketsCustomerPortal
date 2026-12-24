@@ -70,7 +70,7 @@ export function FileRulesEditor({ initial, supported, onSave, busy }: {
       <fieldset className="min-w-0 space-y-3" disabled={busy}>
         <legend className="font-semibold text-ink">Allowed formats</legend>
         <p className="text-sm text-body">Uncheck a format to block new uploads of it. Existing files are not changed.</p>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2">
           {supported.extensions.map((ext) => <Checkbox key={ext} label={formatLabels[ext]} checked={extensions.includes(ext)}
             onCheckedChange={(checked) => setExtensions((previous) => checked ? [...previous, ext] : previous.filter((value) => value !== ext))} />)}
         </div>

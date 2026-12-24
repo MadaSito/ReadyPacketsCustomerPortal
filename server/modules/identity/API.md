@@ -481,6 +481,7 @@ Identity owns the `users` trash columns (`trashed_at`, `trashed_by_user_id`, `tr
   - An unknown id counts as gone (fails closed).
   - `lockGoneInTx` returns the ids that are trashed, tombstoned or unknown; an empty result means every owner is live.
   - Lock order: users first, then the owned rows.
+- Increment 27 (LD-27-1): `services.identity.users.displayNameInTx(tx, userId)` returns the trimmed full name for "last edited by", or null when the id is unknown, the account is trashed, or its name is erased or being erased (`isErasedUserRow` in live.ts: `purged_at`, `purge_started_at` or reason code `PURGED`; the one definition, also used by order references and the customer-reference conversion), or the name is empty or unreadable. It never returns the e-mail address. A deactivated account that is not trashed keeps its name. No lock and no audit.
 - The repo's `one()` and `byIds()` filter to live accounts by default. Only identity-internal callers pass `includeGone`. `getUser` and `getUserByPublicId` strip that option, so they return null for a trashed or tombstoned account.
 - Gated paths:
   - sign-in and password reset (through the repo)

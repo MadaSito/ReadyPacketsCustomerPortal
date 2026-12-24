@@ -119,6 +119,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       statusKeys: string[];
       completesOn?: string;
       progression: string;
+      disabled?: boolean;
     }>;
   }
 
@@ -1541,5 +1542,147 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
     await expect(
       mod.production.requestP201(admin, { orderPublicId: unlockedIntakeOrderId, phase1ArtifactsConfirmed: true }),
     ).rejects.toMatchObject({ reasonCode: "PHASE1_INTAKE_NOT_LOCKED" });
+  });
+
+  it("N-P7: firstSubmitStage skips disabled phases so automatic P201 skip audit fires on the first enabled submittable phase", async () => {
+    const admin = makeStepUpAdmin(h);
+    await configureWebhooksAndProduction(admin);
+    const { ownerUserId } = seedOrder({ orderId: 703, lockState: "none" });
+    await mod.production.setWorkflowAutoQueue(admin, {
+      workflowKey: "default_packet_v3",
+      p101OnPaymentConfirmed: false,
+      p201OnPhase1Locked: true,
+    });
+
+    const stagesWithDisabledFirstSubmit: NonNullable<MockOrderRecord["stages"]> = [
+      {
+        key: "payment",
+        label: "Payment",
+        statusKeys: ["awaiting_payment"],
+        completesOn: "payment",
+        progression: "next",
+      },
+      {
+        key: "customer_step_disabled",
+        label: "Disabled step",
+        statusKeys: ["intake_open"],
+        completesOn: "customer",
+        progression: "next",
+        disabled: true,
+      },
+      {
+        key: "customer_step_enabled_1",
+        label: "Enabled step 1",
+        statusKeys: ["review_open"],
+        completesOn: "customer",
+        progression: "next",
+      },
+      {
+        key: "customer_step_enabled_2",
+        label: "Enabled step 2",
+        statusKeys: ["final_open"],
+        completesOn: "customer",
+        progression: "next",
+      },
+    ];
+
+    const np7OrderId = "01JNP7DISABLED000000000001";
+    mockOrders.set(np7OrderId, {
+      access: {
+        id: 912,
+        publicId: np7OrderId,
+        reference: "RP-NP7-DIS-1",
+        ownerUserId,
+        ownerPublicId: mockUsers.get(ownerUserId)!.publicId,
+        statusKey: "review_open",
+        lockState: "none",
+        locked: false,
+        readOnlyImported: false,
+        accessRole: "staff",
+        canWrite: true,
+        origin: "portal",
+        version: 1,
+        workflowVersionId: 7,
+      },
+      scope: {
+        orderId: 912,
+        orderPublicId: np7OrderId,
+        reference: "RP-NP7-DIS-1",
+        ownerUserId,
+        statusKey: "review_open",
+        lockState: "none",
+        origin: "portal",
+        packets: [{ packetNumber: 1, tier: "Standard" }],
+        otherItemCount: 0,
+      },
+      workflowKey: "default_packet_v3",
+      currentStageKey: "customer_step_enabled_1",
+      intakeLocked: false,
+      paymentState: "paid",
+      stages: stagesWithDisabledFirstSubmit,
+    });
+
+    const p101Item = await mod.production.requestP101(admin, { orderPublicId: np7OrderId });
+    const prodHandler = h.jobs.handlers.get(PRODUCTION_DELIVERY_JOB)!;
+    const p101Job = h.jobs.enqueued.find(
+      (j) =>
+        j.type === PRODUCTION_DELIVERY_JOB &&
+        (j.payload as { dispatchId: string }).dispatchId === p101Item.publicId,
+    )!;
+    await prodHandler({
+      jobId: p101Job.jobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      attempt: 1,
+      fencingToken: 1,
+      correlationId: p101Item.correlationId,
+      payload: p101Job.payload as never,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+
+    const lifecycleTap = registeredTaps.find((t) => t.listens("order.payment_state.changed"))!;
+    const auditCountBefore = h.audit.events.length;
+    const submissions = [
+      { id: "01JNP7SKIP0000000000000001", stageKey: "customer_step_disabled" },
+      { id: "01JNP7SKIP0000000000000002", stageKey: "customer_step_enabled_1" },
+      { id: "01JNP7SKIP0000000000000003", stageKey: "customer_step_enabled_2" },
+    ];
+    for (const sub of submissions) {
+      await tdb.db.transaction((tx) =>
+        lifecycleTap.onRecorded(
+          {
+            eventId: sub.id,
+            eventName: "order.stage.submitted",
+            category: "business",
+            action: "submit",
+            outcome: "completed",
+            reasonCode: "STAGE_SUBMITTED",
+            occurredAt: h.clock.now().toISOString(),
+            actor: { role: "customer", userId: 3 },
+            resource: { type: "order", publicId: np7OrderId },
+            correlationId: "corr-np7-skip",
+            jobId: null,
+            attributes: { stage_key: sub.stageKey },
+            safeCounts: {},
+          },
+          tx,
+        ),
+      );
+    }
+
+    const skipEvents = h.audit.events
+      .slice(auditCountBefore)
+      .filter((e) => e.eventName === "integration.production.auto_queue.skipped");
+    expect(skipEvents).toHaveLength(1);
+    expect(skipEvents[0]).toMatchObject({
+      outcome: "refused",
+      reasonCode: "PHASE1_INTAKE_STAGE_MISSING",
+      orderPublicId: np7OrderId,
+      attributes: expect.objectContaining({
+        phase: "P201",
+        stage_key: "customer_step_enabled_1",
+        intake_gate: "no_intake_phase",
+      }),
+    });
   });
 });

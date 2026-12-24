@@ -103,7 +103,10 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   ACK_MARKUP: "rules",
   TERMINAL_REQUIREMENTS: "rules",
   UPLOAD_FOLDER_INVALID: "rules",
+  INITIAL_TERMINAL: "statuses",
+  STAGE_TRANSITION_TO_DISABLED: "transitions",
   WORKFLOW_FOLDER_INVALID: "rules",
+  WORKFLOW_FOLDER_SHARED: "rules",
   GATE_KEY_FORMAT: "rules",
   GATE_KEY_DUPLICATE: "rules",
   GATE_POLICY_REQUIRED: "rules",
@@ -111,8 +114,24 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   GATE_STEP_UNKNOWN: "rules",
   GATE_STEP_TERMINAL: "rules",
 };
-export const stepOfIssue = (issue: WorkflowIssue): WizardStepId =>
-  STEP_OF_CODE[issue.code] ?? (/^(RECORD_|DOC_|ACK_NOTE_)/.test(issue.code) || /\.requirements\./.test(issue.path) || /^(phases|stages)\./.test(issue.path) ? "rules" : "review");
+export function stepOfIssue(issue: WorkflowIssue): WizardStepId {
+  const mapped = STEP_OF_CODE[issue.code];
+  if (mapped) return mapped;
+  if (issue.code === "TEXT_MARKUP") {
+    if (/^states\./.test(issue.path)) return "statuses";
+    if (/^transitions\.[^.]+\.actionLabel$/.test(issue.path)) return "notices";
+  }
+  if (
+    issue.path === "storageFolder" ||
+    issue.path.startsWith("storageFolder.") ||
+    /^(RECORD_|DOC_|ACK_NOTE_)/.test(issue.code) ||
+    /\.requirements\./.test(issue.path) ||
+    /^(phases|stages)\./.test(issue.path)
+  ) {
+    return "rules";
+  }
+  return "review";
+}
 export const errorsOf = (issues: readonly WorkflowIssue[]) => issues.filter((issue) => issue.severity === "error");
 
 /** First error message for an exact field path (e.g. `states.2.key`), for a Field's `error` prop. */

@@ -1,7 +1,8 @@
-import { validation } from "../../core/errors.js";
+import { DomainError, validation } from "../../core/errors.js";
 import type { Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { WorkflowStage } from "../../../shared/workflowStages.js";
+import type { WorkflowIssue } from "./workflowDesign.js";
 
 type WebhookValidator = {
   validateTargetKey?: (targetKey: string | null | undefined, tx?: Tx) => Promise<{ valid: boolean; reasonCode?: string | null; message?: string | null }>;
@@ -9,10 +10,13 @@ type WebhookValidator = {
 type FileSyncValidator = { validateStageFileSyncTargets?: (stages: readonly WorkflowStage[], tx: Tx) => Promise<void> };
 
 /**
- * Increment 07 (D6/D7): phase webhook targets (integrations) and file-sync targets (storage) are checked at draft
- * save and publish. A phase that names a webhook target while the integrations port is absent is refused (fail closed).
+ * Increment 07 (D6/D7) + Increment 27 (N-27au): phase webhook targets (integrations) and file-sync targets (storage)
+ * are checked at draft save and publish. Enabled phases fail closed with blocking validation errors. Disabled phases
+ * surface non-blocking warnings ("Fix before enabling this phase.") so an admin can publish a workflow after disabling
+ * a phase whose target is broken; re-enabling the phase requires a new publish where it is checked as an error again.
  */
-export async function checkStageTargets(services: Services, stages: readonly WorkflowStage[], tx: Tx): Promise<void> {
+export async function checkStageTargets(services: Services, stages: readonly WorkflowStage[], tx: Tx): Promise<WorkflowIssue[]> {
+  const warnings: WorkflowIssue[] = [];
   const optional = services as unknown as {
     integrations?: { workflowWebhooks?: WebhookValidator };
     storageConnections?: FileSyncValidator;
@@ -21,15 +25,66 @@ export async function checkStageTargets(services: Services, stages: readonly Wor
   for (const [index, stage] of stages.entries()) {
     const targetKey = stage.stageActions?.webhookTargetKey;
     if (!targetKey) continue;
-    if (!webhooks?.validateTargetKey)
-      throw validation("STAGE_WEBHOOK_TARGET_UNAVAILABLE", "Webhook targets cannot be checked right now.", { path: `stages.${index}.stageActions.webhookTargetKey` });
+    const path = `stages.${index}.stageActions.webhookTargetKey`;
+    if (!webhooks?.validateTargetKey) {
+      if (stage.disabled) {
+        warnings.push({
+          severity: "warning",
+          code: "STAGE_WEBHOOK_TARGET_DISABLED_WARNING",
+          path,
+          message: "Webhook targets cannot be checked right now. Fix before enabling this phase.",
+        });
+        continue;
+      }
+      throw validation("STAGE_WEBHOOK_TARGET_UNAVAILABLE", "Webhook targets cannot be checked right now.", { path });
+    }
     const result = await webhooks.validateTargetKey(targetKey, tx);
-    if (!result.valid)
-      throw validation(result.reasonCode ?? "STAGE_WEBHOOK_TARGET_INVALID", result.message ?? "Choose an existing webhook target.", { path: `stages.${index}.stageActions.webhookTargetKey` });
+    if (!result.valid) {
+      if (stage.disabled) {
+        warnings.push({
+          severity: "warning",
+          code: "STAGE_WEBHOOK_TARGET_DISABLED_WARNING",
+          path,
+          message: `${result.message ?? "Choose an existing webhook target."} Fix before enabling this phase.`,
+        });
+        continue;
+      }
+      throw validation(result.reasonCode ?? "STAGE_WEBHOOK_TARGET_INVALID", result.message ?? "Choose an existing webhook target.", { path });
+    }
   }
-  const hasFileSync = stages.some((stage) => Object.values(stage.fileSync ?? {}).some(Boolean));
-  if (!hasFileSync) return;
+  const enabledFileSyncStages = stages.filter((stage) => !stage.disabled && Object.values(stage.fileSync ?? {}).some(Boolean));
+  const disabledFileSyncEntries = stages
+    .map((stage, index) => ({ stage, index }))
+    .filter(({ stage }) => stage.disabled === true && Object.values(stage.fileSync ?? {}).some(Boolean));
+
   const storage = optional.storageConnections;
-  if (!storage?.validateStageFileSyncTargets) throw validation("STAGE_FILE_SYNC_UNAVAILABLE", "File sync targets cannot be checked right now.");
-  await storage.validateStageFileSyncTargets(stages, tx);
+  if (enabledFileSyncStages.length > 0) {
+    if (!storage?.validateStageFileSyncTargets) throw validation("STAGE_FILE_SYNC_UNAVAILABLE", "File sync targets cannot be checked right now.");
+    await storage.validateStageFileSyncTargets(enabledFileSyncStages, tx);
+  }
+  for (const { stage, index } of disabledFileSyncEntries) {
+    const path = `stages.${index}.fileSync`;
+    if (!storage?.validateStageFileSyncTargets) {
+      warnings.push({
+        severity: "warning",
+        code: "STAGE_FILE_SYNC_DISABLED_WARNING",
+        path,
+        message: "File sync targets cannot be checked right now. Fix before enabling this phase.",
+      });
+      continue;
+    }
+    try {
+      await storage.validateStageFileSyncTargets([stage], tx);
+    } catch (err) {
+      if (!(err instanceof DomainError) || err.code !== "VALIDATION") throw err;
+      const detail = err.safeMessage || "File sync target is unavailable.";
+      warnings.push({
+        severity: "warning",
+        code: "STAGE_FILE_SYNC_DISABLED_WARNING",
+        path,
+        message: `${detail} Fix before enabling this phase.`,
+      });
+    }
+  }
+  return warnings;
 }

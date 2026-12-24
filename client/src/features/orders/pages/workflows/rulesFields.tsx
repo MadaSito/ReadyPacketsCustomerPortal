@@ -7,7 +7,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, ORDER_FILE_FOLDER_TOKENS } from "@shared/orderFileFolder";
 import { useTRPC } from "@/lib/trpc";
-import { Button, Checkbox, Field, Input, Select, Textarea } from "@/ui";
+import { Button, Checkbox, cn, Field, Input, PROGRAMMATIC_FOCUS_TARGET_CLASS, Select, Textarea } from "@/ui";
 import {
   ACK_SIDE_OPTIONS, ACTORS, addPhase, CAPTURE_OPTIONS, fieldError, issueFieldId, newDocumentTask, newRecordTask, presetOn, RESPONSE_MODES, TYPE_PRESETS, togglePreset, folderExample, gatePointFrom, gatePointValue, MAX_GATES, newAcknowledgement, newGate, newUpload, parseTypes, removeGate, removePhase,
   SIGNATURE_MODE_OPTIONS, toggleActor, updateGate, updatePhase, UPLOAD_KIND_OPTIONS, withRequirements,
@@ -311,7 +311,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
               />
               <fieldset>
                 <legend className="mb-1 text-sm font-medium text-ink">Who may upload {slot}</legend>
-                <div className="flex flex-wrap gap-x-6 gap-y-1">
+                <div className="flex flex-wrap gap-x-6 gap-y-3">
                   {ACTORS.map((actor) => (
                     <Checkbox
                       key={actor.value}
@@ -322,7 +322,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
                   ))}
                 </div>
                 {at("uploadedBy") ? (
-                  <p id={issueFieldId(`${base}.requirements.uploads.${i}.uploadedBy`)} tabIndex={-1} className="mt-1 text-sm text-danger" role="alert">
+                  <p id={issueFieldId(`${base}.requirements.uploads.${i}.uploadedBy`)} tabIndex={-1} className={cn("mt-1 inline-block text-sm text-danger", PROGRAMMATIC_FOCUS_TARGET_CLASS)} role="alert">
                     {at("uploadedBy")}
                   </p>
                 ) : null}
@@ -450,7 +450,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
               </Field>
               <fieldset aria-describedby={modes.error ? `${modes.id}-error` : undefined}>
                 <legend className="mb-1 text-sm font-medium text-ink">How the customer responds to {label}</legend>
-                <div className="flex flex-col gap-1">
+                <div className="flex flex-col gap-3">
                   {RESPONSE_MODES.map((mode) => (
                     <Checkbox
                       key={mode.value}
@@ -465,7 +465,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
                 </div>
                 {modes.error ? (
                   <p id={`${modes.id}-error`} className="mt-1 text-sm text-danger">
-                    <span id={modes.id} tabIndex={-1}>
+                    <span id={modes.id} tabIndex={-1} className={cn("inline-block", PROGRAMMATIC_FOCUS_TARGET_CLASS)}>
                       {modes.error}
                     </span>
                   </p>
@@ -519,7 +519,7 @@ function TypePresets({ name, types, onChange }: { name: string; types: readonly 
   return (
     <fieldset>
       <legend className="mb-1 text-sm font-medium text-ink">File type presets for {name}</legend>
-      <div className="flex flex-wrap gap-x-6 gap-y-1">
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
         {TYPE_PRESETS.map((preset) => (
           <Checkbox key={preset.id} label={`${preset.label} (${preset.types.join(", ")})`} checked={presetOn(types, preset.id)} onCheckedChange={(on) => onChange(togglePreset(types, preset.id, on))} />
         ))}

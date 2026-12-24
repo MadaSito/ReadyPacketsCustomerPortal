@@ -841,9 +841,11 @@ export function createProductionWebhookService(
       };
     }
 
-    const payIdx = ctx.stages.findIndex((s) => s.completesOn === "payment");
+    // Increment 27 (N-27s): production gates ignore `disabled: true` phases in both payment- and intake-phase finders.
+    const enabledStages = ctx.stages.filter((s) => s.disabled !== true);
+    const payIdx = enabledStages.findIndex((s) => s.completesOn === "payment");
     const currentIdx = ctx.currentStageKey
-      ? ctx.stages.findIndex((s) => s.key === ctx.currentStageKey)
+      ? enabledStages.findIndex((s) => s.key === ctx.currentStageKey)
       : -1;
     const pastPaymentPhase = payIdx >= 0 && currentIdx >= 0 && currentIdx > payIdx;
     // L-P3: with a payment phase present, pass only if past it OR paymentState === "paid" (`not_required` does not
@@ -855,8 +857,8 @@ export function createProductionWebhookService(
       (payIdx >= 0 ? pastPaymentPhase || ctx.paymentState === "paid" : noPaymentPhaseOk);
 
     const intakeStage =
-      ctx.stages.find((s) => s.key === "phase_1_intake") ??
-      ctx.stages.find((s) => s.progression === "submit_lock") ??
+      enabledStages.find((s) => s.key === "phase_1_intake") ??
+      enabledStages.find((s) => s.progression === "submit_lock") ??
       null;
     let intakeLocked = true;
     let intakeGate: "ok" | "no_intake_phase" | "not_locked" = "ok";
@@ -4122,12 +4124,14 @@ export function createProductionWebhookService(
         orders.workflows.byVersionId(tx, ctx.workflowVersionId),
         readSetting(deps.settings, INTEGRATIONS_PRODUCTION_WORKFLOW_AUTO_QUEUE, tx),
       ]);
+      // Increment 27 (N-27s, N-P7): ignore `disabled: true` phases when locating the intake and first submittable phases.
+      const enabledStages = ctx.stages.filter((s) => s.disabled !== true);
       const intakeStage =
-        ctx.stages.find((s) => s.key === "phase_1_intake") ??
-        ctx.stages.find((s) => s.progression === "submit_lock") ??
+        enabledStages.find((s) => s.key === "phase_1_intake") ??
+        enabledStages.find((s) => s.progression === "submit_lock") ??
         null;
       const firstSubmitStage =
-        ctx.stages.find((s) => stageCustomerSubmits(s)) ?? null;
+        enabledStages.find((s) => stageCustomerSubmits(s)) ?? null;
 
       let matchedPublicId: string | null = null;
       let matchedEntry = Object.entries(map).find(([, v]) => v.workflowKey === bound.workflowKey);

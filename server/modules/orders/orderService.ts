@@ -29,7 +29,7 @@ import type { OrderGatesService } from "./gates.js";
 import { isCanceledStatus, readStatusLookupInTx, type StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
-import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
+import { assertStatusTargetOpen, customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
 import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
 import { insertOrderRowInTx } from "./orderInsert.js";
@@ -1389,6 +1389,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         promoLabel: row.promoLabel,
         bundleDiscountMinor: Math.max(0, row.discountMinor - row.promoDiscountMinor),
       };
+      assertStatusTargetOpen(bound, input.toStatus);
       await deps.requirements.onTransition(tx, input.principal, view, bound, input.toStatus, { skipRequirements: input.mode === "override" });
       const now = deps.clock.now();
       const result = await tx
@@ -1466,6 +1467,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           if (view.version !== input.expectedVersion) throw staleVersion();
           const actor = workflowActor(view);
           const bound = await workflows.byVersionId(tx, view.workflowVersionId);
+          assertStatusTargetOpen(bound, input.toStatus);
           const transition = actor ? transitionsFrom(bound.definition, view.statusKey, actor).find((t) => t.to === input.toStatus) : undefined;
           if (!transition) throw new DomainError("FORBIDDEN", "TRANSITION_NOT_ALLOWED", "That status change is not available for this order.");
           if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");
@@ -1565,6 +1567,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         if (row.lockState !== "none") throw orderLocked(row.lockState);
         if (row.version !== input.expectedVersion) throw staleVersion();
         const bound = await workflows.byVersionId(tx, row.workflowVersionId);
+        assertStatusTargetOpen(bound, input.toStatus);
         const transition = transitionsFrom(bound.definition, row.statusKey, "api").find((candidate) => candidate.to === input.toStatus);
         if (!transition) throw new DomainError("FORBIDDEN", "TRANSITION_NOT_ALLOWED", "That status change is not available for this order.");
         if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");

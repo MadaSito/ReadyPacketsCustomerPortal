@@ -46,10 +46,23 @@ Exports, previews and imports are written to the audit log as `workflow.exported
 - Exports use the lowest format version that can carry the package: 2 (customer tasks), 3 (phases), 4 (phase
   policy references and colours) or, from increment 18, 5 when a phase has a **Message when the customer's decision
   is needed**, or, from increment 26, 6 when a phase has questions or a folder switch turned off (**Create the
-  Document folder for each order**, **Create the Audio folder for each order**). Imports accept versions 1 to 6. A
-  decision message in a package stamped 1 to 4, or a phase question or folder switch in a package stamped 1 to 5, is
-  refused (`PACKAGE_INVALID`). An installation that reads only up to version 5 refuses version 6
-  (`PACKAGE_FORMAT_UNSUPPORTED`).
+  Document folder for each order**, **Create the Audio folder for each order**), or, from increment 27, 7 when a
+  phase is disabled. Imports accept versions 1 to 7. A decision message in a package stamped 1 to 4, a phase question
+  or folder switch in a package stamped 1 to 5, or a phase `disabled` field (on or off) in a package stamped 1 to 6,
+  is refused (`PACKAGE_INVALID`). An installation that reads only up to version 5 refuses version 6, and one that
+  reads only up to version 6 refuses version 7 (`PACKAGE_FORMAT_UNSUPPORTED`), so a disabled phase is never imported
+  as enabled.
+- A disabled phase stays disabled in the imported draft. The file is checked by the same rules as in the designer: a
+  transition or phase action into a disabled phase, a disabled starting status, a broken path or every phase disabled
+  is a problem, and the workflow can only be skipped. Publishing a draft with a disabled phase that has a gate
+  (payment, policy acknowledgement or team review) still asks you to confirm it.
+- **Draft** onto an existing workflow is refused (`STAGE_KEY_RETIRED_REUSE`, naming the phase key) when the file uses a
+  phase key that workflow used in an earlier version but no longer has. The preview already marks **Draft** as
+  unavailable for that workflow and says which key; **Create** stays available. Rename the phase in the file, or
+  choose **Create**.
+- Field names for that refusal differ on purpose. In the preview, each `blockedActions` entry's `key` is the **phase**
+  key. In the refusal from the import step (`STAGE_KEY_RETIRED_REUSE` details), `key` is the **workflow** key and
+  `stageKey` is the phase key.
 - Phase questions in an imported file are checked by the same rules as in the designer: at most 20 per phase, a
   valid unique key, a plain-text prompt of 1 to 2,000 characters with no bidirectional override or isolate
   characters, and **Answer questions** on for that phase.

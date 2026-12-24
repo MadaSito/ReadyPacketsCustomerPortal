@@ -7,6 +7,7 @@
  * stages (`deriveStages`) that never lock and never run actions.
  */
 import { deriveStages, stageCustomerSubmits, stageTeamAccepts, type WorkflowStage } from "../../../shared/workflowStages.js";
+import { conflict } from "../../core/errors.js";
 import { findState, isCancelState, transitionsFrom, type WorkflowDefinition, type WorkflowState } from "./workflowTypes.js";
 
 export type WorkflowFormat = 1 | 2 | 3;
@@ -25,15 +26,17 @@ export function workflowFormatOf(definition: Pick<WorkflowDefinition, "stages" |
   return 1;
 }
 
-/** Runtime copy of a stored definition: format 3 gains `phases` + `state.phase` from its stages; others unchanged. */
+/** Runtime copy of a stored definition: format 3 gains `phases` + `state.phase` from its enabled stages; others unchanged. */
 export function compileRuntimeDefinition(definition: WorkflowDefinition): WorkflowDefinition {
   const stages = definition.stages;
   if (!stages?.length) return definition;
+  // Increment 27 (H-27a.4, D4): disabled phases are absent from the published runtime.
+  const activeStages = stages.filter((stage) => stage.disabled !== true);
   const owner = new Map<string, string>();
-  for (const stage of stages) for (const key of stage.statusKeys) if (!owner.has(key)) owner.set(key, stage.key);
+  for (const stage of activeStages) for (const key of stage.statusKeys) if (!owner.has(key)) owner.set(key, stage.key);
   return {
     ...definition,
-    phases: stages.map((stage) => ({ key: stage.key, label: stage.customerLabel })),
+    phases: activeStages.map((stage) => ({ key: stage.key, label: stage.customerLabel })),
     states: definition.states.map((state): WorkflowState => {
       const phase = owner.get(state.key);
       if (phase) return { ...state, phase };
@@ -43,14 +46,46 @@ export function compileRuntimeDefinition(definition: WorkflowDefinition): Workfl
   };
 }
 
+/**
+ * Increment 27 (§6.1, H-27a.4, D4, N-27m, L-27p):
+ * Returns the `disabled: true` stage owning `statusKey` on `definition`, if any.
+ */
+export function disabledStageOwningStatus(
+  definition: Pick<WorkflowDefinition, "stages">,
+  statusKey: string,
+): WorkflowStage | undefined {
+  const stages = definition.stages;
+  if (!stages?.length) return undefined;
+  return stages.find((stage) => stage.disabled === true && stage.statusKeys.includes(statusKey));
+}
+
+/**
+ * Increment 27 (§6.1, §11.2, H-27a.4, D4, N-27m, L-27p):
+ * Refuses any target status owned by a `disabled: true` phase on this order's bound workflow version.
+ * Evaluated strictly against `bound.definition` (the order's bound `workflowVersionId`), never globally.
+ */
+export function assertStatusTargetOpen(
+  bound: { definition: Pick<WorkflowDefinition, "stages"> },
+  toStatus: string,
+): void {
+  const disabledOwner = disabledStageOwningStatus(bound.definition, toStatus);
+  if (disabledOwner) {
+    // L-27aq: error is surfaced on customer routes and public APIs — never expose staffLabel.
+    throw conflict(
+      "STAGE_DISABLED",
+      "This workflow phase is disabled on this workflow version and cannot be entered.",
+    );
+  }
+}
+
 const modelCache = new WeakMap<WorkflowDefinition, StageModel>();
 
-/** Stages of a (runtime or stored) definition: explicit for format 3, derived otherwise. */
+/** Stages of a (runtime or stored) definition: explicit enabled stages for format 3, derived otherwise. */
 export function stageModelOf(definition: WorkflowDefinition): StageModel {
   const cached = modelCache.get(definition);
   if (cached) return cached;
   const format = workflowFormatOf(definition);
-  const stages = format === 3 ? definition.stages! : deriveStages(definition);
+  const stages = format === 3 ? definition.stages!.filter((stage) => stage.disabled !== true) : deriveStages(definition);
   const statusToStage = new Map<string, string>();
   for (const stage of stages) for (const key of stage.statusKeys) if (!statusToStage.has(key)) statusToStage.set(key, stage.key);
   const model: StageModel = { format, derived: format !== 3, stages, statusToStage };

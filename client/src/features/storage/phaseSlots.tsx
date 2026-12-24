@@ -102,7 +102,7 @@ export function PhaseFileSyncSlot({ value, onChange, stageKey, stageLabel, idPre
           );
         })}
       </div>
-      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+      <div className="grid min-w-0 gap-3 sm:grid-cols-2" data-rp-file-sync-targets="">
         {STAGE_FILE_SYNC_ROLES.map((role) => {
           const chosen = value.fileSync[role];
           const unavailable = !!chosen && !options.some((option) => option.publicId === chosen);

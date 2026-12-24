@@ -14,9 +14,11 @@ import {
   type StageActionKey,
   type StageAdminTask,
   type StageGovernance,
+  type StudioSettingGroup,
   type WorkflowStage,
 } from "@shared/workflowStages";
 import { SafePolicyText } from "@/lib/agreementGate/SafePolicyText";
+import { PROGRAMMATIC_FOCUS_TARGET_CLASS } from "../focusTarget";
 import { Badge } from "../Badge";
 import { WorkflowStatusBadge } from "../StatusColor";
 import { AcknowledgementSection } from "./AcknowledgementSection";
@@ -55,6 +57,8 @@ export interface PhaseFormProps {
   idPrefix: string;
   /** Published policies for the acknowledgement select; absent = read from compliance.policies.listPublished. */
   ackPolicies?: PhaseAckPolicyData;
+  /** Increment 27: filter rendered regions to one Studio setting group (`"all"` renders the full form). */
+  activeGroup?: StudioSettingGroup | "all";
 }
 
 const CUSTOMER_ACTIONS: { key: StageActionKey; label: string; description: string; icon: LucideIcon }[] = [
@@ -153,7 +157,8 @@ function LimitField({ id, label, unit, placeholder, value, onChange, disabled, e
   );
 }
 
-export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses, workflowStatusKeys, errors, disabled = false, headingLevel = 4, keyWarning, slots, idPrefix, ackPolicies }: PhaseFormProps) {
+export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses, workflowStatusKeys, errors, disabled = false, headingLevel = 4, keyWarning, slots, idPrefix, ackPolicies, activeGroup = "all" }: PhaseFormProps) {
+  const show = (group: StudioSettingGroup) => activeGroup === "all" || activeGroup === group;
   const uid = useId().replace(/:/g, "");
   const id = (part: string) => `${idPrefix}-${part}-${uid}`;
   const set = <K extends keyof WorkflowStage>(field: K, value: WorkflowStage[K]) => onChange({ ...stage, [field]: value });
@@ -196,25 +201,34 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
     <div className="grid min-w-0 gap-4">
       {errors[""] ? <Callout tone="danger" title="This phase needs attention">{errors[""]}</Callout> : null}
 
+      {(show("content") || show("progress") || show("gates")) ? (
       <div className="grid min-w-0 gap-4 @2xl:grid-cols-2">
-        <Field id={id("customer-label")} label="Customer-facing phase label" required hint="Customers see this in the progress bar and phase steps." error={errors.customerLabel}>
-          <Input value={stage.customerLabel} maxLength={60} disabled={disabled} onChange={(event) => set("customerLabel", event.currentTarget.value)} />
-        </Field>
-        <Field id={id("staff-label")} label="Staff label" required hint="Shown in the console." error={errors.staffLabel}>
-          <Input value={stage.staffLabel} maxLength={60} disabled={disabled} onChange={(event) => set("staffLabel", event.currentTarget.value)} />
-        </Field>
-        <Field id={id("key")} label="Stable phase key" required hint="Lowercase letters, digits and underscores. Keep the key once customers have files or questions in this phase." error={errors.key ?? keyWarning}>
-          <Input value={stage.key} maxLength={48} spellCheck={false} autoCapitalize="off" autoComplete="off" className="font-mono" disabled={disabled}
-            onChange={(event) => set("key", event.currentTarget.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))} />
-        </Field>
+        {show("content") ? (
+          <>
+            <Field id={id("customer-label")} label="Customer-facing phase label" required hint="Customers see this in the progress bar and phase steps." error={errors.customerLabel}>
+              <Input data-issue-path={`stages.${index}.customerLabel`} value={stage.customerLabel} maxLength={60} disabled={disabled} onChange={(event) => set("customerLabel", event.currentTarget.value)} />
+            </Field>
+            <Field id={id("staff-label")} label="Staff label" required hint="Shown in the console." error={errors.staffLabel}>
+              <Input data-issue-path={`stages.${index}.staffLabel`} value={stage.staffLabel} maxLength={60} disabled={disabled} onChange={(event) => set("staffLabel", event.currentTarget.value)} />
+            </Field>
+            <Field id={id("key")} label="Stable phase key" required hint="Lowercase letters, digits and underscores. Keep the key once customers have files or questions in this phase." error={errors.key ?? keyWarning}>
+              <Input data-issue-path={`stages.${index}.key`} value={stage.key} maxLength={48} spellCheck={false} autoCapitalize="off" autoComplete="off" className="font-mono" disabled={disabled}
+                onChange={(event) => set("key", event.currentTarget.value.toLowerCase().replace(/[^a-z0-9_]/g, ""))} />
+            </Field>
+          </>
+        ) : null}
+        {(show("progress") || show("gates")) ? (
         <div className="grid min-w-0 gap-4 @md:grid-cols-2">
+          {show("progress") ? (
           <Field id={id("weight")} label="Progress weight" hint={`Share of the progress bar this phase represents (1–${STAGE_WEIGHT_MAX}).`} error={errors.weight}>
-            <Input inputMode="numeric" value={String(stage.weight)} disabled={disabled}
+            <Input data-issue-path={`stages.${index}.weight`} inputMode="numeric" value={String(stage.weight)} disabled={disabled}
               onChange={(event) => {
                 const n = Number(event.currentTarget.value.replace(/\D/g, "").slice(0, 3));
                 set("weight", Math.min(STAGE_WEIGHT_MAX, Math.max(1, Number.isFinite(n) && n > 0 ? n : 1)));
               }} />
           </Field>
+          ) : null}
+          {show("gates") ? (
           <Field
             id={id("completes")}
             label="Phase completes"
@@ -226,6 +240,7 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             error={errors.completesOn}
           >
             <Select
+              data-issue-path={`stages.${index}.completesOn`}
               value={stage.completesOn}
               disabled={disabled}
               onChange={(event) => {
@@ -246,8 +261,10 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
               ]}
             />
           </Field>
+          ) : null}
         </div>
-        {stageCustomerSubmits(stage) ? (
+        ) : null}
+        {show("gates") && stageCustomerSubmits(stage) ? (
           <fieldset className="grid min-w-0 gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4 @2xl:col-span-2">
             <legend className="px-1 text-sm font-semibold text-ink">Acceptance</legend>
             <div className="grid min-w-0 gap-2 @md:grid-cols-2">
@@ -329,8 +346,15 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           </fieldset>
         ) : null}
       </div>
+      ) : null}
 
-      <fieldset className="grid min-w-0 gap-2" aria-describedby={statusError ? id("status-error") : id("status-hint")}>
+      {show("content") ? (
+      <fieldset
+        tabIndex={-1}
+        data-issue-path={`stages.${index}.statusKeys`}
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+        aria-describedby={statusError ? id("status-error") : id("status-hint")}
+      >
         <legend className="text-sm font-medium text-ink">Statuses in this phase <span className="text-danger" aria-hidden="true">*</span><span className="sr-only"> (required)</span></legend>
         <p id={id("status-hint")} className="text-sm text-muted">Choose at least one, up to {MAX_STAGE_STATUSES}. A status belongs to one phase only.</p>
         <div className="grid min-w-0 gap-x-4 gap-y-2 @md:grid-cols-2 @3xl:grid-cols-3">
@@ -358,8 +382,14 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
         {statusOptions.length === 0 ? <p className="text-sm text-muted">No statuses in the catalogue yet. Add them under Statuses.</p> : null}
         {statusError ? <p id={id("status-error")} className="text-sm font-medium text-danger">{statusError}</p> : null}
       </fieldset>
+      ) : null}
 
-      <fieldset className="grid min-w-0 gap-2">
+      {show("content") ? (
+      <fieldset
+        tabIndex={-1}
+        data-issue-path={`stages.${index}.actions`}
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+      >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Customer actions enabled in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-3">
           {CUSTOMER_ACTIONS.map((action) => (
@@ -369,7 +399,9 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           ))}
         </div>
       </fieldset>
+      ) : null}
 
+      {show("questions") ? (
       <Region
         id={id("questions")}
         headingLevel={headingLevel}
@@ -401,7 +433,9 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           }}
         />
       </Region>
+      ) : null}
 
+      {show("uploads") ? (
       <Region id={id("gov")} headingLevel={headingLevel} title="Upload governance" description="Optional limits for every customer and staff upload in this phase. Leave a field blank to use the platform limit; the tightest limit applies.">
         <div className="grid min-w-0 gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">
           {LIMITS.map((limit) => (
@@ -416,22 +450,30 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           ))}
         </div>
       </Region>
+      ) : null}
 
+      {show("folders") ? (
       <Region id={id("sync")} headingLevel={headingLevel} title="Folders and Microsoft 365 file sync" description="Where this phase's documents and audio go inside the managed customer and order folder, and which approved destinations receive copies. The portal stays authoritative.">
-        {slot("fileSync", { folders: stage.folders, fileSync: stage.fileSync },
-          (next) => {
-            const value = next as Pick<WorkflowStage, "folders" | "fileSync">;
-            onChange({ ...stage, folders: value.folders ?? stage.folders, fileSync: value.fileSync ?? stage.fileSync });
-          },
-          { ...prefixed(subErrors(errors, "folders"), "folders"), ...prefixed(subErrors(errors, "fileSync"), "fileSync") },
-          "Folder and file sync settings are not available in this portal yet. Uploads use the phase's default folders.")}
+        <div data-issue-path={`stages.${index}.fileSync`} className="min-w-0">
+          {slot("fileSync", { folders: stage.folders, fileSync: stage.fileSync },
+            (next) => {
+              const value = next as Pick<WorkflowStage, "folders" | "fileSync">;
+              onChange({ ...stage, folders: value.folders ?? stage.folders, fileSync: value.fileSync ?? stage.fileSync });
+            },
+            { ...prefixed(subErrors(errors, "folders"), "folders"), ...prefixed(subErrors(errors, "fileSync"), "fileSync") },
+            "Folder and file sync settings are not available in this portal yet. Uploads use the phase's default folders.")}
+        </div>
       </Region>
+      ) : null}
 
+      {show("gates") ? (
       <Region id={id("ack")} headingLevel={headingLevel} title="Customer submission acknowledgement" description="Whether a customer must acknowledge before submitting this phase, may acknowledge, or submits without a prompt.">
         <AcknowledgementSection value={stage.acknowledgement} onChange={(next) => set("acknowledgement", next)} errors={subErrors(errors, "acknowledgement")}
           disabled={disabled} progression={stage.progression} id={id} policies={ackPolicies} />
       </Region>
+      ) : null}
 
+      {show("content") ? (
       <Region id={id("content")} headingLevel={headingLevel} tone="accent" title="Customer instructions and progression" description="Optionally show one message in this phase, then choose whether the customer continues with Next or with Submit and lock.">
         <div className="grid min-w-0 gap-3 @2xl:grid-cols-2">
           <Field id={id("content-mode")} label="Customer content">
@@ -529,8 +571,14 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
           </p>
         ) : null}
       </Region>
+      ) : null}
 
-      <fieldset className="grid min-w-0 gap-2">
+      {show("gates") ? (
+      <fieldset
+        tabIndex={-1}
+        data-issue-path={`stages.${index}.adminTasks`}
+        className={cn("grid min-w-0 gap-2", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+      >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Administrator tasks in this phase</legend>
         <div className="grid min-w-0 gap-2 @lg:grid-cols-2 @4xl:grid-cols-4">
           {ADMIN_TASKS.filter((task) =>
@@ -543,7 +591,9 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
         </div>
         {fieldError(errors, "adminTasks") ? <p className="text-sm font-medium text-danger">{fieldError(errors, "adminTasks")}</p> : null}
       </fieldset>
+      ) : null}
 
+      {show("actions") ? (
       <Region id={id("run")} headingLevel={headingLevel} title="Administrator-run phase actions"
         description="These run only when an administrator runs this phase on an order, after a preview. Empty means nothing runs."
         aside={<Badge tone={configuredActionCount(stage.stageActions) ? "info" : "neutral"}><ArrowRightLeft aria-hidden="true" className="mr-1 inline size-3.5" />{configuredActionCount(stage.stageActions)} configured</Badge>}>
@@ -552,13 +602,16 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             (next) => setStageActions({ ...(next as Record<string, unknown>), webhookTargetKey }),
             actionsSlotErrors,
             "Email, status, completion and alert actions are not available in this portal yet.")}
-          {slot("webhook", webhookTargetKey ?? null,
-            (next) => setStageActions({ ...actionsWithoutWebhook, webhookTargetKey: (next as string | null) ?? undefined }),
-            actionErrors.webhookTargetKey ? { "": actionErrors.webhookTargetKey } : {},
-            "Webhook targets are not available in this portal yet.")}
+          <div data-issue-path={`stages.${index}.stageActions.webhookTargetKey`} className="min-w-0">
+            {slot("webhook", webhookTargetKey ?? null,
+              (next) => setStageActions({ ...actionsWithoutWebhook, webhookTargetKey: (next as string | null) ?? undefined }),
+              actionErrors.webhookTargetKey ? { "": actionErrors.webhookTargetKey } : {},
+              "Webhook targets are not available in this portal yet.")}
+          </div>
         </div>
         {!slots?.has("actions") && !slots?.has("webhook") ? <p className="flex items-center gap-1.5 text-xs text-muted"><Bell aria-hidden="true" className="size-3.5" />Nothing will run for this phase.</p> : null}
       </Region>
+      ) : null}
     </div>
   );
 

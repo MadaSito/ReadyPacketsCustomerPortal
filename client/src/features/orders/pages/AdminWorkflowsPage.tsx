@@ -12,12 +12,13 @@ import { Copy, Workflow } from "lucide-react";
 import { useRef, useState, type Ref, type RefObject } from "react";
 import { Link, useLocation } from "wouter";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
-import { Badge, Button, Callout, Card, ConfirmDialog, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, RadioGroup, Select, Skeleton, StepUpCancelledError, useStepUp, useToast } from "@/ui";
+import { Badge, Button, Callout, Card, ConfirmDialog, DataTable, DateTime, Dialog, EmptyState, ErrorState, Field, Input, PageHeader, Select, Skeleton, StepUpCancelledError, useStepUp, useToast } from "@/ui";
 import { OrderStatusBadge } from "../shared";
 import { stateColor, useCatalogColors } from "./workflows/catalogColors";
 import { CloneWorkflowDialog, type CloneWorkflowSource } from "./workflows/CloneWorkflowDialog";
 import { PublishDraftRowAction } from "./workflows/PublishDraftDialog";
 import { keyFromLabel, type DraftListRow, type WorkflowListRow } from "./workflows/model";
+import { TemplateLibraryChooser, type DraftTemplateSource } from "./workflows/studio/TemplateLibraryChooser";
 import { useWorkflowTransfer } from "./workflows/useWorkflowTransfer";
 
 export default function AdminWorkflowsPage() {
@@ -166,7 +167,7 @@ export default function AdminWorkflowsPage() {
               <h2 id="phases-notice-title" className="text-lg font-semibold text-ink">
                 Your default workflow does not use phases yet
               </h2>
-              <Button size="sm" variant="ghost" aria-label="Dismiss the phases notice" onClick={dismissNotice}>
+              <Button size="sm" variant="ghost" className="min-h-11 min-w-11" aria-label="Dismiss the phases notice" onClick={dismissNotice}>
                 Dismiss
               </Button>
             </div>
@@ -211,6 +212,7 @@ export default function AdminWorkflowsPage() {
                     {wf.isDefault ? null : wf.currentVersionPublicId ? (
                       <Button
                         size="sm"
+                        className="min-h-11 min-w-11"
                         aria-label={`Set as default: ${wf.name}`}
                         onClick={(event) => {
                           defaultFocus.current = event.currentTarget;
@@ -220,13 +222,14 @@ export default function AdminWorkflowsPage() {
                         Set as default
                       </Button>
                     ) : null}
-                    <Button size="sm" variant="secondary" aria-label={`${wf.draftPublicId ? "Continue draft" : "Edit"} ${wf.name}`} loading={createDraft.isPending && createDraft.variables?.workflowId === wf.publicId} onClick={() => void edit(wf)}>
+                    <Button size="sm" variant="secondary" className="min-h-11 min-w-11" aria-label={`${wf.draftPublicId ? "Continue draft" : "Edit"} ${wf.name}`} loading={createDraft.isPending && createDraft.variables?.workflowId === wf.publicId} onClick={() => void edit(wf)}>
                       {wf.draftPublicId ? "Continue draft" : "Edit"}
                     </Button>
                     {wf.currentVersionPublicId ? (
                       <Button
                         size="sm"
                         variant="secondary"
+                        className="min-h-11 min-w-11"
                         leadingIcon={<Copy aria-hidden="true" />}
                         aria-label={`Clone ${wf.name}`}
                         onClick={() =>
@@ -241,9 +244,18 @@ export default function AdminWorkflowsPage() {
                         Clone
                       </Button>
                     ) : null}
-                    <Link href={`/admin/workflows/${wf.publicId}/versions`} aria-label={`Versions of ${wf.name}`} className="text-sm font-semibold text-link underline-offset-2 hover:underline">
+                    <Link href={`/admin/workflows/${wf.publicId}/versions`} aria-label={`Versions of ${wf.name}`} className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-link underline-offset-2 hover:underline">
                       Versions
                     </Link>
+                    {wf.versionNumber >= 2 ? (
+                      <Link
+                        href={`/admin/workflows/${wf.publicId}/versions#compare`}
+                        aria-label={`Compare versions of ${wf.name}`}
+                        className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-link underline-offset-2 hover:underline"
+                      >
+                        Compare versions
+                      </Link>
+                    ) : null}
                     {transfer.exportAction(wf.workflowKey, wf.name)}
                   </div>
                 }
@@ -287,8 +299,8 @@ export default function AdminWorkflowsPage() {
               header: "Draft",
               primary: true,
               cell: (draft) => (
-                <div className="grid min-w-0 gap-2">
-                  <Link href={`/admin/workflows/drafts/${draft.publicId}`} className="font-semibold text-link underline-offset-2 hover:underline">
+                <div className="grid min-w-0 gap-3">
+                  <Link href={`/admin/workflows/drafts/${draft.publicId}`} className="inline-flex min-h-11 items-center font-semibold text-link underline-offset-2 hover:underline">
                     {draft.name}
                   </Link>
                   {draft.workflowPublicId === null ? transfer.selectionControl(draft.workflowKey, draft.name) : null}
@@ -307,11 +319,24 @@ export default function AdminWorkflowsPage() {
           rowActions={(draft) => (
             <div className="flex flex-wrap gap-2 md:justify-end">
               <PublishDraftRowAction
-                draft={{ publicId: draft.publicId, name: draft.name, rowVersion: draft.rowVersion, errorCount: draft.errorCount, newWorkflow: draft.workflowPublicId === null }}
+                draft={{
+                  publicId: draft.publicId,
+                  name: draft.name,
+                  rowVersion: draft.rowVersion,
+                  errorCount: draft.errorCount,
+                  newWorkflow: draft.workflowPublicId === null,
+                  defaultState: (() => {
+                    if (draft.workflowPublicId === null) return "not_default";
+                    const target = rows.find((w) => w.publicId === draft.workflowPublicId);
+                    if (!target) return "unknown";
+                    return target.isDefault ? "already_default" : "not_default";
+                  })(),
+                }}
               />
               <Button
                 size="sm"
                 variant="secondary"
+                className="min-h-11 min-w-11"
                 leadingIcon={<Copy aria-hidden="true" />}
                 aria-label={`Clone draft ${draft.name}`}
                 onClick={() => setCloning({ kind: "draft", draftPublicId: draft.publicId, draftName: draft.name })}
@@ -322,6 +347,7 @@ export default function AdminWorkflowsPage() {
               <Button
                 size="sm"
                 variant="ghost"
+                className="min-h-11 min-w-11"
                 aria-label={`Discard draft ${draft.name}`}
                 onClick={() => {
                   discardFocus.current = null;
@@ -495,7 +521,7 @@ function NewWorkflowDialog({ workflows, onClose, onCreated }: { workflows: Workf
   const [name, setName] = useState("");
   const [key, setKey] = useState("");
   const [keyTouched, setKeyTouched] = useState(false);
-  const [from, setFrom] = useState<"phases" | "standard" | "blank" | "copy">("phases");
+  const [from, setFrom] = useState<DraftTemplateSource>("phases");
   const [copyFrom, setCopyFrom] = useState(copyable[0]?.currentVersionPublicId ?? "");
   const [errors, setErrors] = useState<{ name?: string; key?: string; copy?: string; form?: string }>({});
   const taken = new Set(workflows.map((wf) => wf.workflowKey));
@@ -565,16 +591,10 @@ function NewWorkflowDialog({ workflows, onClose, onCreated }: { workflows: Workf
             }}
           />
         </Field>
-        <RadioGroup
-          legend="Start from"
+        <TemplateLibraryChooser
           value={from}
-          onValueChange={(value) => setFrom(value as typeof from)}
-          options={[
-            { value: "phases", label: "ReadyPackets phases (recommended)", description: "Seven phases from payment to delivery, with customer uploads, review and a progress bar." },
-            { value: "standard", label: "The standard workflow (statuses)", description: "Submitted, In review, Waiting on customer, Completed, Cancelled. No phases." },
-            { value: "blank", label: "Blank", description: "Only a start status and a final status." },
-            { value: "copy", label: "A copy of an existing workflow", description: "Its current published version.", disabled: copyable.length === 0 },
-          ]}
+          onChange={setFrom}
+          hasCopyableWorkflows={copyable.length > 0}
         />
         {from === "copy" ? (
           <Field label="Workflow to copy" required error={errors.copy}>
