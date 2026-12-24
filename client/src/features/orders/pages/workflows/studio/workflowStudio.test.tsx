@@ -1551,16 +1551,100 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     expect(screen.queryByText(/the current default stays as it is/i)).not.toBeInTheDocument();
   });
 
-  it("LD-27-22 S27-11: every Studio Show button moves focus to a focusable target and never leaves document.activeElement on body", async () => {
+  it("LD-27-23 N-27ci/N-27ck/N-27cn: statuses group keeps required in accessible name, Show lands on exact target per path (including webhookTargetKey and fileSync), and focus never lands on Disable/Enable phase", async () => {
     const user = userEvent.setup();
-    const issueKinds: Array<{ code: string; path: string; message: string; severity: "error" | "warning" }> = [
-      { code: "STAGE_STATUSES_EMPTY", path: "stages.0.statusKeys", message: "Phase 1 (Intake): choose at least one status.", severity: "error" },
-      { code: "STAGE_LABEL_REQUIRED", path: "stages.0.customerLabel", message: "Phase 1 (Intake): enter a customer-facing label.", severity: "error" },
-      { code: "STAGE_KEY_RETIRED", path: "stages.0.key", message: "Phase 1 (Intake): phase key is retired.", severity: "error" },
-      { code: "STAGE_WEIGHT_INVALID", path: "stages.0.weight", message: "Phase 1 (Intake): weight must be at least 1.", severity: "error" },
-      { code: "STAGE_ACTIONS_REVIEW", path: "stages.0.actions", message: "Phase 1 (Intake): review customer actions.", severity: "warning" },
-      { code: "STAGE_TASKS_REVIEW", path: "stages.0.adminTasks", message: "Phase 1 (Intake): review administrator tasks.", severity: "warning" },
-      { code: "STAGE_QUESTION_PROMPT_REQUIRED", path: "stages.0.questions.0.prompt", message: "Phase 1 (Intake): enter a question prompt.", severity: "error" },
+    const issueKinds: Array<{
+      code: string;
+      path: string;
+      message: string;
+      severity: "error" | "warning";
+      assertTarget: (active: Element | null, activePanel: Element | null) => void;
+    }> = [
+      {
+        code: "STAGE_STATUSES_EMPTY",
+        path: "stages.0.statusKeys",
+        message: "Phase 1 (Intake): choose at least one status.",
+        severity: "error",
+        assertTarget: (active) => {
+          const fieldset = document.querySelector('[data-issue-path="stages.0.statusKeys"]');
+          expect(fieldset?.contains(active)).toBe(true);
+        },
+      },
+      {
+        code: "STAGE_LABEL_REQUIRED",
+        path: "stages.0.customerLabel",
+        message: "Phase 1 (Intake): enter a customer-facing label.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("data-issue-path")).toBe("stages.0.customerLabel");
+        },
+      },
+      {
+        code: "STAGE_KEY_RETIRED",
+        path: "stages.0.key",
+        message: "Phase 1 (Intake): phase key is retired.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("data-issue-path")).toBe("stages.0.key");
+        },
+      },
+      {
+        code: "STAGE_WEIGHT_INVALID",
+        path: "stages.0.weight",
+        message: "Phase 1 (Intake): weight must be at least 1.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("data-issue-path")).toBe("stages.0.weight");
+        },
+      },
+      {
+        code: "STAGE_ACTIONS_REVIEW",
+        path: "stages.0.actions",
+        message: "Phase 1 (Intake): review customer actions.",
+        severity: "warning",
+        assertTarget: (active) => {
+          const fieldset = document.querySelector('[data-issue-path="stages.0.actions"]');
+          expect(fieldset?.contains(active)).toBe(true);
+        },
+      },
+      {
+        code: "STAGE_TASKS_REVIEW",
+        path: "stages.0.adminTasks",
+        message: "Phase 1 (Intake): review administrator tasks.",
+        severity: "warning",
+        assertTarget: (active) => {
+          const fieldset = document.querySelector('[data-issue-path="stages.0.adminTasks"]');
+          expect(fieldset?.contains(active)).toBe(true);
+        },
+      },
+      {
+        code: "STAGE_QUESTION_PROMPT_REQUIRED",
+        path: "stages.0.questions.0.prompt",
+        message: "Phase 1 (Intake): enter a question prompt.",
+        severity: "error",
+        assertTarget: (active, activePanel) => {
+          expect(activePanel?.contains(active)).toBe(true);
+          expect(["INPUT", "TEXTAREA", "BUTTON"]).toContain(active?.tagName);
+        },
+      },
+      {
+        code: "STAGE_WEBHOOK_INVALID",
+        path: "stages.0.stageActions.webhookTargetKey",
+        message: "Phase 1 (Intake): selected webhook target is unavailable.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("aria-label")).toBe("Webhook target");
+        },
+      },
+      {
+        code: "STAGE_FILESYNC_INVALID",
+        path: "stages.0.fileSync",
+        message: "Phase 1 (Intake): selected file sync destination is unavailable.",
+        severity: "error",
+        assertTarget: (active) => {
+          expect(active?.getAttribute("aria-label")).toBe("Originals sync target");
+        },
+      },
     ];
     const stageWithQuestion = {
       ...makeStage({ key: "intake", customerLabel: "Intake" }),
@@ -1577,6 +1661,19 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
       ],
     };
 
+    const slotRegistry = {
+      has: (name: string) => name === "webhook" || name === "fileSync",
+      render: (name: string) => {
+        if (name === "webhook") {
+          return <select aria-label="Webhook target" defaultValue=""><option value="">None</option></select>;
+        }
+        if (name === "fileSync") {
+          return <select aria-label="Originals sync target" defaultValue=""><option value="">None</option></select>;
+        }
+        return null;
+      },
+    };
+
     renderUi(
       <main id="main">
         <WorkflowStudioWorkspace
@@ -1588,6 +1685,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
           ]}
           workflowStatusKeys={["new", "review"]}
           issues={issueKinds}
+          slots={slotRegistry}
           validationOpen={true}
           onValidationOpenChange={() => undefined}
         />
@@ -1595,16 +1693,59 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     );
 
     const panel = screen.getByRole("complementary", { name: "Validation findings" });
-    const issueButtons = within(panel).getAllByRole("button", { name: /Phase 1 \(Intake\):/i });
-    expect(issueButtons.length).toBe(issueKinds.length);
+    const disableBtn = screen.getByRole("button", { name: /Disable phase|Enable phase/i });
 
-    for (const btn of issueButtons) {
+    for (const issue of issueKinds) {
+      const btn = within(panel).getByRole("button", { name: new RegExp(issue.message.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") });
       await user.click(btn);
       await waitFor(() => {
+        const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
         expect(document.activeElement).not.toBeNull();
         expect(document.activeElement).not.toBe(document.body);
-        expect(document.getElementById("studio-phase-settings")?.contains(document.activeElement)).toBe(true);
+        expect(document.activeElement).not.toBe(disableBtn);
+        expect(activePanel?.contains(document.activeElement)).toBe(true);
+        issue.assertTarget(document.activeElement, activePanel);
       });
     }
+
+    // N-27ci: switch back to Content tab and confirm statuses fieldset legend still announces "(required)"
+    await user.click(screen.getByRole("tab", { name: "Content" }));
+    expect(screen.getByRole("group", { name: /Statuses in this phase.*required/i })).toBeInTheDocument();
+  });
+
+  it("LD-27-23 N-27ck: Show fallback stays inside the active tabpanel heading when no panel control is focusable and never lands on Disable phase", async () => {
+    const user = userEvent.setup();
+    renderUi(
+      <main id="main">
+        <WorkflowStudioWorkspace
+          stages={[makeStage({ key: "intake", customerLabel: "Intake" })]}
+          onStagesChange={() => undefined}
+          statusOptions={[{ key: "new", label: "New", tone: "info" }]}
+          workflowStatusKeys={["new"]}
+          issues={[
+            {
+              code: "STAGE_WEBHOOK_INVALID",
+              path: "stages.0.stageActions.webhookTargetKey",
+              message: "Phase 1 (Intake): webhook slot unavailable.",
+              severity: "error",
+            },
+          ]}
+          validationOpen={true}
+          onValidationOpenChange={() => undefined}
+        />
+      </main>,
+    );
+
+    const panel = screen.getByRole("complementary", { name: "Validation findings" });
+    const disableBtn = screen.getByRole("button", { name: /Disable phase|Enable phase/i });
+    const showBtn = within(panel).getByRole("button", { name: /webhook slot unavailable/i });
+    await user.click(showBtn);
+
+    await waitFor(() => {
+      const activePanel = document.querySelector("#studio-phase-settings [role='tabpanel']");
+      expect(document.activeElement).not.toBe(disableBtn);
+      expect(activePanel?.contains(document.activeElement)).toBe(true);
+      expect(document.activeElement?.tagName).toBe("H3");
+    });
   });
 });

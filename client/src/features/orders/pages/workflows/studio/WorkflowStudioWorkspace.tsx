@@ -231,23 +231,35 @@ export function WorkflowStudioWorkspace({
         window.setTimeout(() => {
           const focusableIn = (container: HTMLElement | null): HTMLElement | null =>
             container?.querySelector<HTMLElement>(
-              'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [role="checkbox"]:not([disabled])',
+              'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]):not([data-studio-panel-nav]), [role="checkbox"]:not([disabled])',
             ) ?? null;
+          const resolveTagged = (el: HTMLElement | null): HTMLElement | null => {
+            if (!el) return null;
+            if (el.tagName === "DIV" || el.tagName === "FIELDSET" || el.tagName === "SECTION") {
+              return (
+                el.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+                focusableIn(el) ??
+                (el.hasAttribute("tabindex") ? el : null)
+              );
+            }
+            return el;
+          };
           const byId = issue.path ? document.getElementById(issueFieldId(issue.path)) : null;
           const tagged = issue.path ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")) : [];
           const byDataRaw =
             tagged.find((el) => el.dataset.issuePath === issue.path) ??
             tagged.find((el) => Boolean(el.dataset.issuePath && issue.path.startsWith(`${el.dataset.issuePath}.`))) ??
             null;
-          const byData =
-            byDataRaw && (byDataRaw.tagName === "FIELDSET" || byDataRaw.tagName === "SECTION")
-              ? focusableIn(byDataRaw) ?? byDataRaw
-              : byDataRaw;
+          const byData = resolveTagged(byDataRaw);
           const studioRoot = document.getElementById("studio-phase-settings");
+          const activePanel = studioRoot?.querySelector<HTMLElement>('[role="tabpanel"]') ?? null;
+          const panelHeading =
+            activePanel?.querySelector<HTMLElement>('h1[tabindex="-1"], h2[tabindex="-1"], h3[tabindex="-1"], h4[tabindex="-1"]') ??
+            null;
           const fallback =
-            studioRoot?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
-            focusableIn(studioRoot) ??
-            studioRoot;
+            activePanel?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+            focusableIn(activePanel) ??
+            panelHeading;
           const target = byId ?? byData ?? fallback;
           if (!target) return;
           target.scrollIntoView?.({
@@ -259,7 +271,13 @@ export function WorkflowStudioWorkspace({
       }
       return;
     }
-    onJumpToNonStageIssue?.(issue);
+    if (closingDrawer) {
+      window.setTimeout(() => {
+        onJumpToNonStageIssue?.(issue);
+      }, 60);
+    } else {
+      onJumpToNonStageIssue?.(issue);
+    }
   };
 
   return (

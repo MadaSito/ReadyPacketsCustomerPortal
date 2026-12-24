@@ -442,13 +442,17 @@ function DraftEditor({
     const focusableIn = (container: HTMLElement | null): HTMLElement | null => {
       if (!container) return null;
       return container.querySelector<HTMLElement>(
-        'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]), [role="checkbox"]:not([disabled])',
+        'input:not([disabled]), textarea:not([disabled]), select:not([disabled]), button:not([disabled]):not([data-studio-panel-nav]), [role="checkbox"]:not([disabled])',
       );
     };
     const resolveTarget = (candidate: HTMLElement | null): HTMLElement | null => {
       if (!candidate) return null;
-      if (candidate.tagName === "FIELDSET" || candidate.tagName === "SECTION") {
-        return focusableIn(candidate) ?? candidate;
+      if (candidate.tagName === "DIV" || candidate.tagName === "FIELDSET" || candidate.tagName === "SECTION") {
+        return (
+          candidate.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+          focusableIn(candidate) ??
+          (candidate.hasAttribute("tabindex") ? candidate : null)
+        );
       }
       return candidate;
     };
@@ -475,10 +479,14 @@ function DraftEditor({
             (element.getAttribute("aria-describedby") ?? "").split(" ").some((id) => id && document.getElementById(id)?.textContent?.includes(issue.message)),
           ) ?? null;
       const studioRoot = document.getElementById("studio-phase-settings");
+      const activePanel = studioRoot?.querySelector<HTMLElement>('[role="tabpanel"]') ?? null;
+      const panelHeading =
+        activePanel?.querySelector<HTMLElement>('h1[tabindex="-1"], h2[tabindex="-1"], h3[tabindex="-1"], h4[tabindex="-1"]') ??
+        null;
       const studioFallback =
-        studioRoot?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
-        focusableIn(studioRoot) ??
-        studioRoot;
+        activePanel?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+        focusableIn(activePanel) ??
+        panelHeading;
       const target = exact ?? byMessage ?? document.getElementById("wf-step-problems") ?? studioFallback;
       if (!target && attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
       if (!target) return;

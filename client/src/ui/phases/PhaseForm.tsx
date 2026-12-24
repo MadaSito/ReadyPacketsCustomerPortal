@@ -351,7 +351,6 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset
         tabIndex={-1}
         data-issue-path={`stages.${index}.statusKeys`}
-        aria-label="Statuses in this phase"
         className="grid min-w-0 gap-2 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
         aria-describedby={statusError ? id("status-error") : id("status-hint")}
       >
@@ -388,7 +387,6 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset
         tabIndex={-1}
         data-issue-path={`stages.${index}.actions`}
-        aria-label="Customer actions enabled in this phase"
         className="grid min-w-0 gap-2 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
       >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Customer actions enabled in this phase</legend>
@@ -455,13 +453,15 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
 
       {show("folders") ? (
       <Region id={id("sync")} headingLevel={headingLevel} title="Folders and Microsoft 365 file sync" description="Where this phase's documents and audio go inside the managed customer and order folder, and which approved destinations receive copies. The portal stays authoritative.">
-        {slot("fileSync", { folders: stage.folders, fileSync: stage.fileSync },
-          (next) => {
-            const value = next as Pick<WorkflowStage, "folders" | "fileSync">;
-            onChange({ ...stage, folders: value.folders ?? stage.folders, fileSync: value.fileSync ?? stage.fileSync });
-          },
-          { ...prefixed(subErrors(errors, "folders"), "folders"), ...prefixed(subErrors(errors, "fileSync"), "fileSync") },
-          "Folder and file sync settings are not available in this portal yet. Uploads use the phase's default folders.")}
+        <div data-issue-path={`stages.${index}.fileSync`} className="min-w-0">
+          {slot("fileSync", { folders: stage.folders, fileSync: stage.fileSync },
+            (next) => {
+              const value = next as Pick<WorkflowStage, "folders" | "fileSync">;
+              onChange({ ...stage, folders: value.folders ?? stage.folders, fileSync: value.fileSync ?? stage.fileSync });
+            },
+            { ...prefixed(subErrors(errors, "folders"), "folders"), ...prefixed(subErrors(errors, "fileSync"), "fileSync") },
+            "Folder and file sync settings are not available in this portal yet. Uploads use the phase's default folders.")}
+        </div>
       </Region>
       ) : null}
 
@@ -576,7 +576,6 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       <fieldset
         tabIndex={-1}
         data-issue-path={`stages.${index}.adminTasks`}
-        aria-label="Administrator tasks in this phase"
         className="grid min-w-0 gap-2 rounded focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
       >
         <legend className="mb-1 text-xs font-semibold tracking-wide text-muted uppercase">Administrator tasks in this phase</legend>
@@ -602,10 +601,12 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
             (next) => setStageActions({ ...(next as Record<string, unknown>), webhookTargetKey }),
             actionsSlotErrors,
             "Email, status, completion and alert actions are not available in this portal yet.")}
-          {slot("webhook", webhookTargetKey ?? null,
-            (next) => setStageActions({ ...actionsWithoutWebhook, webhookTargetKey: (next as string | null) ?? undefined }),
-            actionErrors.webhookTargetKey ? { "": actionErrors.webhookTargetKey } : {},
-            "Webhook targets are not available in this portal yet.")}
+          <div data-issue-path={`stages.${index}.stageActions.webhookTargetKey`} className="min-w-0">
+            {slot("webhook", webhookTargetKey ?? null,
+              (next) => setStageActions({ ...actionsWithoutWebhook, webhookTargetKey: (next as string | null) ?? undefined }),
+              actionErrors.webhookTargetKey ? { "": actionErrors.webhookTargetKey } : {},
+              "Webhook targets are not available in this portal yet.")}
+          </div>
         </div>
         {!slots?.has("actions") && !slots?.has("webhook") ? <p className="flex items-center gap-1.5 text-xs text-muted"><Bell aria-hidden="true" className="size-3.5" />Nothing will run for this phase.</p> : null}
       </Region>

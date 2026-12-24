@@ -311,7 +311,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
               />
               <fieldset>
                 <legend className="mb-1 text-sm font-medium text-ink">Who may upload {slot}</legend>
-                <div className="flex flex-wrap gap-x-6 gap-y-1">
+                <div className="flex flex-wrap gap-x-6 gap-y-3">
                   {ACTORS.map((actor) => (
                     <Checkbox
                       key={actor.value}
@@ -450,7 +450,7 @@ export function StateRulesFields({ definition, state, index, issues, onChange }:
               </Field>
               <fieldset aria-describedby={modes.error ? `${modes.id}-error` : undefined}>
                 <legend className="mb-1 text-sm font-medium text-ink">How the customer responds to {label}</legend>
-                <div className="flex flex-col gap-1">
+                <div className="flex flex-col gap-3">
                   {RESPONSE_MODES.map((mode) => (
                     <Checkbox
                       key={mode.value}
@@ -519,7 +519,7 @@ function TypePresets({ name, types, onChange }: { name: string; types: readonly 
   return (
     <fieldset>
       <legend className="mb-1 text-sm font-medium text-ink">File type presets for {name}</legend>
-      <div className="flex flex-wrap gap-x-6 gap-y-1">
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
         {TYPE_PRESETS.map((preset) => (
           <Checkbox key={preset.id} label={`${preset.label} (${preset.types.join(", ")})`} checked={presetOn(types, preset.id)} onCheckedChange={(on) => onChange(togglePreset(types, preset.id, on))} />
         ))}

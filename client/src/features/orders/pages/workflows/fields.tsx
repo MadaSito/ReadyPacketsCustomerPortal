@@ -71,7 +71,7 @@ export function TransitionWhoFields({ definition, transition, index, issues, onC
       <legend className="mb-1 text-sm font-medium text-ink">
         Who may move an order from {stateLabel(definition, transition.from)} to {stateLabel(definition, transition.to)}
       </legend>
-      <div className="flex flex-wrap gap-x-6 gap-y-1">
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
         {ACTORS.map((actor) => (
           <Checkbox
             key={actor.value}

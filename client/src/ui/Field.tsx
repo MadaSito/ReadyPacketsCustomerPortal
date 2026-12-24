@@ -167,11 +167,11 @@ export function Checkbox({ label, description, checked, defaultChecked, onChecke
           required={required}
           aria-describedby={[descId, errId].filter(Boolean).join(" ") || undefined}
           aria-invalid={error ? true : undefined}
-          className="group inline-flex min-h-11 min-w-11 shrink-0 -m-2.5 cursor-pointer items-center justify-center rounded focus-visible:outline-none disabled:cursor-not-allowed"
+          className="group/cb inline-flex min-h-11 min-w-11 shrink-0 -m-2.5 cursor-pointer items-center justify-center rounded focus-visible:outline-none disabled:cursor-not-allowed"
         >
           <span
             aria-hidden="true"
-            className="pointer-events-none inline-flex size-5 items-center justify-center rounded border-2 border-control-border bg-surface group-data-[state=checked]:border-action group-data-[state=checked]:bg-action group-data-[state=checked]:text-on-action group-aria-invalid:border-danger group-disabled:opacity-60 group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-action"
+            className="pointer-events-none inline-flex size-5 items-center justify-center rounded border-2 border-control-border bg-surface group-data-[state=checked]/cb:border-action group-data-[state=checked]/cb:bg-action group-data-[state=checked]/cb:text-on-action group-aria-invalid/cb:border-danger group-disabled/cb:opacity-60 group-focus-visible/cb:outline-2 group-focus-visible/cb:outline-offset-2 group-focus-visible/cb:outline-action"
           >
             <RCheckbox.Indicator>
               <Check aria-hidden="true" className="size-3.5" strokeWidth={3} />
