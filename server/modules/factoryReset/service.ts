@@ -1051,7 +1051,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
           }, tx);
         }
         return next;
-      }));
+      });
       await runStep(fence);
       return view(await runByPublicId(runId), principal);
     },

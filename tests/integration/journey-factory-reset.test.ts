@@ -518,6 +518,8 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     expect(Browser.ok(await admin.browser.query<Run>("factoryReset.current")).can.cancel).toBe(false);
     sys.clock.advance(61 * 60_000);
     expect(await held()).toBe(false);
+    // D3: the housekeeping sweep records the expiry (and sends its notice) even though nobody looks.
+    expect(await sys.container.services.factoryReset.service.sweepExpired()).toBe(1);
   });
 
   it("N concurrent current calls plus one confirm give one checkpoint and one mail per recipient (M-B)", async () => {

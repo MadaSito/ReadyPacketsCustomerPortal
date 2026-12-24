@@ -18,6 +18,8 @@ let admin: ReadyAdmin;
 type Preview = { previewToken: string; requiredAcknowledgements: string[] };
 type Run = { runId: string; state: string; lastReasonCode: string | null; windowEndsAt: string; startDeadline: string };
 const NO_OPTIONS = { staff: false, backups: false, configuration: false };
+/** The start deadline is 60 minutes after the 10-minute cancel window. */
+const PAST_DEADLINE_MS = 71 * 60_000;
 const EXPIRED_SUBJECT = `Factory reset expired on ${HOST}`;
 
 async function freshStepUp() {
@@ -40,8 +42,8 @@ async function confirmFresh(): Promise<Run> {
   return Browser.ok(await admin.browser.mutate<Run>("factoryReset.confirm", { previewToken: p.previewToken, confirmationHost: HOST, acknowledgements }));
 }
 
-let sends: ReturnType<typeof vi.spyOn>;
-const expiredSends = () => sends.mock.calls.filter(([input]) => (input as { subject: string }).subject === EXPIRED_SUBJECT).length;
+let sends: { mock: { calls: unknown[][] }; mockRejectedValueOnce(error: Error): unknown };
+const expiredSends = () => sends.mock.calls.filter((args) => (args[0] as { subject: string }).subject === EXPIRED_SUBJECT).length;
 const expiredAudits = async () => (await sys.audit({ eventName: "platform.factory_reset.expired" })).length;
 const rowOf = async (runId: string) => (await sys.t.db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runId)))[0]!;
 
@@ -86,7 +88,7 @@ describe("factory reset expiry (D3), WINDOW_OPEN details (D9) and readiness.last
     const service = sys.container.services.factoryReset.service;
     // Nothing overdue: the sweep is a no-op.
     expect(await service.sweepExpired()).toBe(0);
-    sys.clock.advance(61 * 60_000);
+    sys.clock.advance(PAST_DEADLINE_MS);
     expect(await service.sweepExpired()).toBe(1);
     expect(await service.sweepExpired()).toBe(0);
     expect(await expiredAudits()).toBe(auditsBefore + 1);
@@ -108,7 +110,7 @@ describe("factory reset expiry (D3), WINDOW_OPEN details (D9) and readiness.last
     const run = await confirmFresh();
     const auditsBefore = await expiredAudits();
     const sendsBefore = expiredSends();
-    sys.clock.advance(61 * 60_000);
+    sys.clock.advance(PAST_DEADLINE_MS);
     await signInAgain();
     const [current, readiness] = await Promise.all([
       admin.browser.query<Run | null>("factoryReset.current"),
@@ -136,7 +138,7 @@ describe("factory reset expiry (D3), WINDOW_OPEN details (D9) and readiness.last
   it("a mail failure never undoes the expiry", async () => {
     const run = await confirmFresh();
     sends.mockRejectedValueOnce(new Error("synthetic mail failure"));
-    sys.clock.advance(61 * 60_000);
+    sys.clock.advance(PAST_DEADLINE_MS);
     expect(await sys.container.services.factoryReset.service.sweepExpired()).toBe(1);
     expect((await rowOf(run.runId)).state).toBe("expired");
     await signInAgain();
