@@ -1,8 +1,8 @@
 /** Read-only view of one published workflow version (/admin/workflows/versions/:versionId). Owner: orders_engineer. */
 import { useQuery } from "@tanstack/react-query";
-import { Copy } from "lucide-react";
+import { Copy, GitCompareArrows } from "lucide-react";
 import { useMemo, useState } from "react";
-import { useParams } from "wouter";
+import { Link, useParams } from "wouter";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Breadcrumbs, Button, Callout, DateTime, ErrorState, FlowCanvas, KeyValueList, PageHeader, Skeleton, type FlowSelection } from "@/ui";
 import { useCatalogColors } from "./catalogColors";
@@ -17,6 +17,11 @@ export default function WorkflowVersionPage() {
   const [selected, setSelected] = useState<FlowSelection>(null);
   const [cloning, setCloning] = useState<CloneWorkflowSource | null>(null);
   const data = version.data;
+  const siblingVersions = useQuery({
+    ...trpc.orders.admin.workflows.versions.queryOptions({ workflowId: data?.workflowPublicId ?? "" }),
+    enabled: Boolean(data && data.versionNumber > 1),
+  });
+  const previousVersion = siblingVersions.data?.versions.find((v) => v.versionNumber === (data?.versionNumber ?? 0) - 1);
   const catalogColors = useCatalogColors();
   const graph = useMemo(() => (data ? toCanvas(data.definition, data.layout ?? { nodes: [] }, catalogColors) : { nodes: [], edges: [] }), [data, catalogColors]);
   const title = data ? `${data.workflowName}: version ${data.versionNumber}` : "Workflow version";
@@ -27,6 +32,15 @@ export default function WorkflowVersionPage() {
       actions={
         data ? (
           <div className="flex flex-wrap gap-2">
+            {previousVersion ? (
+              <Link
+                href={`/admin/workflows/${encodeURIComponent(data.workflowPublicId)}/compare?from=${encodeURIComponent(previousVersion.publicId)}&to=${encodeURIComponent(data.publicId)}`}
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface-soft px-3 text-sm font-semibold text-ink hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+              >
+                <GitCompareArrows aria-hidden="true" className="size-4" />
+                Compare with previous version
+              </Link>
+            ) : null}
             <Button
               variant="secondary"
               leadingIcon={<Copy aria-hidden="true" />}

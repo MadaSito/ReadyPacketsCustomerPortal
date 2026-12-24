@@ -23,7 +23,7 @@ export interface CustomerPreviewModalProps {
   returnFocusRef?: React.RefObject<HTMLElement | null>;
 }
 
-/** Pure zero-network builder: turns draft stages into a `WizardWorkspace` for `PhaseWizard`. */
+/** Pure zero-network builder: turns draft stages into a strictly typed `WizardWorkspace` for `PhaseWizard`. */
 export function buildPreviewWorkspace(
   stages: readonly WorkflowStage[],
   activeIndex: number,
@@ -32,45 +32,42 @@ export function buildPreviewWorkspace(
   const enabledStages = stages.filter((s) => s.disabled !== true);
   const clampedIdx = enabledStages.length > 0 ? Math.min(Math.max(0, activeIndex), enabledStages.length - 1) : 0;
 
-  const wizardStages: WizardStage[] = enabledStages.map((stage, idx) => {
+  const wizardStages: WizardStage[] = enabledStages.map((stage, idx): WizardStage => {
     const isCompleted = completedKeys.has(stage.key);
     const isCurrent = idx === clampedIdx && !isCompleted;
     const state: WizardStage["state"] = isCompleted ? "accepted" : isCurrent ? "open" : "future";
     return {
       key: stage.key,
       customerLabel: stage.customerLabel.trim() || stage.key,
-      staffLabel: stage.staffLabel.trim() || stage.key,
-      statusKeys: [...stage.statusKeys],
-      actions: { ...stage.actions },
-      governance: stage.governance ?? null,
+      // Intentionally omit `staffLabel` and `adminTasks` in customer preview (contract: staff-only fields hidden).
+      index: idx,
+      state,
+      completed: isCompleted,
+      locked: false,
+      viewable: isCompleted || isCurrent,
+      ...(state === "future" ? { futureReason: "PREVIOUS_PHASE_OPEN" as const } : {}),
+      progression: stage.progression,
       acknowledgement: {
         policy: stage.acknowledgement.policy,
         message: stage.acknowledgement.message ?? null,
+        textSha256: null,
         source: stage.acknowledgement.source ?? "message",
-        textSha256: "preview-local-hash",
         policyDocument: null,
         evidence: null,
       },
-      content: stage.content ? { markdown: stage.content.markdown } : null,
+      contentMarkdown: stage.content?.markdown ?? null,
       decisionMessage: stage.decisionMessage ?? null,
-      progression: stage.progression,
-      adminTasks: [...stage.adminTasks],
-      completesOn: stage.completesOn,
-      weight: stage.weight,
-      state,
-      futureReason: state === "future" ? "PREVIOUS_PHASE_OPEN" : null,
-      submittedAt: isCompleted ? new Date("2026-01-15T12:00:00.000Z") : null,
-      acceptedAt: isCompleted ? new Date("2026-01-15T12:00:00.000Z") : null,
-      reopenedAt: null,
-      reopenReason: null,
+      actions: { ...stage.actions },
+      governance: stage.governance ?? null,
+      submittedAt: isCompleted ? "2026-01-15T12:00:00.000Z" : null,
+      review: null,
       canNext: isCurrent && stage.progression === "next",
+      waitingOn: isCurrent && stage.completesOn === "payment" ? "payment" : null,
       canSubmit: isCurrent && stage.progression === "submit_lock",
+      canUploadDocument: isCurrent && stage.actions.uploadDocuments,
       canReview: false,
       canReopen: false,
-      canRunActions: false,
-      waitingOn: null,
-      waitingDetail: null,
-    } as unknown as WizardStage;
+    };
   });
 
   const progress = computeProgress({
@@ -85,14 +82,9 @@ export function buildPreviewWorkspace(
 
   return {
     orderId: "preview-order-sample",
-    orderReference: "RP-SAMPLE-0001",
+    version: 1,
+    workflowFormat: 3,
     derived: false,
-    status: {
-      key: enabledStages[clampedIdx]?.statusKeys[0] ?? "preview_open",
-      label: currentLabel,
-      category: completedKeys.size >= enabledStages.length && enabledStages.length > 0 ? "done" : "working",
-      tone: "info",
-    },
     progress: {
       percent: progress.shown,
       currentIndex: clampedIdx,
@@ -101,11 +93,17 @@ export function buildPreviewWorkspace(
       currentLabel,
     },
     currentStageKey: enabledStages[clampedIdx]?.key ?? null,
+    orderLocked: false,
     stages: wizardStages,
-    next: nextStage ? { key: nextStage.key, label: nextStage.customerLabel.trim() || nextStage.key } : null,
-    paymentRequired: enabledStages[clampedIdx]?.completesOn === "payment",
-    paymentStatus: null,
-  } as unknown as WizardWorkspace;
+    next: nextStage
+      ? {
+          number: clampedIdx + 2,
+          label: nextStage.customerLabel.trim() || nextStage.key,
+          opensImmediately: true,
+        }
+      : null,
+    customerAcknowledgementsPending: 0,
+  };
 }
 
 export function CustomerPreviewModal({

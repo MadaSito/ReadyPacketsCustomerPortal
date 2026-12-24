@@ -134,7 +134,7 @@ export async function buildCataloguePickerOptions(
         if (!Array.isArray(rawStages)) continue;
         for (const rawStage of rawStages) {
           const parsed = workflowStageSchema.safeParse(rawStage);
-          if (!parsed.success) continue;
+          if (!parsed.success || parsed.data.disabled) continue;
           if (!stagesByKey.has(parsed.data.key)) {
             stagesByKey.set(parsed.data.key, {
               value: parsed.data.key,

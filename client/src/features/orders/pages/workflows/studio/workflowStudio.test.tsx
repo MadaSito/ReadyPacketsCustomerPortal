@@ -10,9 +10,10 @@ import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { STUDIO_SETTING_GROUPS, STUDIO_SETTING_GROUP_LABELS, workflowStageSchema, type WorkflowStage } from "@shared/workflowStages";
 import { expectNoAxeViolations, renderUi } from "@/ui/testing";
-import { PublishDraftDialog } from "../PublishDraftDialog";
+import { PublishDraftDialog, PublishDraftRowAction } from "../PublishDraftDialog";
 import WorkflowDesignerPage from "../WorkflowDesignerPage";
 import { CustomerPreviewModal } from "./CustomerPreviewModal";
+import { studioGroupForIssuePath } from "./StudioValidationPanel";
 import { TemplateLibraryChooser, type DraftTemplateSource } from "./TemplateLibraryChooser";
 import { WorkflowStudioWorkspace } from "./WorkflowStudioWorkspace";
 
@@ -78,6 +79,7 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
   beforeEach(() => {
     handlers.clear();
     calls.length = 0;
+    Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1440 });
     window.history.replaceState({}, "", "/");
   });
 
@@ -432,9 +434,9 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     });
   });
 
-  it("C5 + D6: fires beforeunload guard when dirty and offers Download local draft JSON + confirmed Reload latest server draft on CONFLICT", async () => {
+  it("L-27w + N-27ai: STALE_VERSION conflict -> Download + confirmed Reload replaces local edits, clears dirty, and next save sends fresh expectedVersion", async () => {
     const user = userEvent.setup();
-    const draft = {
+    let currentDraft = {
       publicId: "draft-conflict-1",
       workflowPublicId: null,
       workflowKey: "conflict_wf",
@@ -455,22 +457,32 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
         stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
       },
     };
-    handlers.set("orders.admin.workflows.drafts.get", () => draft);
+    let saveAttempt = 0;
+    handlers.set("orders.admin.workflows.drafts.get", () => currentDraft);
     handlers.set("orders.admin.statuses.list", () => []);
     handlers.set("orders.statusCatalog.list", () => []);
     handlers.set("compliance.policies.listPublished", () => []);
     handlers.set("storage.fileSync.listTargets", () => []);
-    handlers.set("orders.admin.workflows.drafts.save", () =>
-      Promise.reject({
-        data: {
-          safe: {
-            domainCode: "CONFLICT",
-            reasonCode: "CONFLICT",
-            safeMessage: "This draft was updated by another administrator.",
+    handlers.set("orders.admin.workflows.drafts.save", (input) => {
+      saveAttempt += 1;
+      if (saveAttempt === 1) {
+        return Promise.reject({
+          data: {
+            safe: {
+              domainCode: "CONFLICT",
+              reasonCode: "STALE_VERSION",
+              safeMessage: "This draft was changed by someone else. Reload and try again.",
+            },
           },
-        },
-      }),
-    );
+        });
+      }
+      const typed = input as { expectedVersion: number };
+      return {
+        ...currentDraft,
+        rowVersion: typed.expectedVersion + 1,
+        updatedAt: new Date("2026-12-23T18:00:00Z"),
+      };
+    });
 
     renderUi(
       <main id="main">
@@ -490,11 +502,385 @@ describe("Increment 27 (§11.3) — Workflow Studio client components", () => {
     window.dispatchEvent(unloadEvent);
     expect(unloadEvent.defaultPrevented).toBe(true);
 
-    // Trigger save -> CONFLICT recovery banner keeps edits and offers Download + Reload
+    // Trigger save -> STALE_VERSION conflict banner keeps edits and offers Download + Reload
     await user.click(screen.getByRole("button", { name: /^Save draft$/i }));
     expect(await screen.findByRole("button", { name: /Download local draft JSON/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Reload latest server draft/i })).toBeInTheDocument();
     expect((labelInput as HTMLInputElement).value).toContain("Edited");
+
+    // Server advances to rowVersion 3 with new server label
+    currentDraft = {
+      ...currentDraft,
+      rowVersion: 3,
+      definition: {
+        ...currentDraft.definition,
+        stages: [makeStage({ key: "intake", customerLabel: "Server Fresh Intake", statusKeys: ["new"] })],
+      },
+    };
+
+    // Confirm reload -> local edits replaced with server definition & rowVersion 3, dirty cleared
+    await user.click(screen.getByRole("button", { name: /Reload latest server draft/i }));
+    await user.click(screen.getByRole("button", { name: /Reload latest/i }));
+
+    await waitFor(() => {
+      expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe(
+        "Server Fresh Intake",
+      );
+    });
+    expect(screen.getByText(/^Saved$/)).toBeInTheDocument();
+
+    // Next save sends expectedVersion: 3
+    await user.click(screen.getByRole("button", { name: /^Save draft$/i }));
+    await waitFor(() => {
+      const saveCalls = calls.filter((c) => c.path === "orders.admin.workflows.drafts.save");
+      expect(saveCalls).toHaveLength(2);
+      expect((saveCalls[1]!.input as { expectedVersion: number }).expectedVersion).toBe(3);
+    });
+  });
+
+  it("L-27x: removing or moving a phase above the selected phase keeps the same phase selected", async () => {
+    const user = userEvent.setup();
+    function ThreePhaseHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>([
+        makeStage({ key: "phase_1", customerLabel: "Phase One", statusKeys: ["new"] }),
+        makeStage({ key: "phase_2", customerLabel: "Phase Two", statusKeys: ["in_review"] }),
+        makeStage({ key: "phase_3", customerLabel: "Phase Three", statusKeys: ["completed"] }),
+      ]);
+      const [validationOpen, setValidationOpen] = useState(false);
+      return (
+        <main>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
+            issues={[]}
+            validationOpen={validationOpen}
+            onValidationOpenChange={setValidationOpen}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<ThreePhaseHarness />);
+
+    // Select Phase 3
+    await user.click(screen.getByRole("button", { name: /3\. Phase Three/i }));
+    expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe("Phase Three");
+
+    // Move Phase 1 down twice (past Phase 2 and Phase 3) -> Phase 3 must stay selected
+    await user.click(screen.getByRole("button", { name: /Move Phase One down/i }));
+    expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe("Phase Three");
+    await user.click(screen.getByRole("button", { name: /Move Phase One down/i }));
+    expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe("Phase Three");
+
+    // Remove Phase 2 (which is now above Phase 3) -> Phase 3 must stay selected
+    await user.click(screen.getByRole("button", { name: /Remove Phase Two/i }));
+    await user.click(screen.getByRole("button", { name: /Confirm remove Phase Two/i }));
+    expect((screen.getByLabelText(/Customer-facing phase label/i) as HTMLInputElement).value).toBe("Phase Three");
+  });
+
+  it("L-27y: removing a phase with statuses or questions requires inline confirmation naming phase and counts, then focuses selected row button", async () => {
+    const user = userEvent.setup();
+    function RemoveConfirmHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>([
+        makeStage({
+          key: "phase_a",
+          customerLabel: "Intake Review",
+          statusKeys: ["new", "in_review"],
+          questions: [{ key: "full_name", prompt: "Full name", required: true }],
+        }),
+        makeStage({ key: "phase_b", customerLabel: "Final Delivery", statusKeys: ["completed"] }),
+      ]);
+      return (
+        <main>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
+            issues={[]}
+            validationOpen={false}
+            onValidationOpenChange={() => {}}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<RemoveConfirmHarness />);
+
+    await user.click(screen.getByRole("button", { name: /Remove Intake Review/i }));
+    // Inline confirmation names the phase and what will be removed
+    expect(screen.getByText(/Remove “Intake Review”\?/i)).toBeInTheDocument();
+    expect(screen.getByText(/unlink 2 statuses and remove 1 question/i)).toBeInTheDocument();
+
+    // Confirm removal -> phase removed & focus moves to the newly selected row's button
+    await user.click(screen.getByRole("button", { name: /Confirm remove Intake Review/i }));
+    expect(screen.queryByText(/Remove “Intake Review”\?/i)).not.toBeInTheDocument();
+    const remainingRowButton = screen.getByRole("button", { name: /1\. Final Delivery/i });
+    expect(remainingRowButton).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.activeElement).toBe(remainingRowButton);
+    });
+  });
+
+  it("N-27an: Add phase and Clone phase avoid retiredStageKeys (e.g. phase_3 and phase_1_copy)", async () => {
+    const user = userEvent.setup();
+    let latestStages: WorkflowStage[] = [];
+    function RetiredKeysHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>([
+        makeStage({ key: "phase_1", customerLabel: "Phase 1", statusKeys: ["new"] }),
+        makeStage({ key: "phase_2", customerLabel: "Phase 2", statusKeys: ["in_review"] }),
+      ]);
+      latestStages = stages;
+      return (
+        <main>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
+            issues={[]}
+            validationOpen={false}
+            onValidationOpenChange={() => {}}
+            retiredStageKeys={["phase_3", "phase_1_copy"]}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<RetiredKeysHarness />);
+
+    // Adding a third phase must skip retired "phase_3"
+    await user.click(screen.getByRole("button", { name: /Add phase/i }));
+    expect(latestStages.map((s) => s.key)).not.toContain("phase_3");
+    expect(latestStages.map((s) => s.key)).toContain("phase_4");
+
+    // Cloning Phase 1 must skip retired "phase_1_copy"
+    await user.click(screen.getByRole("button", { name: /Clone Phase 1/i }));
+    expect(latestStages.map((s) => s.key)).not.toContain("phase_1_copy");
+    expect(latestStages.map((s) => s.key)).toContain("phase_1_copy_2");
+  });
+
+  it("L-27z: dirty draft blocks in-app navigation link with accessible Leave without saving dialog", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-leave-1",
+      workflowPublicId: null,
+      workflowKey: "leave_wf",
+      name: "Leave guard workflow",
+      rowVersion: 1,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "Leave guard workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    }));
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("orders.statusCatalog.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+        <Route path="/admin/workflows">{() => <h1>Workflows list destination</h1>}</Route>
+      </main>,
+      { path: "/admin/workflows/drafts/draft-leave-1" },
+    );
+
+    const labelInput = await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.type(labelInput, " Dirty");
+
+    // Click breadcrumb link to /admin/workflows -> blocked by Leave without saving dialog
+    await user.click(screen.getByRole("link", { name: /^Workflows$/i }));
+    expect(await screen.findByText("Leave without saving?")).toBeInTheDocument();
+
+    // Stay on draft keeps user on designer page
+    await user.click(screen.getByRole("button", { name: /Stay on draft/i }));
+    expect(screen.queryByText("Leave without saving?")).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Customer-facing phase label/i)).toBeInTheDocument();
+
+    // Click breadcrumb again -> Discard and leave navigates
+    await user.click(screen.getByRole("link", { name: /^Workflows$/i }));
+    await user.click(await screen.findByRole("button", { name: /Discard and leave/i }));
+    expect(await screen.findByText("Workflows list destination")).toBeInTheDocument();
+  });
+
+  it("L-27ab + N-27af + N-27ag + N-27ah: scoped Escape in preview modal preserves Validation panel; unselected tabs omit aria-controls; bare .stageActions maps to actions", async () => {
+    const user = userEvent.setup();
+
+    // N-27ag: bare .stageActions routes to "actions"
+    expect(studioGroupForIssuePath("stages.0.stageActions")).toBe("actions");
+
+    function StudioPreviewHarness() {
+      const [stages, setStages] = useState<WorkflowStage[]>([
+        makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] }),
+      ]);
+      const [validationOpen, setValidationOpen] = useState(true);
+      const [previewOpen, setPreviewOpen] = useState(false);
+      const previewTriggerRef = useRef<HTMLButtonElement | null>(null);
+      return (
+        <main>
+          <button
+            ref={previewTriggerRef}
+            type="button"
+            onClick={() => setPreviewOpen(true)}
+          >
+            Customer preview
+          </button>
+          <WorkflowStudioWorkspace
+            stages={stages}
+            onStagesChange={setStages}
+            statusOptions={STATUS_OPTIONS}
+            workflowStatusKeys={["new", "in_review", "completed"]}
+            issues={[]}
+            validationOpen={validationOpen}
+            onValidationOpenChange={setValidationOpen}
+          />
+          <CustomerPreviewModal
+            open={previewOpen}
+            onOpenChange={setPreviewOpen}
+            workflowName="Preview Workflow"
+            stages={stages}
+            returnFocusRef={previewTriggerRef}
+          />
+        </main>
+      );
+    }
+
+    renderUi(<StudioPreviewHarness />);
+
+    // N-27af: only selected tab carries aria-controls
+    const tabs = screen.getAllByRole("tab");
+    const selectedTabs = tabs.filter((t) => t.getAttribute("aria-selected") === "true");
+    const unselectedTabs = tabs.filter((t) => t.getAttribute("aria-selected") === "false");
+    expect(selectedTabs).toHaveLength(1);
+    expect(selectedTabs[0]).toHaveAttribute("aria-controls");
+    for (const tab of unselectedTabs) {
+      expect(tab).not.toHaveAttribute("aria-controls");
+    }
+
+    // N-27ah: clean validation panel uses last-saved check wording
+    expect(screen.getByText("No blocking errors in the last saved check")).toBeInTheDocument();
+
+    // L-27ab: open Customer preview modal, press Escape -> modal closes, focus returns to trigger, Validation panel stays open
+    const previewBtn = screen.getByRole("button", { name: /^Customer preview$/i });
+    await user.click(previewBtn);
+    expect(await screen.findByText(/Customer preview — Preview Workflow/i)).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByText(/Customer preview — Preview Workflow/i)).not.toBeInTheDocument();
+    });
+    expect(document.activeElement).toBe(previewBtn);
+    expect(screen.getByText("No blocking errors in the last saved check")).toBeInTheDocument();
+  });
+
+  it("L-27ac: PublishDraftRowAction fetches draft definition and requires acknowledgement for disabled gated phases", async () => {
+    const user = userEvent.setup();
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-row-gate-1",
+      rowVersion: 4,
+      definition: {
+        stages: [
+          makeStage({
+            key: "payment_phase",
+            customerLabel: "Payment phase",
+            disabled: true,
+            statusKeys: ["in_review"],
+            completesOn: "payment",
+          }),
+        ],
+      },
+    }));
+
+    renderUi(
+      <main>
+        <PublishDraftRowAction
+          draft={{
+            publicId: "draft-row-gate-1",
+            name: "Row Gate Workflow",
+            rowVersion: 4,
+            newWorkflow: true,
+            errorCount: 0,
+          }}
+        />
+      </main>,
+    );
+
+    await user.click(screen.getByRole("button", { name: /Publish draft Row Gate Workflow/i }));
+    expect(await screen.findByText(/Disabled phases with payment, policy, or review gates/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Publish$/i })).toBeDisabled();
+  });
+
+  it("N-27ae: header shows Save failed — retry on save failure and Last saved timestamp on success", async () => {
+    const user = userEvent.setup();
+    let failFirst = true;
+    handlers.set("orders.admin.workflows.drafts.get", () => ({
+      publicId: "draft-status-1",
+      workflowPublicId: null,
+      workflowKey: "status_wf",
+      name: "Status workflow",
+      rowVersion: 1,
+      issues: [],
+      publishable: true,
+      layout: { nodes: [] },
+      definition: {
+        version: 1,
+        name: "Status workflow",
+        states: [
+          { key: "new", label: "New", customerLabel: "New", kind: "initial", tone: "info" },
+          { key: "completed", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+        ],
+        transitions: [{ from: "new", to: "completed", allowedBy: ["staff"], notifyCustomer: false, requiresNote: false }],
+        stages: [makeStage({ key: "intake", customerLabel: "Intake", statusKeys: ["new"] })],
+      },
+    }));
+    handlers.set("orders.admin.statuses.list", () => []);
+    handlers.set("orders.statusCatalog.list", () => []);
+    handlers.set("compliance.policies.listPublished", () => []);
+    handlers.set("storage.fileSync.listTargets", () => []);
+    handlers.set("orders.admin.workflows.drafts.save", () => {
+      if (failFirst) {
+        failFirst = false;
+        return Promise.reject(new Error("network timeout"));
+      }
+      return {
+        publicId: "draft-status-1",
+        rowVersion: 2,
+        issues: [],
+        publishable: true,
+        updatedAt: new Date("2026-12-23T18:30:00Z"),
+      };
+    });
+
+    renderUi(
+      <main id="main">
+        <Route path="/admin/workflows/drafts/:draftId" component={WorkflowDesignerPage} />
+      </main>,
+      { path: "/admin/workflows/drafts/draft-status-1" },
+    );
+
+    const labelInput = await screen.findByLabelText(/Customer-facing phase label/i);
+    await user.type(labelInput, " X");
+    await user.click(screen.getByRole("button", { name: /^Save draft$/i }));
+
+    const retryBtn = await screen.findByRole("button", { name: /Save failed — retry/i });
+    expect(retryBtn).toBeInTheDocument();
+
+    await user.click(retryBtn);
+    await waitFor(() => {
+      expect(document.querySelector("time[datetime]")).toBeInTheDocument();
+    });
   });
 
   it("C4: TemplateLibraryChooser renders 4 accessible radio cards, supports selection, and passes axe", async () => {

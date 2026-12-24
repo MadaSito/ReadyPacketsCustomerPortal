@@ -50,6 +50,8 @@ export interface WorkflowStageDiff {
   fromDisabled: boolean;
   toDisabled: boolean;
   changes: WorkflowFieldChange[];
+  /** True when the byte budget kept this stage but omitted some of its field changes (N-27al). */
+  changesTruncated?: boolean;
 }
 
 export interface WorkflowDiffSummary {
@@ -73,6 +75,8 @@ export interface DiffableWorkflowDefinition {
   states: readonly { key: string; label: string; customerLabel: string; kind: string; phase?: string | undefined }[];
   phases?: readonly { key: string; label: string }[] | undefined;
   stages?: readonly WorkflowStage[] | undefined;
+  /** When true, an empty `stages: []` is treated as zero parseable phases instead of falling back to `deriveStages` (N-27az). */
+  stagesExplicit?: true | undefined;
 }
 
 function capText(raw: string | null): string | null {
@@ -200,7 +204,11 @@ const STAGE_FIELD_ALLOWLIST: readonly FieldExtractor[] = [
 ];
 
 function stagesOf(definition: DiffableWorkflowDefinition): { stages: WorkflowStage[]; truncated: boolean } {
-  const list = definition.stages && definition.stages.length > 0 ? [...definition.stages] : deriveStages(definition);
+  // N-27az: when stagesExplicit is true, an empty stages array means zero parseable stages (do not derive from states).
+  const list =
+    definition.stages && (definition.stages.length > 0 || definition.stagesExplicit)
+      ? [...definition.stages]
+      : deriveStages(definition);
   if (list.length > MAX_STAGES) {
     return { stages: list.slice(0, MAX_STAGES), truncated: true };
   }
@@ -389,7 +397,10 @@ export function diffWorkflowDefinitions(
     const partialChanges: WorkflowFieldChange[] = [];
     for (const change of stageDiff.changes) {
       const candidatePartial: WorkflowVersionDiff = {
-        stages: [...keptStages, { ...stageDiff, changes: [...partialChanges, change] }],
+        stages: [
+          ...keptStages,
+          { ...stageDiff, changes: [...partialChanges, change], changesTruncated: true },
+        ],
         summary,
         truncated: true,
       };
@@ -399,13 +410,18 @@ export function diffWorkflowDefinitions(
         break;
       }
     }
+    const partialStage: WorkflowStageDiff = {
+      ...stageDiff,
+      changes: partialChanges,
+      ...(partialChanges.length < stageDiff.changes.length ? { changesTruncated: true } : {}),
+    };
     const candidateWithPartial: WorkflowVersionDiff = {
-      stages: [...keptStages, { ...stageDiff, changes: partialChanges }],
+      stages: [...keptStages, partialStage],
       summary,
       truncated: true,
     };
     if (utf8ByteLength(JSON.stringify(candidateWithPartial)) <= maxBytes) {
-      keptStages.push({ ...stageDiff, changes: partialChanges });
+      keptStages.push(partialStage);
     }
     break;
   }

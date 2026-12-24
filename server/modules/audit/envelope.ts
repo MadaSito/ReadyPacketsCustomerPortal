@@ -164,8 +164,9 @@ export function sanitiseAttribute(key: string, value: unknown): SafeAttributeVal
     // secret material; any other value type — including a digest of personal data (`email_hash`) — is dropped.
     return typeof value === "boolean" ? value : undefined;
   }
-  // Evidence digests: SHA-256 hex under `*_sha256` or `*_hash` keys (`content_hash`, `schema_hash`). 64 hex chars would
-  // otherwise trip the long-token scan below; anything else under such a key goes through the normal string rules.
+  // Evidence digests: SHA-256 hex under `digest`, `*_sha256` or `*_hash` keys (`content_hash`, `schema_hash`).
+  // 64 hex chars would otherwise trip the long-token scan below; `digest` accepts only 64-char lowercase hex.
+  if (key === "digest") return typeof value === "string" && SHA256_HEX.test(value) ? value : undefined;
   if (typeof value === "string" && DIGEST_KEY.test(key) && SHA256_HEX.test(value)) return value;
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -399,8 +400,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "to_state", "to_status", "event_type", "derived_invoice_status", "port", "version", "version_number",
   "revision_number", "workflow_version", "keep_last_count", "max_age_days", "tolerance_seconds", "setting_key", "flag",
   "kind", "template", "bucket", "dimension", "mode_from", "mode_to",
-  // Integrity custody: checkpoint position and head link, export digest (hashes, not secrets).
-  "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256",
+  // Integrity custody: checkpoint position and head link, export/package digest (hashes, not secrets).
+  "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256", "digest",
   // Increment 17: per-user MFA verification method & factor transitions (fixed enums and counts only; never codes).
   "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
   // Increment 18: customer file removal (fixed enums & phase key only; never file names, paths or addresses).
@@ -410,7 +411,7 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   // Increment 20: interrupted housekeeping jobs & schedule attention (closed enums + numeric counters; R10/R10a/R12).
   "job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count", "streak_length",
   // Increment 21: order start format, phase completion/acceptance rules, workflow restore, customer file version, accepted policy copy view, stamped copy toggle.
-  "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "acknowledged_disabled_gates", "existing_workflow", "source_version_public_id", "source_draft_public_id", "workflow_version_number", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
+  "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "acknowledged_disabled_gates", "acknowledged_disabled_gates_truncated", "existing_workflow", "source_version_public_id", "source_draft_public_id", "workflow_version_number", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
   // Increment 23: customer MFA method self-choice and admin customer-method policy settings (closed enums & booleans only; never codes or addresses).
   "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
   // Increment 24: portable selection/export and configuration transfer v2 (closed enums, sorted token lists & booleans only; never query text, id lists, file names or secret values).
@@ -523,6 +524,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   to_methods: MFA_METHOD_SET_VOCAB,
   query_kind: new Set(["none", "email", "reference", "name"]),
   selection_kind: new Set(["all", "customers", "orders", "records"]),
+  intake_gate: new Set(["no_intake_phase"]),
   exceeded_limit: new Set([
     "roots_customers",
     "roots_orders",
@@ -546,6 +548,9 @@ export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent 
       else withheld += 1;
     } else if (tokenListVocab) {
       if (typeof value === "string" && isValidSortedTokenList(value, tokenListVocab)) attributes[key] = value;
+      else withheld += 1;
+    } else if (key === "digest") {
+      if (typeof value === "string" && SHA256_HEX.test(value)) attributes[key] = value;
       else withheld += 1;
     } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
       attributes[key] = value;

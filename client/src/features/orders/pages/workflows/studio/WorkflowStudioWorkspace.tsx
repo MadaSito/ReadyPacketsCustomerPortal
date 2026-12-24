@@ -14,7 +14,7 @@ import {
 } from "@shared/workflowStages";
 import { cn } from "@/ui";
 import type { PhaseSlotRenderer, PhaseStatusOption } from "@/ui/phases";
-import type { WorkflowIssue } from "../model";
+import { issueFieldId, type WorkflowIssue } from "../model";
 import { PhaseListRail } from "./PhaseListRail";
 import { PhaseStudioEditor } from "./PhaseStudioEditor";
 import { StudioValidationPanel, studioGroupForIssuePath } from "./StudioValidationPanel";
@@ -28,6 +28,12 @@ export interface WorkflowStudioWorkspaceProps {
   validationOpen: boolean;
   onValidationOpenChange: (open: boolean) => void;
   validationToggleRef?: React.RefObject<HTMLElement | null>;
+  /** Incremented by the header "Validate" action to focus the validation panel heading. */
+  validationFocusSeq?: number;
+  /** Whether the draft has unsaved local edits since the last saved server check. */
+  dirty?: boolean;
+  /** Historical stage keys retired from this workflow lineage that new/cloned phases must avoid (N-27an). */
+  retiredStageKeys?: readonly string[];
   slots?: PhaseSlotRenderer;
   disabled?: boolean;
   /** Called when the user clicks a non-stage validation issue (e.g. states.* or transitions.*). */
@@ -36,8 +42,8 @@ export interface WorkflowStudioWorkspaceProps {
   focusRequest?: { stageIndex: number; group: StudioSettingGroup; nonce: number } | null;
 }
 
-function makeNewStage(existing: readonly WorkflowStage[]): WorkflowStage {
-  const taken = new Set(existing.map((s) => s.key));
+function makeNewStage(existing: readonly WorkflowStage[], retiredStageKeys: readonly string[] = []): WorkflowStage {
+  const taken = new Set([...existing.map((s) => s.key), ...retiredStageKeys]);
   let idx = existing.length + 1;
   let key = `phase_${idx}`;
   while (taken.has(key)) {
@@ -94,6 +100,9 @@ export function WorkflowStudioWorkspace({
   validationOpen,
   onValidationOpenChange,
   validationToggleRef,
+  validationFocusSeq = 0,
+  dirty = false,
+  retiredStageKeys = [],
   slots,
   disabled = false,
   onJumpToNonStageIssue,
@@ -160,12 +169,14 @@ export function WorkflowStudioWorkspace({
     next.splice(toIndex, 0, moved);
     onStagesChange(next);
     if (safeIndex === fromIndex) setSelectedIndex(toIndex);
+    else if (fromIndex < safeIndex && toIndex >= safeIndex) setSelectedIndex(safeIndex - 1);
+    else if (fromIndex > safeIndex && toIndex <= safeIndex) setSelectedIndex(safeIndex + 1);
   };
 
   const handleClone = (index: number) => {
     const source = stages[index];
     if (!source) return;
-    const { stage: cloned, clearedBindings } = cloneWorkflowStage(source, stages);
+    const { stage: cloned, clearedBindings } = cloneWorkflowStage(source, stages, retiredStageKeys);
     const next = [...stages];
     next.splice(index + 1, 0, cloned);
     onStagesChange(next);
@@ -191,11 +202,12 @@ export function WorkflowStudioWorkspace({
     if (stages.length <= 1) return;
     const next = stages.filter((_, idx) => idx !== index);
     onStagesChange(next);
-    if (safeIndex >= next.length) setSelectedIndex(next.length - 1);
+    if (index < safeIndex) setSelectedIndex(safeIndex - 1);
+    else if (safeIndex >= next.length) setSelectedIndex(next.length - 1);
   };
 
   const handleAdd = () => {
-    const created = makeNewStage(stages);
+    const created = makeNewStage(stages, retiredStageKeys);
     onStagesChange([...stages, created]);
     setSelectedIndex(stages.length);
     setActiveGroup("content");
@@ -208,6 +220,18 @@ export function WorkflowStudioWorkspace({
       if (idx >= 0 && idx < stages.length) {
         setSelectedIndex(idx);
         setActiveGroup(studioGroupForIssuePath(issue.path) ?? group);
+        window.setTimeout(() => {
+          const byId = issue.path ? document.getElementById(issueFieldId(issue.path)) : null;
+          const byData = issue.path
+            ? Array.from(document.querySelectorAll<HTMLElement>("[data-issue-path]")).find(
+                (el) => el.dataset.issuePath === issue.path,
+              ) ?? null
+            : null;
+          const fallback = document.querySelector<HTMLElement>(
+            '#studio-phase-settings [aria-invalid="true"], #studio-phase-settings input, #studio-phase-settings textarea, #studio-phase-settings select',
+          );
+          (byId ?? byData ?? fallback)?.focus();
+        }, 0);
       }
       return;
     }
@@ -259,10 +283,12 @@ export function WorkflowStudioWorkspace({
         open={validationOpen}
         onClose={() => onValidationOpenChange(false)}
         issues={issues}
+        dirty={dirty}
         cloneChecklist={cloneChecklist}
         onDismissCloneChecklist={() => setCloneChecklist(null)}
         onJumpToIssue={handleJumpToIssue}
         returnFocusRef={validationToggleRef}
+        focusSeq={validationFocusSeq}
       />
     </div>
   );

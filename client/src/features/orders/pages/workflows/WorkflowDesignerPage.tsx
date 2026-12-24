@@ -7,9 +7,9 @@
  * step-up, confirmation naming the version and whether it is the default). The review step's Publish opens it too.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Download, Eye, Plus, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { ArrowDown, ArrowUp, Download, Eye, GitCompareArrows, Plus, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { useLocation, useParams } from "wouter";
+import { Link, useLocation, useParams } from "wouter";
 import { documentTitle } from "@/app/RouteFocus";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
@@ -20,6 +20,7 @@ import {
   Card,
   ConfirmDialog,
   DataTable,
+  DateTime,
   ErrorState,
   Field,
   FlowCanvas,
@@ -79,6 +80,7 @@ import { WorkflowStudioWorkspace } from "./studio/WorkflowStudioWorkspace";
 export default function WorkflowDesignerPage() {
   const { draftId = "" } = useParams<{ draftId: string }>();
   const trpc = useTRPC();
+  const [reloadNonce, setReloadNonce] = useState(0);
   const draft = useQuery({ ...trpc.orders.admin.workflows.drafts.get.queryOptions({ draftId }), refetchOnWindowFocus: false });
   const crumbs = <Breadcrumbs items={[{ label: "Workflows", href: "/admin/workflows" }, { label: draft.data ? `Draft: ${draft.data.name}` : "Draft" }]} />;
   if (draft.isPending)
@@ -95,13 +97,31 @@ export default function WorkflowDesignerPage() {
         <ErrorState error={draft.error} onRetry={() => void draft.refetch()} />
       </>
     );
-  // Keyed by draft so a different draft never inherits local edits.
-  return <DraftEditor key={draft.data.publicId} initial={draft.data} breadcrumbs={crumbs} />;
+  // Keyed by draft + reloadNonce so reloading after a conflict replaces local state with the fresh server draft (L-27w).
+  return (
+    <DraftEditor
+      key={`${draft.data.publicId}:${reloadNonce}`}
+      initial={draft.data}
+      breadcrumbs={crumbs}
+      onReloadLatest={async () => {
+        await draft.refetch();
+        setReloadNonce((n) => n + 1);
+      }}
+    />
+  );
 }
 
 type Editable = { name: string; definition: DraftDefinition; layout: Layout };
 
-function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs: React.ReactNode }) {
+function DraftEditor({
+  initial,
+  breadcrumbs,
+  onReloadLatest,
+}: {
+  initial: DraftView;
+  breadcrumbs: React.ReactNode;
+  onReloadLatest: () => Promise<void>;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -120,15 +140,18 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const [visited, setVisited] = useState<WizardStepId[]>([]);
   const [stepBlocked, setStepBlocked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+  const [pendingNavHref, setPendingNavHref] = useState<string | null>(null);
   const [publishOpen, setPublishOpen] = useState(false);
   const [previewOpen, setPreviewOpen] = useState(false);
   const [findingsOpen, setFindingsOpen] = useState(false);
   const [validationOpen, setValidationOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1280 : false));
-  const [lastEditorName, setLastEditorName] = useState<string | null>(
-    () => (initial as DraftView & { updatedByDisplayName?: string | null }).updatedByDisplayName ?? null,
-  );
+  const [validationFocusSeq, setValidationFocusSeq] = useState(0);
+  const [lastSavedAt, setLastSavedAt] = useState<string | Date | null>(() => initial.updatedAt ?? null);
+  const [lastEditorName, setLastEditorName] = useState<string | null>(() => initial.updatedByDisplayName ?? null);
+  const [retiredStageKeys, setRetiredStageKeys] = useState<readonly string[]>(() => initial.retiredStageKeys ?? []);
   const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
   const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
   const published = useRef<PublishResult | null>(null);
@@ -159,8 +182,26 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       event.preventDefault();
       event.returnValue = "";
     };
+    const onDocumentClick = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!target) return;
+      if (target.target === "_blank" || target.hasAttribute("download")) return;
+      const href = target.getAttribute("href");
+      if (!href || href.startsWith("#") || /^https?:\/\//i.test(href) || /^mailto:/i.test(href)) return;
+      if (href === `${window.location.pathname}${window.location.search}`) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingNavHref(href);
+    };
     window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+    document.addEventListener("click", onDocumentClick, true);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      document.removeEventListener("click", onDocumentClick, true);
+    };
   }, [dirty]);
 
   const confirmRemoveStatus = (index: number, resolution: StatusRemovalResolution) => {
@@ -223,15 +264,21 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       setIssues(result.issues);
       setPublishable(result.publishable);
       setConflict(false);
-      const nextEditor = (result as { updatedByDisplayName?: string | null }).updatedByDisplayName;
-      if (nextEditor !== undefined) setLastEditorName(nextEditor);
+      setSaveFailed(false);
+      setLastSavedAt(new Date().toISOString());
+      if (result.updatedByDisplayName !== undefined) setLastEditorName(result.updatedByDisplayName);
+      if (result.retiredStageKeys !== undefined) setRetiredStageKeys(result.retiredStageKeys);
       if (edits.current === editMark) setDirty(false);
       void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.list.queryKey() });
       return result.issues;
     } catch (err) {
-      const code = safeError(err)?.reasonCode;
-      if (code === "CONFLICT" || code === "WORKFLOW_DRAFT_CONFLICT") {
+      // Exact server optimistic-concurrency code (`server/modules/orders/workflows.ts:264,688`: conflict("STALE_VERSION", ...)).
+      const parsed = safeError(err);
+      if (parsed?.reasonCode === "STALE_VERSION") {
         setConflict(true);
+        setSaveFailed(false);
+      } else {
+        setSaveFailed(true);
       }
       setProblem(errorMessage(err, "The draft could not be saved. Please try again."));
       return null;
@@ -261,8 +308,17 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const reloadLatestDraft = async () => {
     setReloadConfirmOpen(false);
     setConflict(false);
+    setSaveFailed(false);
     setProblem(null);
-    await queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.get.queryKey({ draftId: initial.publicId }) });
+    await onReloadLatest();
+  };
+
+  const onValidateClick = async () => {
+    const result = await saveNow();
+    if (result !== null) {
+      setValidationOpen(true);
+      setValidationFocusSeq((n) => n + 1);
+    }
   };
 
   const onSaveClick = async () => {
@@ -424,16 +480,36 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           </Button>
         ) : null}
         {stages.length > 0 && tab === "phases" ? (
-          <Button
-            ref={validationToggleButton}
-            variant="secondary"
-            leadingIcon={<ShieldCheck aria-hidden="true" />}
-            aria-expanded={validationOpen}
-            onClick={() => setValidationOpen((open) => !open)}
-            data-testid="workflow-validation-toggle"
+          <>
+            <Button
+              variant="secondary"
+              leadingIcon={<ShieldCheck aria-hidden="true" />}
+              loading={save.isPending}
+              disabled={busy}
+              onClick={() => void onValidateClick()}
+              data-testid="workflow-validate"
+            >
+              Validate
+            </Button>
+            <Button
+              ref={validationToggleButton}
+              variant="secondary"
+              aria-expanded={validationOpen}
+              onClick={() => setValidationOpen((open) => !open)}
+              data-testid="workflow-validation-toggle"
+            >
+              Validation{errorCount > 0 ? ` (${errorCount})` : ""}
+            </Button>
+          </>
+        ) : null}
+        {initial.workflowPublicId ? (
+          <Link
+            href={`/admin/workflows/${encodeURIComponent(initial.workflowPublicId)}/compare?draft=${encodeURIComponent(initial.publicId)}`}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface-soft px-3 text-sm font-semibold text-ink hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
           >
-            Validation{errorCount > 0 ? ` (${errorCount})` : ""}
-          </Button>
+            <GitCompareArrows aria-hidden="true" className="size-4" />
+            Compare with published
+          </Link>
         ) : null}
         {saveButton}
         <Button
@@ -475,7 +551,22 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         meta={
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="neutral">{initial.workflowKey}</Badge>
-            {dirty ? <Badge tone="warning">Unsaved changes</Badge> : <Badge tone="neutral">Saved</Badge>}
+            {save.isPending ? (
+              <Badge tone="info">Saving…</Badge>
+            ) : saveFailed && !conflict ? (
+              <Button size="sm" variant="secondary" onClick={() => void onSaveClick()}>
+                Save failed — retry
+              </Button>
+            ) : dirty ? (
+              <Badge tone="warning">Unsaved changes</Badge>
+            ) : (
+              <Badge tone="neutral">Saved</Badge>
+            )}
+            {lastSavedAt ? (
+              <span className="text-xs text-muted">
+                Last saved <DateTime value={lastSavedAt} />
+              </span>
+            ) : null}
             <Badge tone="neutral">Last saved by: {lastEditorName?.trim() || "Administrator"}</Badge>
             {errorCount ? (
               <Button size="sm" variant="secondary" aria-expanded={findingsOpen} aria-controls="wf-findings" onClick={() => setFindingsOpen((open) => !open)}>
@@ -562,6 +653,9 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
                   validationOpen={validationOpen}
                   onValidationOpenChange={setValidationOpen}
                   validationToggleRef={validationToggleButton}
+                  validationFocusSeq={validationFocusSeq}
+                  dirty={dirty}
+                  retiredStageKeys={retiredStageKeys}
                   onJumpToNonStageIssue={jump}
                   focusRequest={studioFocusRequest}
                 />
@@ -620,6 +714,23 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         confirmLabel="Reload latest draft"
         destructive
         onConfirm={() => void reloadLatestDraft()}
+      />
+      <ConfirmDialog
+        open={pendingNavHref !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingNavHref(null);
+        }}
+        title="Leave without saving?"
+        description="You have unsaved changes in this workflow draft. Staying keeps your edits; discarding leaves without saving."
+        confirmLabel="Discard and leave"
+        cancelLabel="Stay on draft"
+        destructive
+        onConfirm={() => {
+          const target = pendingNavHref;
+          setPendingNavHref(null);
+          setDirty(false);
+          if (target) navigate(target);
+        }}
       />
       <RemoveStatusDialog
         open={pendingRemovalIndex !== null}
@@ -695,6 +806,9 @@ function PhasesView(props: {
   validationOpen: boolean;
   onValidationOpenChange: (open: boolean) => void;
   validationToggleRef?: React.RefObject<HTMLElement | null>;
+  validationFocusSeq?: number;
+  dirty?: boolean;
+  retiredStageKeys?: readonly string[];
   onJumpToNonStageIssue?: (issue: WorkflowIssue) => void;
   focusRequest?: { stageIndex: number; group: StudioSettingGroup; nonce: number } | null;
 }) {
@@ -707,6 +821,9 @@ function PhasesView(props: {
     validationOpen,
     onValidationOpenChange,
     validationToggleRef,
+    validationFocusSeq = 0,
+    dirty = false,
+    retiredStageKeys = [],
     onJumpToNonStageIssue,
     focusRequest,
   } = props;
@@ -780,6 +897,9 @@ function PhasesView(props: {
         validationOpen={validationOpen}
         onValidationOpenChange={onValidationOpenChange}
         validationToggleRef={validationToggleRef}
+        validationFocusSeq={validationFocusSeq}
+        dirty={dirty}
+        retiredStageKeys={retiredStageKeys}
         slots={PHASE_FORM_SLOTS}
         disabled={disabled}
         onJumpToNonStageIssue={onJumpToNonStageIssue}

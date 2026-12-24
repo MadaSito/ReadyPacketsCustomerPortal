@@ -191,6 +191,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     audit: deps.audit,
     actorCheck,
     rulesEnabled: (tx) => readSetting(deps.settings, ORDER_WORKFLOW_RULES_ENABLED, tx),
+    productionEnabled: (tx) => deps.settings.isFeatureEnabled("integrations.production", tx as Tx | undefined),
     checkStageTargets: (stages, tx) => checkStageTargets(deps.services, stages, tx),
     editorDisplayName: (db, userId) => editorDisplayNameInTx(deps.services, db, userId),
     // Called only after wiring (gates is created just below).
