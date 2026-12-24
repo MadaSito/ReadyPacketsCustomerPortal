@@ -10,12 +10,14 @@ import {
   formatRemaining,
   honestCategoryNote,
   type ConfirmInput,
+  type InstallationKind,
   type PreviewView,
   type RequiredAcknowledgement,
 } from "../api";
 
 interface PreviewConfirmPanelProps {
   preview: PreviewView;
+  installationKind?: InstallationKind;
   confirmPending: boolean;
   confirmRecovering?: boolean;
   confirmError: string | null;
@@ -23,10 +25,12 @@ interface PreviewConfirmPanelProps {
   onConfirm: (input: ConfirmInput) => void;
   onRefreshPreview: () => void;
   onBack: () => void;
+  autoFocusHeading?: boolean;
 }
 
 export function PreviewConfirmPanel({
   preview,
+  installationKind = "native",
   confirmPending,
   confirmRecovering = false,
   confirmError,
@@ -34,16 +38,19 @@ export function PreviewConfirmPanel({
   onConfirm,
   onRefreshPreview,
   onBack,
+  autoFocusHeading = false,
 }: PreviewConfirmPanelProps) {
   const [checkedAcks, setCheckedAcks] = useState<Partial<Record<RequiredAcknowledgement, boolean>>>({});
   const [typedHost, setTypedHost] = useState("");
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const headingRef = useRef<HTMLSpanElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    headingRef.current?.focus();
-  }, []);
+    if (autoFocusHeading) {
+      headingRef.current?.focus();
+    }
+  }, [autoFocusHeading]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
@@ -79,22 +86,21 @@ export function PreviewConfirmPanel({
 
   const independence =
     preview.evidence.independence ?? (preview.evidence.offBoxEvidence ? "independent" : "no_channel");
-  const mailResetPreviewCopy = preview.mailSettingsResetNotice
-    ? preview.mailSettingsResetNotice.replace(/\balso cleared\b/i, "will also clear")
-    : "This reset will also clear the mail settings, so completion notices cannot be sent until mail is set up again.";
-  const backupsNoticeTitle = preview.options.backups
-    ? "Delete local backup archives: enabled"
-    : preview.backupsNotice && /docker/i.test(preview.backupsNotice)
-      ? "Local backups: not managed on Docker"
-      : "Delete local backup archives: kept on this server";
 
   return (
     <div className="grid min-w-0 gap-4">
-      <h2 ref={headingRef} tabIndex={-1} className="sr-only outline-none">
-        Factory reset preview and confirmation
-      </h2>
-
-      <Callout tone="danger" title="Destructive action: review every count before scheduling">
+      <Callout
+        tone="danger"
+        title={
+          <span
+            ref={headingRef}
+            tabIndex={-1}
+            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+          >
+            Destructive action: review every count before scheduling
+          </span>
+        }
+      >
         Scheduling a factory reset opens a {preview.cancelWindowMinutes}-minute cancel window before any data is deleted, locks the system gate, and requires fresh administrator verification.
         Preview expires in <span className="font-semibold tabular-nums">{formatRemaining(preview.expiresAt, nowMs)}</span> ({formatDateTime(preview.expiresAt)}).
       </Callout>
@@ -106,7 +112,11 @@ export function PreviewConfirmPanel({
       ) : null}
 
       {confirmError ? (
-        <div ref={errorRef} tabIndex={-1} className="outline-none">
+        <div
+          ref={errorRef}
+          tabIndex={-1}
+          className="rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+        >
           <Callout tone="danger" title="Could not schedule factory reset" live="assertive">
             <p>{confirmError}</p>
             {previewStale ? (
@@ -181,7 +191,11 @@ export function PreviewConfirmPanel({
       {preview.options.configuration ? (
         <Card
           title="Configuration reset to shipped defaults"
-          description="Session restrictions return to the shipped default (off). Mail settings are cleared and must be set up again after the reset. SIEM and administrator sign-in settings stay configured."
+          description={
+            preview.mailSettingsReset
+              ? "Session restrictions return to the shipped default (off). Mail settings will be cleared and must be set up again after the reset. SIEM and administrator sign-in settings stay configured."
+              : "Session restrictions return to the shipped default (off). SIEM and administrator sign-in settings stay configured."
+          }
         >
           {preview.resetByConfiguration.length > 0 ? (
             <ul className="grid gap-2 sm:grid-cols-2">
@@ -199,7 +213,9 @@ export function PreviewConfirmPanel({
             </ul>
           ) : (
             <p className="text-sm text-muted">
-              Storefront, branding, catalog, workflow, and mail settings will return to shipped defaults, and session restrictions return to the shipped default (off).
+              {preview.mailSettingsReset
+                ? "Storefront, branding, catalog, workflow, and mail settings will return to shipped defaults, and session restrictions return to the shipped default (off)."
+                : "Storefront, branding, catalog, and workflow settings will return to shipped defaults, and session restrictions return to the shipped default (off)."}
             </p>
           )}
         </Card>
@@ -271,8 +287,14 @@ export function PreviewConfirmPanel({
           {preview.backupsNotice ? (
             <div className="mt-3">
               <Callout
-                tone={preview.options.backups ? "info" : "warning"}
-                title={backupsNoticeTitle}
+                tone={preview.options.backups || installationKind === "docker" ? "info" : "warning"}
+                title={
+                  installationKind === "docker"
+                    ? "Local backup archives"
+                    : preview.options.backups
+                      ? "Backup archives deleted on this server"
+                      : "Backup archives kept on this server"
+                }
               >
                 {preview.backupsNotice}
               </Callout>
@@ -295,7 +317,7 @@ export function PreviewConfirmPanel({
               >
                 <span className="text-sm text-ink">{entry.label}</span>
                 <span className="text-sm font-semibold tabular-nums text-muted">
-                  {entry.count === null ? "Count not available" : `${entry.count.toLocaleString()} local`}
+                  {entry.count === null ? "Not counted by this portal" : `${entry.count.toLocaleString()} local`}
                 </span>
               </li>
             ))}
@@ -307,10 +329,10 @@ export function PreviewConfirmPanel({
         title="Confirm and schedule factory reset"
         description="Complete all required acknowledgements and type this installation's canonical host name."
       >
-        {preview.mailSettingsReset ? (
+        {preview.mailSettingsReset && preview.mailSettingsResetNotice ? (
           <div className="mb-4">
             <Callout tone="warning" title="Mail settings will be cleared">
-              {mailResetPreviewCopy}
+              {preview.mailSettingsResetNotice}
             </Callout>
           </div>
         ) : null}

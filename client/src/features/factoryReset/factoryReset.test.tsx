@@ -13,6 +13,9 @@ import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } f
 import MaintenancePage from "@/features/jobs/pages/MaintenancePage";
 import { BACKUPS_OUTCOMES } from "@shared/factoryResetOutcomes";
 import { describeEffectiveBackups, describeEvidenceDelivery, type PreviewView, type Readiness, type RunView } from "./api";
+import { PreviewConfirmPanel } from "./components/PreviewConfirmPanel";
+import { ReadinessPanel } from "./components/ReadinessPanel";
+import { RunActivePanel } from "./components/RunActivePanel";
 import { RunReportPanel } from "./components/RunReportPanel";
 import FactoryResetPage from "./pages/FactoryResetPage";
 import FactoryResetReportPage from "./pages/FactoryResetReportPage";
@@ -23,12 +26,12 @@ class FakeTrpcError extends Error {
     public readonly safe: {
       domainCode: string;
       reasonCode: string;
-      safeMessage: string;
+      safeMessage?: string;
       requestId: string;
       details?: Record<string, unknown>;
     },
   ) {
-    super(safe.safeMessage);
+    super(safe.safeMessage ?? safe.domainCode);
   }
 }
 
@@ -61,7 +64,7 @@ function renderConsole(
                 status = err.httpStatus;
                 return {
                   error: superjson.serialize({
-                    message: err.safe.safeMessage,
+                    message: err.safe.safeMessage ?? err.safe.domainCode,
                     code: -32000,
                     data: { code: "BAD_REQUEST", httpStatus: err.httpStatus, path: p, safe: err.safe },
                   }),
@@ -329,8 +332,8 @@ describe("Factory reset screens (Increment 25)", () => {
       "factoryReset.abandon": abandonSpy,
     });
 
-    expect(await screen.findByRole("progressbar", { name: "Factory reset progress" })).toHaveAttribute("aria-valuenow", "4");
-    expect(screen.getByText(/Stage 4 of 16/)).toBeInTheDocument();
+    expect(await screen.findByRole("progressbar", { name: "Factory reset progress" })).toHaveAttribute("aria-valuenow", "3");
+    expect(screen.getByText(/Stage 4 of 16 \(3 completed, 19%\)/)).toBeInTheDocument();
     expect(screen.getByText(/Held by you/i)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Continue reset" }));
@@ -480,18 +483,20 @@ describe("Factory reset screens (Increment 25)", () => {
     expect(await screen.findByText(/Factory reset is scheduled/i)).toBeInTheDocument();
   });
 
-  it("renders SIEM_SPOOL_INCOMPLETE, generalised AUDIT_SEAL_INCOMPLETE, and sentence counts_json.notices", async () => {
+  it("renders SIEM_SPOOL_INCOMPLETE (L-25aw two-sentence text), generalised AUDIT_SEAL_INCOMPLETE, and sentence counts_json.notices", async () => {
+    const serverSiemSpoolIncomplete =
+      "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start. Fix the destination or disable it, then continue.";
+    const serverMailSettingsReset =
+      "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again.";
     const failedSpoolRun: RunView = {
       ...scheduledRunFixture,
       state: "failed",
       stage: "objects_sweep",
       stageIndex: 3,
       lastReasonCode: "SIEM_SPOOL_INCOMPLETE",
-      plainStatus: "The audit log could not be queued for every enabled SIEM destination, so the next stage did not start.",
+      plainStatus: serverSiemSpoolIncomplete,
       can: { cancel: false, start: false, continue: true, abandon: true },
-      notices: [
-        "This reset also cleared the mail settings. Set up mail again before the notices can be sent.",
-      ],
+      notices: [serverMailSettingsReset],
     };
 
     const { container } = renderConsole(<FactoryResetPage />, {
@@ -499,29 +504,26 @@ describe("Factory reset screens (Increment 25)", () => {
       "factoryReset.current": () => failedSpoolRun,
     });
 
-    expect(
-      await screen.findByText(/could not be queued for every enabled SIEM destination/i),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByText(/This reset also cleared the mail settings\. Set up mail again before the notices can be sent\./i),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(serverSiemSpoolIncomplete)).toBeInTheDocument();
+    expect(screen.getByText(serverMailSettingsReset)).toBeInTheDocument();
 
     const { REASON_FALLBACK_MESSAGES } = await import("./api");
-    expect(REASON_FALLBACK_MESSAGES.SIEM_SPOOL_INCOMPLETE).toMatch(/SIEM destination/i);
+    expect(REASON_FALLBACK_MESSAGES.SIEM_SPOOL_INCOMPLETE).toBe(serverSiemSpoolIncomplete);
     expect(REASON_FALLBACK_MESSAGES.AUDIT_SEAL_INCOMPLETE).not.toMatch(/confirmation event/i);
     expect(REASON_FALLBACK_MESSAGES.RESET_BUSY).toBe("Another change was being saved at the same moment. Try again.");
 
     await expectNoAxeViolations(container);
   });
 
-  it("shows the mailSettingsReset warning notice before confirm when configuration reset is selected", async () => {
+  it("shows the mailSettingsReset warning notice before confirm when configuration reset is selected (N-25av)", async () => {
     const user = userEvent.setup();
+    const serverMailSettingsResetPreview =
+      "This reset will also clear the mail settings, so completion notices cannot be sent until mail is set up again.";
     const mailResetPreview: PreviewView = {
       ...previewFixture,
       options: { ...previewFixture.options, configuration: true },
       mailSettingsReset: true,
-      mailSettingsResetNotice:
-        "This reset also cleared the mail settings, so completion notices cannot be sent until mail is set up again.",
+      mailSettingsResetNotice: serverMailSettingsResetPreview,
     };
 
     const { container } = renderConsole(<FactoryResetPage />, {
@@ -533,21 +535,19 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByRole("button", { name: "Preview factory reset" });
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
 
-    expect(
-      await screen.findByText(
-        "This reset will also clear the mail settings, so completion notices cannot be sent until mail is set up again.",
-      ),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(serverMailSettingsResetPreview)).toBeInTheDocument();
 
     await expectNoAxeViolations(container);
   });
 
-  it("shows preview.backupsNotice before confirm for both backups=false and backups=true (N-25t)", async () => {
+  it("shows preview.backupsNotice as sent by server for native (backups=false/true) and Docker (N-25t, L-25au)", async () => {
     const user = userEvent.setup();
     const keptText =
       "Backup archives on this server are kept and still contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back: into a scratch database for a drill, into the live database for a real restore. Off-server backup copies are never touched by a reset; deal with them separately.";
     const deletedText =
       "The backup archives the portal lists on this server, including pre-upgrade backups, are deleted. Copies you made outside the portal and off-server backup copies are never touched by a reset and may still contain the erased customers and orders; deal with them separately.";
+    const dockerText =
+      "On a Docker installation the portal does not manage local backup archives, so this reset deletes no backup archives. Any backup archives on this server or its volumes, copies you made outside the portal and off-server backup copies are not touched by a reset and may still contain the erased customers and orders; deal with them separately.";
 
     const { container, unmount } = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => readyFixture,
@@ -567,6 +567,7 @@ describe("Factory reset screens (Increment 25)", () => {
     ).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(keptText)).toBeInTheDocument();
+    expect(screen.getByText("Backup archives kept on this server")).toBeInTheDocument();
     await expectNoAxeViolations(container);
     unmount();
 
@@ -583,10 +584,28 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByRole("button", { name: "Preview factory reset" });
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
     expect(await screen.findByText(deletedText)).toBeInTheDocument();
+    expect(screen.getByText("Backup archives deleted on this server")).toBeInTheDocument();
     await expectNoAxeViolations(deletedRun.container);
+    deletedRun.unmount();
+
+    const dockerRun = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, installationKind: "docker" }),
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => ({
+        ...previewFixture,
+        options: { ...previewFixture.options, backups: false },
+        backupsNotice: dockerText,
+      }),
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+    expect(await screen.findByText(dockerText)).toBeInTheDocument();
+    expect(screen.getByText("Local backup archives")).toBeInTheDocument();
+    await expectNoAxeViolations(dockerRun.container);
   });
 
-  it("shows Delete local backup archives on native installs and hides it on Docker installs (D7.2 / D14)", async () => {
+  it("shows Delete local backup archives on native installs and hides it on Docker installs (D7.2 / D12)", async () => {
     const user = userEvent.setup();
     const nativeRender = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => ({ ...readyFixture, installationKind: "native" as const }),
@@ -671,7 +690,7 @@ describe("Factory reset screens (Increment 25)", () => {
         <RunReportPanel run={expiredRun} />
       </main>,
     );
-    expect(screen.getByText("Options selected")).toBeInTheDocument();
+    expect(screen.getByText("Options requested")).toBeInTheDocument();
     expect(screen.getByText("Delete local backups")).toBeInTheDocument();
     expect(screen.getByText("Backups")).toBeInTheDocument();
     expect(screen.getByText("Backups were not deleted (deletion was requested)")).toBeInTheDocument();
@@ -754,11 +773,11 @@ describe("Factory reset screens (Increment 25)", () => {
       expect(label.toLowerCase()).not.toContain("cancelled");
     }
     expect(
-      describeEvidenceDelivery({ ...expiredRun.evidence, summary: "not_completed" }, { liveRun: true }).label,
-    ).toBe("Delivery pending");
+      describeEvidenceDelivery({ ...expiredRun.evidence, summary: "not_completed" }).label,
+    ).toBe("Not completed");
   });
 
-  it("D9 + D14: surfaces WINDOW_OPEN windowEndsAt timestamp and enforces 44px Try again button on readiness error", async () => {
+  it("D9 + D10: surfaces WINDOW_OPEN windowEndsAt timestamp and enforces 44px Try again button on readiness error", async () => {
     const user = userEvent.setup();
     const errRender = renderConsole(<FactoryResetPage />, {
       "factoryReset.readiness": () => {
@@ -800,48 +819,463 @@ describe("Factory reset screens (Increment 25)", () => {
     await screen.findByText(/The cancel window ends at/i);
   });
 
-  it("follow-up QA: 44px Checkbox targets, Docker backups heading, null external count copy, terminal lastRun guard, and view heading focus", async () => {
-    const user = userEvent.setup();
-    const dockerPreview: PreviewView = {
-      ...previewFixture,
-      options: { staff: false, backups: false, configuration: false },
-      backupsNotice: "Local backup archives are not managed by this portal on Docker installations.",
-      external: [{ label: "External payment processor", count: null }],
+  it("renders terminal run with not_completed evidence as Not completed on both RunActivePanel and RunReportPanel", () => {
+    const abandonedNotCompleted: RunView = {
+      ...scheduledRunFixture,
+      state: "abandoned",
+      startedAt: "2026-12-23T20:10:00.000Z",
+      finishedAt: "2026-12-23T20:12:00.000Z",
+      abandonedBy: "administrator",
+      evidence: {
+        ...scheduledRunFixture.evidence,
+        state: "pending",
+        summary: "not_completed",
+      },
     };
 
-    const { container } = renderConsole(<FactoryResetPage />, {
-      "factoryReset.readiness": () => ({
-        ...readyFixture,
-        installationKind: "native" as const,
-        lastRun: {
-          runId: "run_live_ignored",
-          state: "running",
-          finishedAt: null,
-        },
-      }),
-      "factoryReset.current": () => null,
-      "factoryReset.preview": () => dockerPreview,
+    const { unmount } = renderUi(
+      <RunActivePanel
+        run={abandonedNotCompleted}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    expect(screen.getAllByText("Not completed").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Delivery pending")).not.toBeInTheDocument();
+    unmount();
+
+    renderUi(<RunReportPanel run={abandonedNotCompleted} />);
+    expect(screen.getAllByText("Not completed").length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText("Delivery pending")).not.toBeInTheDocument();
+  });
+
+  it("L-25ar: renders ReadinessPanel lastRun callout for every server finished state including failed with danger tone", () => {
+    const finishedCases = [
+      { state: "completed", expectedTitle: "Latest factory reset run: completed", expectedClass: "bg-info-soft" },
+      { state: "cancelled", expectedTitle: "Latest factory reset run: cancelled", expectedClass: "bg-info-soft" },
+      { state: "expired", expectedTitle: "Latest factory reset run: expired", expectedClass: "bg-warning-soft" },
+      { state: "abandoned", expectedTitle: "Latest factory reset run: abandoned", expectedClass: "bg-warning-soft" },
+      { state: "failed", expectedTitle: "Latest factory reset run: failed", expectedClass: "bg-danger-soft" },
+    ] as const;
+
+    for (const c of finishedCases) {
+      const { container, unmount } = renderUi(
+        <ReadinessPanel
+          readiness={{
+            ...readyFixture,
+            lastRun: {
+              runId: `run_${c.state}`,
+              state: c.state,
+              finishedAt: "2026-12-23T20:30:00.000Z",
+            },
+          }}
+          options={{ staff: false, backups: false, configuration: false }}
+          onOptionsChange={vi.fn()}
+          onPreview={vi.fn()}
+          previewPending={false}
+          onRefresh={vi.fn()}
+          refreshing={false}
+        />,
+      );
+      expect(screen.getByText(c.expectedTitle)).toBeInTheDocument();
+      const calloutBox = screen.getByText(c.expectedTitle).closest("div.rounded-\\[var\\(--radius-card\\)\\]");
+      expect(calloutBox?.className).toContain(c.expectedClass);
+      expect(container.textContent).toContain(`run_${c.state}`);
+      expect(screen.getByRole("link", { name: "View report" })).toHaveAttribute(
+        "href",
+        `/admin/factory-reset/report/run_${c.state}`,
+      );
+      unmount();
+    }
+  });
+
+  it("N-25ba: renders Options requested vs Backups rows distinctly for every BACKUPS_OUTCOMES value", () => {
+    const expectedByOutcome: Record<(typeof BACKUPS_OUTCOMES)[number], string> = {
+      kept: "Backups were not deleted (deletion was requested)",
+      to_delete: "Local backups scheduled for deletion",
+      deleted: "Local backups deleted",
+      partly_deleted: "Some backup archives were deleted before the run stopped (2 archives removed)",
+      skipped_docker: "Backups were not deleted; skipped on Docker installation (deletion was requested)",
+    };
+
+    for (const outcome of BACKUPS_OUTCOMES) {
+      const run: RunView = {
+        ...scheduledRunFixture,
+        state: outcome === "partly_deleted" ? "abandoned" : "completed",
+        options: { staff: false, backups: true, configuration: false },
+        effectiveOptions: { staff: false, backups: outcome, configuration: false },
+        removed: outcome === "partly_deleted" ? [{ category: "backups", label: "Local backups", count: 2 }] : [],
+      };
+      const { unmount } = renderUi(<RunReportPanel run={run} />);
+      expect(screen.getByText("Options requested")).toBeInTheDocument();
+      expect(screen.getByText("Delete local backups")).toBeInTheDocument();
+      expect(screen.getByText("Backups")).toBeInTheDocument();
+      expect(screen.getByText(expectedByOutcome[outcome])).toBeInTheDocument();
+      unmount();
+    }
+  });
+
+  it("follows preview.mailSettingsReset true/false without rewriting server notices, and labels null external counts as Not counted by this portal", () => {
+    const serverDockerNotice =
+      "On a Docker installation the portal does not manage local backup archives, so this reset deletes no backup archives. Any backup archives on this server or its volumes, copies you made outside the portal and off-server backup copies are not touched by a reset and may still contain the erased customers and orders; deal with them separately.";
+    const serverMailPreviewNotice =
+      "This reset will also clear the mail settings, so completion notices cannot be sent until mail is set up again.";
+    const configWithMailFalse: PreviewView = {
+      ...previewFixture,
+      options: { staff: false, backups: false, configuration: true },
+      resetByConfiguration: [],
+      mailSettingsReset: false,
+      mailSettingsResetNotice: null,
+      backupsNotice: serverDockerNotice,
+      external: [{ label: "Payments, invoices and receipts held by your payment provider are not changed.", count: null }],
+    };
+
+    const { unmount } = renderUi(
+      <PreviewConfirmPanel
+        preview={configWithMailFalse}
+        installationKind="docker"
+        confirmPending={false}
+        confirmError={null}
+        previewStale={false}
+        onConfirm={vi.fn()}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText("Mail settings will be cleared")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Mail settings will be cleared and must be set up again/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Storefront, branding, catalog, and workflow settings will return to shipped defaults/i)).toBeInTheDocument();
+    expect(screen.getByText("Local backup archives")).toBeInTheDocument();
+    expect(screen.getByText(serverDockerNotice)).toBeInTheDocument();
+    expect(screen.getByText("Not counted by this portal")).toBeInTheDocument();
+    expect(screen.queryByText("Configured")).not.toBeInTheDocument();
+    unmount();
+
+    const configWithMailTrue: PreviewView = {
+      ...configWithMailFalse,
+      mailSettingsReset: true,
+      mailSettingsResetNotice: serverMailPreviewNotice,
+    };
+    renderUi(
+      <PreviewConfirmPanel
+        preview={configWithMailTrue}
+        confirmPending={false}
+        confirmError={null}
+        previewStale={false}
+        onConfirm={vi.fn()}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("Mail settings will be cleared")).toBeInTheDocument();
+    expect(screen.getByText(serverMailPreviewNotice)).toBeInTheDocument();
+    expect(screen.queryByText(/This reset also cleared/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Mail settings will be cleared and must be set up again after the reset/i)).toBeInTheDocument();
+  });
+
+  it("N-25ax: keeps stage text, aria-valuenow, bar fill, and percentage consistent with 0-based server stageIndex (and 100% on completed)", () => {
+    const ordersRun: RunView = {
+      ...scheduledRunFixture,
+      state: "running",
+      startedAt: "2026-12-23T20:10:00.000Z",
+      stage: "orders",
+      stageIndex: 2,
+      stageCount: 12,
+      can: { cancel: false, start: false, continue: true, abandon: true },
+    };
+
+    const { unmount } = renderUi(
+      <RunActivePanel
+        run={ordersRun}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    expect(screen.getByText("Stage 3 of 12 (2 completed, 17%)")).toBeInTheDocument();
+    const progressbar = screen.getByRole("progressbar", { name: "Factory reset progress" });
+    expect(progressbar).toHaveAttribute("aria-valuenow", "2");
+    expect(progressbar).toHaveAttribute("aria-valuemax", "12");
+    expect(progressbar).toHaveAttribute("aria-valuetext", "2 of 12 stages completed (17%)");
+    expect(progressbar.firstElementChild).toHaveStyle({ width: "17%" });
+    unmount();
+
+    const completedAtLastStage: RunView = {
+      ...ordersRun,
+      state: "completed",
+      stage: "report",
+      stageIndex: 11,
+      stageCount: 12,
+      finishedAt: "2026-12-23T20:15:00.000Z",
+    };
+    const completedRender = renderUi(
+      <RunActivePanel
+        run={completedAtLastStage}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+    );
+    expect(screen.getByText("12 of 12 stages completed (100%)")).toBeInTheDocument();
+    expect(screen.getByRole("progressbar", { name: "Factory reset progress" })).toHaveAttribute("aria-valuenow", "12");
+    completedRender.unmount();
+
+    const abandonedAtOrders: RunView = {
+      ...ordersRun,
+      state: "abandoned",
+      finishedAt: "2026-12-23T20:15:00.000Z",
+      abandonedBy: "administrator",
+      external: [{ label: "Events already sent to your SIEM or syslog server stay there.", count: null }],
+    };
+    renderUi(<RunReportPanel run={abandonedAtOrders} />);
+    expect(screen.getByText(/Stopped at stage 3 of 12 \(2 of 12 completed\)/i)).toBeInTheDocument();
+    expect(screen.getByText("Not counted by this portal")).toBeInTheDocument();
+  });
+
+  it("contains no off-box jargon and no em dashes across all rendered factory reset panels", () => {
+    const panels = [
+      <ReadinessPanel
+        key="readiness"
+        readiness={{
+          ...readyFixture,
+          lastRun: { runId: "run_prev", state: "expired", finishedAt: "2026-12-23T20:00:00.000Z" },
+        }}
+        options={{ staff: true, backups: true, configuration: true }}
+        onOptionsChange={vi.fn()}
+        onPreview={vi.fn()}
+        previewPending={false}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+      <PreviewConfirmPanel
+        key="preview"
+        preview={{
+          ...previewFixture,
+          options: { staff: true, backups: true, configuration: true },
+          mailSettingsReset: true,
+          external: [{ label: "Payments held by provider", count: null }],
+        }}
+        confirmPending={false}
+        confirmError={null}
+        previewStale={false}
+        onConfirm={vi.fn()}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+      <RunActivePanel
+        key="active"
+        run={{
+          ...scheduledRunFixture,
+          state: "paused",
+          startedAt: "2026-12-23T20:10:00.000Z",
+          stage: "orders",
+          stageIndex: 2,
+          can: { cancel: false, start: false, continue: true, abandon: true },
+        }}
+        actionPending={null}
+        actionError={null}
+        onCancel={vi.fn()}
+        onStart={vi.fn()}
+        onContinue={vi.fn()}
+        onAbandon={vi.fn()}
+        onRefresh={vi.fn()}
+        refreshing={false}
+      />,
+      <RunReportPanel
+        key="report"
+        run={{
+          ...scheduledRunFixture,
+          state: "abandoned",
+          startedAt: "2026-12-23T20:10:00.000Z",
+          finishedAt: "2026-12-23T20:12:00.000Z",
+          stage: "orders",
+          stageIndex: 2,
+          abandonedBy: "administrator",
+          external: [{ label: "Events already sent to your SIEM or syslog server stay there.", count: null }],
+        }}
+      />,
+    ];
+
+    for (const panel of panels) {
+      const { container, unmount } = renderUi(panel);
+      const rendered = container.textContent ?? "";
+      expect(rendered.toLowerCase()).not.toContain("off-box");
+      expect(rendered).not.toContain("\u2014");
+      unmount();
+    }
+  });
+
+  it("D4 focus (L-25as/L-25at): moves focus only on user-started transitions; never on first load, direct report, or Refresh preview; returns focus on step-up Escape", async () => {
+    const user = userEvent.setup();
+    let stepUpAttempts = 0;
+    let previewCount = 0;
+    let activeOpenRun: RunView | null = null;
+
+    // 1. Initial load on Readiness does not steal focus.
+    const { container, unmount } = renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, openRun: activeOpenRun }),
+      "factoryReset.current": () => activeOpenRun,
+      "factoryReset.preview": () => {
+        previewCount += 1;
+        return { ...previewFixture, previewToken: `prev_tok_${previewCount}` };
+      },
+      "factoryReset.confirm": () => {
+        stepUpAttempts += 1;
+        if (stepUpAttempts === 1) {
+          throw new FakeTrpcError(403, {
+            domainCode: "STEP_UP_REQUIRED",
+            reasonCode: "STEP_UP_REQUIRED",
+            safeMessage: "Fresh verification required.",
+            requestId: "req_su_01",
+          });
+        }
+        activeOpenRun = scheduledRunFixture;
+        return scheduledRunFixture;
+      },
+      "factoryReset.cancel": () => {
+        activeOpenRun = null;
+        return {
+          ...scheduledRunFixture,
+          state: "cancelled",
+          finishedAt: "2026-12-23T20:06:00.000Z",
+          can: { cancel: false, start: false, continue: false, abandon: false },
+        };
+      },
     });
 
-    const staffCheckbox = await screen.findByRole("checkbox", { name: "Remove staff accounts" });
-    expect(staffCheckbox.className).toContain("min-h-11");
-    expect(staffCheckbox.className).toContain("min-w-11");
-    expect(screen.queryByText(/Latest factory reset run/i)).not.toBeInTheDocument();
+    await screen.findByText("Readiness checks");
+    expect(document.activeElement).toBe(document.body);
 
+    // 2. Preview renders -> focus moves to visible Callout title with focus-visible ring.
     await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
-    const previewHeading = await screen.findByRole("heading", { name: "Factory reset preview and confirmation" });
-    expect(document.activeElement).toBe(previewHeading);
-    expect(screen.getByText("Local backups: not managed on Docker")).toBeInTheDocument();
-    expect(screen.getByText("Count not available")).toBeInTheDocument();
-    expect(screen.queryByText("Configured")).not.toBeInTheDocument();
+    const previewTitle = await screen.findByText("Destructive action: review every count before scheduling");
+    expect(document.activeElement).toBe(previewTitle);
+    expect(previewTitle.className).toContain("focus-visible:ring-2");
 
-    expect(
-      describeEvidenceDelivery(
-        { ...scheduledRunFixture.evidence, summary: "not_completed" },
-        { liveRun: true, runState: "abandoned" },
-      ).label,
-    ).toBe("Not completed");
+    // 2b. Refresh preview (remounts PreviewConfirmPanel with new previewToken) MUST NOT hijack focus back to title.
+    const refreshPreviewBtn = screen.getByRole("button", { name: "Refresh preview" });
+    await user.click(refreshPreviewBtn);
+    await waitFor(() => expect(previewCount).toBe(2));
+    const refreshedPreviewTitle = screen.getByText("Destructive action: review every count before scheduling");
+    expect(document.activeElement).not.toBe(refreshedPreviewTitle);
+
+    // 3. Step-up Escape on Schedule returns focus to Schedule factory reset button (even though disabled while pending).
+    for (const cb of screen.getAllByRole("checkbox")) {
+      await user.click(cb);
+    }
+    await user.type(screen.getByLabelText(/Type the canonical host name/i), previewFixture.confirmationHost);
+    const scheduleBtn = screen.getByRole("button", { name: "Schedule factory reset" });
+    await user.click(scheduleBtn);
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(scheduleBtn);
+    });
+
+    // 4. Confirm succeeds -> Active panel visible Callout title takes focus; Cancel -> Report Callout title takes focus.
+    await user.click(scheduleBtn);
+    const activeTitle = await screen.findByText(/Factory reset scheduled/i);
+    expect(document.activeElement).toBe(activeTitle);
+    expect(activeTitle.className).toContain("focus-visible:ring-2");
+
+    await user.click(screen.getByRole("button", { name: "Cancel reset" }));
+    const cancelledTitle = await screen.findByText("Factory reset cancelled");
+    expect(document.activeElement).toBe(cancelledTitle);
+    expect(cancelledTitle.className).toContain("focus-visible:ring-2");
 
     await expectNoAxeViolations(container);
+    unmount();
+
+    // 5. Direct /admin/factory-reset/report/:runId load MUST NOT hijack focus.
+    const directReport = renderConsole(
+      <Route path="/admin/factory-reset/report/:runId" component={FactoryResetReportPage} />,
+      {
+        "factoryReset.report": () => ({
+          ...scheduledRunFixture,
+          state: "completed",
+          startedAt: "2026-12-23T20:10:00.000Z",
+          finishedAt: "2026-12-23T20:12:00.000Z",
+        }),
+      },
+      "/admin/factory-reset/report/run_direct_01",
+    );
+    await screen.findByText("Factory reset completed");
+    expect(document.activeElement).toBe(document.body);
+    directReport.unmount();
+
+    // 6. Start completes -> Report visible Callout title takes focus; initial load with active run does NOT steal focus.
+    const readyToStart: RunView = {
+      ...scheduledRunFixture,
+      can: { cancel: false, start: true, continue: false, abandon: false },
+    };
+    const completedRun: RunView = {
+      ...scheduledRunFixture,
+      state: "completed",
+      startedAt: "2026-12-23T20:10:00.000Z",
+      finishedAt: "2026-12-23T20:12:00.000Z",
+      can: { cancel: false, start: false, continue: false, abandon: false },
+    };
+    let currentRun: RunView | null = readyToStart;
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => ({ ...readyFixture, canPreview: false, openRun: currentRun }),
+      "factoryReset.current": () => currentRun,
+      "factoryReset.start": () => {
+        currentRun = null;
+        return completedRun;
+      },
+    });
+
+    await screen.findByRole("button", { name: "Start reset" });
+    expect(document.activeElement).toBe(document.body);
+
+    await user.click(screen.getByRole("button", { name: "Start reset" }));
+    const completedTitle = await screen.findByText("Factory reset completed");
+    expect(document.activeElement).toBe(completedTitle);
+    expect(completedTitle.className).toContain("focus-visible:ring-2");
+  });
+
+  it("L-25bh: BACKUPS_NOT_AVAILABLE fallback matches server portal-behaviour wording and never claims no local archives or keeps no backups", async () => {
+    const user = userEvent.setup();
+    renderConsole(<FactoryResetPage />, {
+      "factoryReset.readiness": () => readyFixture,
+      "factoryReset.current": () => null,
+      "factoryReset.preview": () => {
+        throw new FakeTrpcError(409, {
+          domainCode: "BACKUPS_NOT_AVAILABLE",
+          reasonCode: "BACKUPS_NOT_AVAILABLE",
+          requestId: "req_docker_backups",
+        });
+      },
+    });
+
+    await screen.findByRole("button", { name: "Preview factory reset" });
+    await user.click(screen.getByRole("button", { name: "Preview factory reset" }));
+
+    const expected =
+      "On a Docker installation the portal does not manage local backup archives, so it cannot delete them. Any backup archives on this server or its volumes are not touched by a reset; deal with them separately.";
+    const refusal = await screen.findByText(expected);
+    expect(refusal).toBeInTheDocument();
+    const alertText = refusal.closest('[role="alert"]')?.textContent ?? refusal.textContent ?? "";
+    expect(alertText.toLowerCase()).not.toContain("no local archives");
+    expect(alertText.toLowerCase()).not.toContain("keeps no backups");
   });
 });

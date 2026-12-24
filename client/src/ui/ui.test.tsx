@@ -351,3 +351,52 @@ describe("Tabs: active tab is revealed in the scrolling list (narrow screens)", 
     }
   });
 });
+
+describe("N-25az shared StepUp and ErrorState", () => {
+  it("StepUp returns focus to a trigger button that disables while pending when cancelled via Escape", async () => {
+    const user = userEvent.setup();
+    function Trigger() {
+      const stepUp = useStepUp();
+      const [pending, setPending] = useState(false);
+      return (
+        <Button
+          disabled={pending}
+          onClick={async () => {
+            setPending(true);
+            try {
+              await stepUp.run(async () => {
+                throw stepUpError;
+              });
+            } catch {
+              // cancelled
+            } finally {
+              setPending(false);
+            }
+          }}
+        >
+          Confirm sensitive action
+        </Button>
+      );
+    }
+
+    const api = fakeAuthApi({ assuranceState: () => Promise.resolve({ mfaEnrolled: true, recoveryCodesAcknowledged: true, passkeyCount: 0, totpEnrolled: true, recoveryCodesRemaining: 8 }) });
+    renderUi(<Trigger />, { api });
+    const btn = screen.getByRole("button", { name: "Confirm sensitive action" });
+    await user.click(btn);
+    await screen.findByRole("dialog");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(document.activeElement).toBe(btn));
+  });
+
+  it("ErrorState renders a 44 px Try again button for generic consumers", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    renderUi(<ErrorState error={new Error("Network offline")} onRetry={onRetry} />);
+    const retryBtn = screen.getByRole("button", { name: "Try again" });
+    expect(retryBtn.className).toContain("min-h-11");
+    expect(retryBtn.className).toContain("min-w-11");
+    await user.click(retryBtn);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+});

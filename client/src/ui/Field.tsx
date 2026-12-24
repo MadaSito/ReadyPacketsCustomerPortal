@@ -157,24 +157,24 @@ export function Checkbox({ label, description, checked, defaultChecked, onChecke
   return (
     <div className={cn("flex flex-col gap-1", className)}>
       <div className="flex items-start gap-3">
-        <RCheckbox.Root
-          id={cid}
-          name={name}
-          checked={checked}
-          defaultChecked={defaultChecked}
-          onCheckedChange={(value) => onCheckedChange?.(value === true)}
-          disabled={disabled}
-          required={required}
-          aria-describedby={[descId, errId].filter(Boolean).join(" ") || undefined}
-          aria-invalid={error ? true : undefined}
-          className="group/cb -m-2.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <span className="inline-flex size-5 items-center justify-center rounded border-2 border-control-border bg-surface group-focus-visible/cb:outline-2 group-focus-visible/cb:outline-offset-2 group-focus-visible/cb:outline-action group-data-[state=checked]/cb:border-action group-data-[state=checked]/cb:bg-action group-data-[state=checked]/cb:text-on-action group-aria-invalid/cb:border-danger">
+        <span className="inline-flex min-h-11 min-w-11 items-center justify-center -m-2.5">
+          <RCheckbox.Root
+            id={cid}
+            name={name}
+            checked={checked}
+            defaultChecked={defaultChecked}
+            onCheckedChange={(value) => onCheckedChange?.(value === true)}
+            disabled={disabled}
+            required={required}
+            aria-describedby={[descId, errId].filter(Boolean).join(" ") || undefined}
+            aria-invalid={error ? true : undefined}
+            className="inline-flex size-5 items-center justify-center rounded border-2 border-control-border bg-surface data-[state=checked]:border-action data-[state=checked]:bg-action data-[state=checked]:text-on-action aria-invalid:border-danger disabled:opacity-60"
+          >
             <RCheckbox.Indicator>
               <Check aria-hidden="true" className="size-3.5" strokeWidth={3} />
             </RCheckbox.Indicator>
-          </span>
-        </RCheckbox.Root>
+          </RCheckbox.Root>
+        </span>
         <div className="min-w-0 pt-0.5">
           <label htmlFor={cid} className="text-sm font-medium text-ink">
             {label}
@@ -304,11 +304,9 @@ export function RadioGroup({ legend, options, value, defaultValue, onValueChange
                 id={oid}
                 value={option.value}
                 disabled={option.disabled}
-                className="group/rg -m-2.5 inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                className="mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full border-2 border-control-border bg-surface data-[state=checked]:border-action"
               >
-                <span className="inline-flex size-5 items-center justify-center rounded-full border-2 border-control-border bg-surface group-focus-visible/rg:outline-2 group-focus-visible/rg:outline-offset-2 group-focus-visible/rg:outline-action group-data-[state=checked]/rg:border-action">
-                  <RRadioGroup.Indicator className="block size-2.5 rounded-full bg-action" />
-                </span>
+                <RRadioGroup.Indicator className="block size-2.5 rounded-full bg-action" />
               </RRadioGroup.Item>
               <span className="min-w-0">
                 <span className="block text-sm font-medium break-words text-ink">{option.label}</span>

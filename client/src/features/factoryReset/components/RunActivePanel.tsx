@@ -7,7 +7,6 @@ import { Badge, Button, Callout, Card, Field, formatDateTime, Input, KeyValueLis
 import {
   describeEvidenceDelivery,
   formatRemaining,
-  isTerminalRunState,
   RUN_STATE_META,
   STAGE_LABELS,
   type RunView,
@@ -23,6 +22,7 @@ interface RunActivePanelProps {
   onAbandon: (confirmationHost: string) => void;
   onRefresh: () => void;
   refreshing: boolean;
+  autoFocusHeading?: boolean;
 }
 
 export function RunActivePanel({
@@ -35,16 +35,27 @@ export function RunActivePanel({
   onAbandon,
   onRefresh,
   refreshing,
+  autoFocusHeading = false,
 }: RunActivePanelProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [showAbandonForm, setShowAbandonForm] = useState(false);
   const [abandonHost, setAbandonHost] = useState("");
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
+  const headingRef = useRef<HTMLSpanElement | null>(null);
   const errorRef = useRef<HTMLDivElement | null>(null);
+  const prevStateRef = useRef(run.state);
 
   useEffect(() => {
-    headingRef.current?.focus();
-  }, []);
+    if (autoFocusHeading) {
+      headingRef.current?.focus();
+    }
+  }, [autoFocusHeading]);
+
+  useEffect(() => {
+    if (prevStateRef.current !== run.state) {
+      prevStateRef.current = run.state;
+      headingRef.current?.focus();
+    }
+  }, [run.state]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNowMs(Date.now()), 1_000);
@@ -58,29 +69,40 @@ export function RunActivePanel({
   }, [actionError]);
 
   const stateMeta = RUN_STATE_META[run.state];
-  const evidenceMeta = describeEvidenceDelivery(run.evidence, {
-    liveRun: !isTerminalRunState(run.state),
-    runState: run.state,
-  });
+  const evidenceMeta = describeEvidenceDelivery(run.evidence);
   const notCountedTotal = (run.evidence.notCounted?.mail ?? 0) + (run.evidence.notCounted?.siem ?? 0);
   const windowOpen = new Date(run.windowEndsAt).getTime() > nowMs;
   const startExpired = new Date(run.startDeadline).getTime() <= nowMs;
-  const displayStage = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : run.stageIndex;
+  // Server `stageIndex` is 0-based: index of the current stage and count of completed stages before it.
+  const completedStages =
+    run.state === "completed" ? run.stageCount : Math.min(run.stageCount, Math.max(0, run.stageIndex));
+  const currentStageNumber = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : completedStages;
   const progressPct =
-    run.stageCount > 0 ? Math.min(100, Math.round((run.stageIndex / run.stageCount) * 100)) : 0;
+    run.stageCount > 0 ? Math.min(100, Math.round((completedStages / run.stageCount) * 100)) : 0;
 
   return (
     <div className="grid min-w-0 gap-4">
-      <h2 ref={headingRef} tabIndex={-1} className="sr-only outline-none">
-        Factory reset in progress
-      </h2>
-
-      <Callout tone={run.state === "failed" ? "danger" : "warning"} title={`Factory reset ${stateMeta.label.toLowerCase()}`}>
+      <Callout
+        tone={run.state === "failed" ? "danger" : "warning"}
+        title={
+          <span
+            ref={headingRef}
+            tabIndex={-1}
+            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+          >
+            Factory reset {stateMeta.label.toLowerCase()}
+          </span>
+        }
+      >
         <p>{run.plainStatus}</p>
       </Callout>
 
       {actionError ? (
-        <div ref={errorRef} tabIndex={-1} className="outline-none">
+        <div
+          ref={errorRef}
+          tabIndex={-1}
+          className="rounded-[var(--radius-card)] focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+        >
           <Callout tone="danger" title="Action could not be completed" live="assertive">
             {actionError}
           </Callout>
@@ -165,7 +187,9 @@ export function RunActivePanel({
                   {run.stage ? STAGE_LABELS[run.stage] : "Preparing next stage"}
                 </span>
                 <span className="tabular-nums text-muted">
-                  Stage {displayStage} of {run.stageCount} ({progressPct}%)
+                  {run.state === "completed" || !run.stage
+                    ? `${completedStages} of ${run.stageCount} stages completed (${progressPct}%)`
+                    : `Stage ${currentStageNumber} of ${run.stageCount} (${completedStages} completed, ${progressPct}%)`}
                 </span>
               </div>
               <div
@@ -173,7 +197,8 @@ export function RunActivePanel({
                 aria-label="Factory reset progress"
                 aria-valuemin={0}
                 aria-valuemax={run.stageCount}
-                aria-valuenow={displayStage}
+                aria-valuenow={completedStages}
+                aria-valuetext={`${completedStages} of ${run.stageCount} stages completed (${progressPct}%)`}
                 className="h-2.5 w-full overflow-hidden rounded-full bg-surface-sunken"
               >
                 <div
@@ -252,7 +277,7 @@ export function RunActivePanel({
                 }}
               >
                 <p className="text-sm text-ink">
-                  Abandoning stops the reset at stage {displayStage}, writes the partial report, releases the reset gate, and leaves maintenance mode enabled so you can inspect or restore from backup.
+                  Abandoning stops the reset at stage {currentStageNumber} of {run.stageCount} ({completedStages} completed), writes the partial report, releases the reset gate, and leaves maintenance mode enabled so you can inspect or restore from backup.
                 </p>
                 <Field
                   label="Type this installation's canonical host name to abandon"

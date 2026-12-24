@@ -77,9 +77,11 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   const openerRef = useRef<HTMLElement | null>(null);
 
   const request = useCallback(
-    (options?: { reason?: string }) =>
+    (options?: { reason?: string; preserveOpener?: boolean }) =>
       new Promise<boolean>((resolve) => {
-        openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        if (!options?.preserveOpener) {
+          openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        }
         const next = { reason: options?.reason, resolve };
         pendingRef.current = next;
         setPending(next);
@@ -93,11 +95,20 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
 
   const run = useCallback(
     async <T,>(action: () => Promise<T>, options?: { reason?: string }): Promise<T> => {
+      // Capture opener before `action()` runs so buttons that become `disabled` while pending
+      // (which blurs them to `document.body` in Chromium) still receive focus back on Escape/cancel.
+      const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (trigger && trigger !== document.body) {
+        openerRef.current = trigger;
+      }
       try {
         return await action();
       } catch (error) {
         if (!isStepUpRequired(error)) throw error;
-        const ok = await request(options);
+        const ok = await request({
+          ...options,
+          preserveOpener: Boolean(trigger && trigger !== document.body),
+        });
         if (!ok) throw new StepUpCancelledError();
         return action();
       }
@@ -106,9 +117,18 @@ export function StepUpProvider({ children }: { children: ReactNode }) {
   );
 
   const finish = (ok: boolean) => {
+    const returnTo = !ok ? openerRef.current : null;
     pendingRef.current?.resolve(ok);
     pendingRef.current = null;
     setPending(null);
+    if (returnTo) {
+      // Defer one frame so callers' `finally` blocks can clear `disabled` before restoring focus.
+      requestAnimationFrame(() => {
+        if (returnTo.isConnected && !returnTo.hasAttribute("disabled")) {
+          returnTo.focus();
+        }
+      });
+    }
   };
 
   const value = useMemo(() => ({ run, request }), [run, request]);

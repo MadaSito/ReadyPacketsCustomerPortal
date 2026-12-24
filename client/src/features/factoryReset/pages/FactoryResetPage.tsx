@@ -8,7 +8,7 @@ import { useState } from "react";
 import { errorMessage, safeError } from "@/lib/trpc";
 import { Callout, ErrorState, formatDateTime, PageHeader, Skeleton, StepUpCancelledError, useStepUp } from "@/ui";
 import {
-  isTerminalRunState,
+  isTerminalRun,
   REASON_FALLBACK_MESSAGES,
   useFactoryResetApi,
   type ConfirmInput,
@@ -63,6 +63,7 @@ export default function FactoryResetPage() {
   const [terminalRun, setTerminalRun] = useState<RunView | null>(null);
   const [actionPending, setActionPending] = useState<"cancel" | "start" | "continue" | "abandon" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [pendingFocusView, setPendingFocusView] = useState<"readiness" | "preview" | "active" | "report" | null>(null);
 
   const readinessQuery = useQuery({
     queryKey: ["factoryReset", "readiness"],
@@ -110,9 +111,13 @@ export default function FactoryResetPage() {
       const run = await stepUp.run(() => api.confirm(input), {
         reason: "Scheduling a factory reset requires fresh administrator verification.",
       });
+      setPendingFocusView(isTerminalRun(run) ? "report" : "active");
+      if (!isTerminalRun(run)) {
+        qc.setQueryData(["factoryReset", "current"], run);
+      }
       setPreview(null);
       setConfirmRecovering(false);
-      if (isTerminalRunState(run.state)) {
+      if (isTerminalRun(run)) {
         setTerminalRun(run);
       } else {
         setTerminalRun(null);
@@ -126,7 +131,8 @@ export default function FactoryResetPage() {
         // may happen after the server already scheduled the run. Poll read-only `current` to recover.
         setConfirmRecovering(true);
         const latest = await currentQuery.refetch();
-        if (latest.data && !isTerminalRunState(latest.data.state)) {
+        if (latest.data && !isTerminalRun(latest.data)) {
+          setPendingFocusView("active");
           setPreview(null);
           setConfirmRecovering(false);
           setConfirmError(null);
@@ -152,8 +158,11 @@ export default function FactoryResetPage() {
     setActionPending(kind);
     try {
       const updated = await stepUp.run(fn, { reason });
-      if (isTerminalRunState(updated.state)) {
+      if (isTerminalRun(updated)) {
+        setPendingFocusView("report");
         setTerminalRun(updated);
+      } else {
+        setPendingFocusView("active");
       }
       await refreshAll();
     } catch (error) {
@@ -169,7 +178,20 @@ export default function FactoryResetPage() {
     readiness?.installationKind === "docker" ? { ...options, backups: false } : options;
   const openRun =
     currentQuery.isSuccess ? currentQuery.data : (readiness?.openRun ?? null);
-  const activeRun = openRun && !isTerminalRunState(openRun.state) ? openRun : null;
+  const activeRun = openRun && !isTerminalRun(openRun) ? openRun : null;
+
+  type PanelView = "readiness" | "preview" | "active" | "report";
+  const currentView: PanelView | null = activeRun
+    ? "active"
+    : terminalRun
+      ? "report"
+      : preview
+        ? "preview"
+        : readiness
+          ? "readiness"
+          : null;
+  const shouldAutoFocus =
+    currentView !== null && pendingFocusView === currentView;
 
   return (
     <>
@@ -197,6 +219,7 @@ export default function FactoryResetPage() {
           run={activeRun}
           actionPending={actionPending}
           actionError={actionError}
+          autoFocusHeading={shouldAutoFocus}
           onCancel={() =>
             void runAction(
               "cancel",
@@ -234,7 +257,9 @@ export default function FactoryResetPage() {
       ) : terminalRun ? (
         <RunReportPanel
           run={terminalRun}
+          autoFocusHeading={shouldAutoFocus}
           onStartAnother={() => {
+            setPendingFocusView("readiness");
             setTerminalRun(null);
             setPreview(null);
             setConfirmRecovering(false);
@@ -245,13 +270,19 @@ export default function FactoryResetPage() {
         <PreviewConfirmPanel
           key={preview.previewToken}
           preview={preview}
+          installationKind={readinessQuery.data?.installationKind}
           confirmPending={confirmPending}
           confirmRecovering={confirmRecovering}
           confirmError={confirmError}
           previewStale={previewStale}
+          autoFocusHeading={shouldAutoFocus}
           onConfirm={(input) => void handleConfirm(input)}
-          onRefreshPreview={() => previewMutation.mutate(effectiveOptions)}
+          onRefreshPreview={() => {
+            setPendingFocusView(null);
+            previewMutation.mutate(effectiveOptions);
+          }}
           onBack={() => {
+            setPendingFocusView("readiness");
             setPreview(null);
             setConfirmError(null);
             setConfirmRecovering(false);
@@ -263,10 +294,14 @@ export default function FactoryResetPage() {
           readiness={readiness}
           options={effectiveOptions}
           onOptionsChange={setOptions}
-          onPreview={() => previewMutation.mutate(effectiveOptions)}
+          onPreview={() => {
+            setPendingFocusView("preview");
+            previewMutation.mutate(effectiveOptions);
+          }}
           previewPending={previewMutation.isPending}
           onRefresh={() => void readinessQuery.refetch()}
           refreshing={readinessQuery.isFetching}
+          autoFocusHeading={shouldAutoFocus}
         />
       ) : null}
     </>

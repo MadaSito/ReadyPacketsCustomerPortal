@@ -2,9 +2,10 @@
  * Factory reset readiness checklist and scope options (D2, D3, D4).
  * Options default to off; uses accessible 44 px checkboxes for keyboard and screen-reader accessibility.
  */
+import { useEffect, useRef } from "react";
 import { Link } from "wouter";
 import { Badge, Button, Callout, Card, Checkbox, formatDateTime } from "@/ui";
-import { isTerminalRunState, RUN_STATE_META, type Readiness, type ResetOptions } from "../api";
+import { RUN_STATE_META, type Readiness, type ResetOptions } from "../api";
 
 interface ReadinessPanelProps {
   readiness: Readiness;
@@ -14,6 +15,7 @@ interface ReadinessPanelProps {
   previewPending: boolean;
   onRefresh: () => void;
   refreshing: boolean;
+  autoFocusHeading?: boolean;
 }
 
 export function ReadinessPanel({
@@ -24,17 +26,31 @@ export function ReadinessPanel({
   previewPending,
   onRefresh,
   refreshing,
+  autoFocusHeading = false,
 }: ReadinessPanelProps) {
+  const headingRef = useRef<HTMLSpanElement | null>(null);
+
+  useEffect(() => {
+    if (autoFocusHeading) {
+      headingRef.current?.focus();
+    }
+  }, [autoFocusHeading]);
+
   const failedChecks = readiness.checks.filter((check) => !check.ok);
-  const lastRun =
-    readiness.lastRun && isTerminalRunState(readiness.lastRun.state) ? readiness.lastRun : null;
+  const lastRun = readiness.lastRun;
   const lastRunMeta = lastRun ? RUN_STATE_META[lastRun.state] : null;
 
   return (
     <div className="grid min-w-0 gap-4">
       {lastRun && lastRunMeta ? (
         <Callout
-          tone={lastRun.state === "expired" || lastRun.state === "abandoned" ? "warning" : "info"}
+          tone={
+            lastRun.state === "failed"
+              ? "danger"
+              : lastRun.state === "expired" || lastRun.state === "abandoned"
+                ? "warning"
+                : "info"
+          }
           title={`Latest factory reset run: ${lastRunMeta.label.toLowerCase()}`}
           actions={
             <Button asChild variant="secondary" size="sm" className="min-h-11 min-w-11">
@@ -51,7 +67,15 @@ export function ReadinessPanel({
       ) : null}
 
       <Card
-        title="Readiness checks"
+        title={
+          <span
+            ref={headingRef}
+            tabIndex={-1}
+            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+          >
+            Readiness checks
+          </span>
+        }
         description="Every check must pass before you can preview or schedule a factory reset."
         actions={
           <div className="flex flex-wrap items-center gap-2">

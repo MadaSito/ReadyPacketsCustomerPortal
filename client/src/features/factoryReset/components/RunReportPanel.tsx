@@ -17,6 +17,7 @@ import {
 interface RunReportPanelProps {
   run: RunView;
   onStartAnother?: () => void;
+  autoFocusHeading?: boolean;
 }
 
 const SPOOL_TONES: Record<
@@ -29,21 +30,23 @@ const SPOOL_TONES: Record<
   failing: "danger",
 };
 
-export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
-  const headingRef = useRef<HTMLHeadingElement | null>(null);
+export function RunReportPanel({ run, onStartAnother, autoFocusHeading = false }: RunReportPanelProps) {
+  const headingRef = useRef<HTMLSpanElement | null>(null);
 
   useEffect(() => {
-    headingRef.current?.focus();
-  }, []);
+    if (autoFocusHeading) {
+      headingRef.current?.focus();
+    }
+  }, [autoFocusHeading]);
 
   const stateMeta = RUN_STATE_META[run.state];
-  const evidenceMeta = describeEvidenceDelivery(run.evidence, {
-    liveRun: false,
-    runState: run.state,
-  });
+  const evidenceMeta = describeEvidenceDelivery(run.evidence);
   const notCountedTotal = (run.evidence.notCounted?.mail ?? 0) + (run.evidence.notCounted?.siem ?? 0);
   const removedBackupsCount = run.removed.find((line) => line.category === "backups")?.count ?? 0;
-  const displayStage = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : run.stageIndex;
+  // Server `stageIndex` is 0-based: index of the stage stopped on and count of completed stages before it.
+  const completedStages =
+    run.state === "completed" ? run.stageCount : Math.min(run.stageCount, Math.max(0, run.stageIndex));
+  const currentStageNumber = run.stage ? Math.min(run.stageCount, run.stageIndex + 1) : completedStages;
   const requestedOptionsSummary =
     [
       run.options.staff ? "Remove staff" : null,
@@ -59,18 +62,22 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
 
   return (
     <div className="grid min-w-0 gap-4">
-      <h2 ref={headingRef} tabIndex={-1} className="sr-only outline-none">
-        Factory reset report
-      </h2>
-
       <Callout
         tone={run.state === "completed" ? "success" : run.state === "abandoned" ? "danger" : "info"}
-        title={`Factory reset ${stateMeta.label.toLowerCase()}`}
+        title={
+          <span
+            ref={headingRef}
+            tabIndex={-1}
+            className="inline-block rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-2"
+          >
+            Factory reset {stateMeta.label.toLowerCase()}
+          </span>
+        }
       >
         <p>{run.plainStatus}</p>
         {run.state === "abandoned" ? (
           <p className="mt-1 text-sm">
-            Stopped at stage {displayStage} of {run.stageCount}. Abandoned by:{" "}
+            Stopped at stage {currentStageNumber} of {run.stageCount} ({completedStages} of {run.stageCount} completed). Abandoned by:{" "}
             {run.abandonedBy === "host_operator" ? "Host operator" : "Administrator"}.
           </p>
         ) : null}
@@ -94,7 +101,7 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
                 : run.actingAdministrator.publicId,
             },
             {
-              label: "Options selected",
+              label: "Options requested",
               value: requestedOptionsSummary,
             },
             ...(backupsOutcomeSummary
@@ -256,7 +263,7 @@ export function RunReportPanel({ run, onStartAnother }: RunReportPanelProps) {
               >
                 <span className="text-sm text-ink">{entry.label}</span>
                 <span className="text-sm font-semibold tabular-nums text-muted">
-                  {entry.count === null ? "Count not available" : `${entry.count.toLocaleString()} local`}
+                  {entry.count === null ? "Not counted by this portal" : `${entry.count.toLocaleString()} local`}
                 </span>
               </li>
             ))}

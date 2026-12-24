@@ -388,7 +388,8 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
   LOCAL_SESSION_REQUIRED: "Sign in with your local administrator password and authenticator factor (not SSO).",
   STRONG_VERIFICATION_REQUIRED: "Factory reset requires a strong local administrator factor without e-mail MFA.",
   CONFIRMATION_MISMATCH: "The host name does not match this installation's canonical host.",
-  BACKUPS_NOT_AVAILABLE: "This installation keeps no backups, so there are no local archives to delete.",
+  BACKUPS_NOT_AVAILABLE:
+    "On a Docker installation the portal does not manage local backup archives, so it cannot delete them. Any backup archives on this server or its volumes are not touched by a reset; deal with them separately.",
   PREVIEW_STALE: "The data changed since you looked. Review the new preview.",
   ACKNOWLEDGEMENT_REQUIRED: "Confirm every required acknowledgement before continuing.",
   EVIDENCE_CHANNELS_FAILED: "Evidence delivery failed. Check mail and SIEM configuration before starting.",
@@ -415,7 +416,6 @@ export const REASON_FALLBACK_MESSAGES: Partial<Record<ReasonCode, string>> = {
  */
 export function describeEvidenceDelivery(
   evidence: RunView["evidence"],
-  options?: { liveRun?: boolean; runState?: RunState },
 ): {
   label: string;
   tone: "info" | "success" | "warning" | "danger" | "neutral";
@@ -442,12 +442,6 @@ export function describeEvidenceDelivery(
     case "pending":
       return { label: "Delivery pending", tone: "info" };
     case "not_completed":
-      if (options?.runState && isTerminalRunState(options.runState)) {
-        return { label: "Not completed", tone: "neutral" };
-      }
-      if (options?.liveRun) {
-        return { label: "Delivery pending", tone: "info" };
-      }
       return { label: "Not completed", tone: "neutral" };
     case "failed":
       return { label: "Delivery failed", tone: "danger" };
@@ -490,4 +484,9 @@ export function formatRemaining(targetIso: string, nowMs: number): string {
 
 export function isTerminalRunState(state: RunState): boolean {
   return state === "completed" || state === "cancelled" || state === "expired" || state === "abandoned";
+}
+
+/** True when a run can no longer continue or be abandoned (pre-start failure is terminal; mid-run failure is active). */
+export function isTerminalRun(run: Pick<RunView, "state" | "can">): boolean {
+  return isTerminalRunState(run.state) || (run.state === "failed" && !run.can.continue && !run.can.abandon);
 }
