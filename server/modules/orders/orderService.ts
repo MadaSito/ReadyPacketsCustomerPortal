@@ -1992,6 +1992,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         .from(orderLineItems)
         .where(eq(orderLineItems.orderId, orderId))
         .limit(500);
+      const statusLookup = await readStatusLookupInTx(db, null, order.statusKey);
       const packets = items
         .filter((item): item is { packetNumber: number; tier: PacketTier } => item.packetNumber !== null && item.tier !== null)
         .sort((a, b) => a.packetNumber - b.packetNumber);
@@ -2001,6 +2002,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         reference: order.reference,
         ownerUserId: order.ownerUserId,
         statusKey: order.statusKey,
+        statusCanceled: isCanceledStatus(order.statusKey, statusLookup),
         lockState: order.lockState,
         origin: order.origin,
         packets,

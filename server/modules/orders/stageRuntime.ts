@@ -62,7 +62,11 @@ export async function lookupStatusInTx(db: DbOrTx, services: Services, bound: Bo
  * without triggering default-row seeding (safe during order creation and portable import), falling back to
  * `fallbackStatusCatalogLookup` when no catalogue row exists yet.
  */
-export async function readStatusLookupInTx(db: DbOrTx, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
+export async function readStatusLookupInTx(
+  db: DbOrTx,
+  bound: BoundWorkflow | null,
+  statusKey: string,
+): Promise<StatusCatalogLookup> {
   const [row] = await db
     .select({
       key: orderStatusCatalog.key,
@@ -79,7 +83,7 @@ export async function readStatusLookupInTx(db: DbOrTx, bound: BoundWorkflow, sta
   if (row) {
     return { ...row, color: null };
   }
-  const state = findState(bound.definition, statusKey);
+  const state = bound ? findState(bound.definition, statusKey) : undefined;
   return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
 }
 
