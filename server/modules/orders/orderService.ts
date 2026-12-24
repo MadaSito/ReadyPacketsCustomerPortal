@@ -12,7 +12,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, Mailer, Sess
 import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
-import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusCatalog, orderStatusHistory } from "./schema.js";
+import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
 import { compliancePort, engagementPort, filesPort, identityPort, orderOwnerRefInTx, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -1992,11 +1992,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         .from(orderLineItems)
         .where(eq(orderLineItems.orderId, orderId))
         .limit(500);
-      const [catalogRow] = await db
-        .select({ category: orderStatusCatalog.category })
-        .from(orderStatusCatalog)
-        .where(eq(orderStatusCatalog.key, order.statusKey))
-        .limit(1);
+      const statusLookup = await readStatusLookupInTx(db, null, order.statusKey);
       const packets = items
         .filter((item): item is { packetNumber: number; tier: PacketTier } => item.packetNumber !== null && item.tier !== null)
         .sort((a, b) => a.packetNumber - b.packetNumber);
@@ -2006,7 +2002,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         reference: order.reference,
         ownerUserId: order.ownerUserId,
         statusKey: order.statusKey,
-        statusCanceled: isCanceledStatus(order.statusKey, catalogRow),
+        statusCanceled: isCanceledStatus(order.statusKey, statusLookup),
         lockState: order.lockState,
         origin: order.origin,
         packets,

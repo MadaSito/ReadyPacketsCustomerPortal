@@ -212,6 +212,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
         reference,
         ownerUserId,
         statusKey: currentStageKey === "awaiting_payment" ? "awaiting_payment" : "intake_open",
+        statusCanceled: false,
         lockState,
         origin: "portal",
         packets: [{ packetNumber: 1, tier: "Standard" }],
@@ -1228,6 +1229,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
           reference: opts.reference,
           ownerUserId,
           statusKey: "intake_open",
+          statusCanceled: false,
           lockState: "none",
           origin: "portal",
           packets: [{ packetNumber: 1, tier: "Standard" }],
@@ -1352,7 +1354,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       publicId: string;
       reference: string;
       statusKey: string;
-      statusCanceled?: boolean;
+      statusCanceled: boolean;
       currentStageKey: string;
       paymentState: NonNullable<MockOrderRecord["paymentState"]>;
       intakeLocked?: boolean;
@@ -1382,7 +1384,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
           reference: opts.reference,
           ownerUserId,
           statusKey: opts.statusKey,
-          ...(opts.statusCanceled !== undefined ? { statusCanceled: opts.statusCanceled } : {}),
+          statusCanceled: opts.statusCanceled,
           lockState: "none",
           origin: "portal",
           packets: [{ packetNumber: 1, tier: "Standard" }],
@@ -1397,9 +1399,9 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       return id;
     };
 
-    const canceledStatuses: readonly { label: string; statusKey: string; statusCanceled?: boolean }[] = [
+    const canceledStatuses: readonly { label: string; statusKey: string; statusCanceled: boolean }[] = [
       { label: "built_in", statusKey: "canceled", statusCanceled: true },
-      { label: "custom_key", statusKey: "canceled_by_customer" },
+      { label: "custom_key", statusKey: "canceled_by_customer", statusCanceled: true },
       { label: "custom_catalog", statusKey: "voided_custom", statusCanceled: true },
     ];
 
@@ -1602,6 +1604,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
         reference: "RP-LP1-NOINT-1",
         ownerUserId,
         statusKey: "intake_open",
+        statusCanceled: false,
         lockState: "none",
         origin: "portal",
         packets: [{ packetNumber: 1, tier: "Standard" }],
@@ -1739,6 +1742,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
         reference: "RP-LP1-UNLK-2",
         ownerUserId,
         statusKey: "intake_open",
+        statusCanceled: false,
         lockState: "none",
         origin: "portal",
         packets: [{ packetNumber: 1, tier: "Standard" }],
@@ -1820,6 +1824,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
         reference: "RP-NP7-DIS-1",
         ownerUserId,
         statusKey: "review_open",
+        statusCanceled: false,
         lockState: "none",
         origin: "portal",
         packets: [{ packetNumber: 1, tier: "Standard" }],

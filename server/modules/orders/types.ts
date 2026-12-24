@@ -229,7 +229,7 @@ export interface OrderProductionScope {
   ownerUserId: number;
   statusKey: string;
   /** True when the current status is classified as canceled (`isCanceledStatus`: key or `order_status_catalog.category === "canceled"`). */
-  statusCanceled?: boolean;
+  statusCanceled: boolean;
   lockState: OrderLockState;
   origin: "portal" | "import";
   /** One entry per packet, ascending packet number. */

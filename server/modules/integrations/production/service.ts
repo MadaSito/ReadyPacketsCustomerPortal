@@ -444,14 +444,11 @@ function isOrderLockedForProduction(lockState: OrderLockState): boolean {
 }
 
 /**
- * L-P10: classify an order as canceled from either the authoritative orders-module flag
- * (`statusCanceled`, derived from `order_status_catalog.category === "canceled"` or `"cancel"` in the key)
- * or a status key containing `"cancel"` when a caller omits `statusCanceled`.
+ * L-P10 / N-P12: rely solely on the authoritative orders-module `statusCanceled` flag
+ * (`OrdersModule.getProductionScope`, backed by `readStatusLookupInTx` + `isCanceledStatus`).
  */
-function isOrderCanceledStatus(scope: { statusKey: string; statusCanceled?: boolean }): boolean {
-  if (scope.statusCanceled === true) return true;
-  const normalized = scope.statusKey.trim().toLowerCase();
-  return normalized.includes("cancel");
+function isOrderCanceledStatus(scope: { statusCanceled: boolean }): boolean {
+  return scope.statusCanceled;
 }
 
 /**

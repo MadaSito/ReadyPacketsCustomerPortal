@@ -161,6 +161,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     orderPublicId?: string;
     reference?: string;
     statusKey?: string;
+    statusCanceled?: boolean;
     lockState?: OrderLockState;
     packets?: OrderProductionScope["packets"];
     otherItemCount?: number;
@@ -217,6 +218,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
         reference,
         ownerUserId,
         statusKey: opts?.statusKey ?? "in_production",
+        statusCanceled: opts?.statusCanceled ?? false,
         lockState,
         origin: "portal",
         packets: opts?.packets ?? [
@@ -1396,6 +1398,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     });
     const dCancel = await staffCaller.production.order.requestP101({ orderPublicId: oCancel.orderPublicId });
     mockOrders.get(oCancel.orderPublicId)!.scope.statusKey = "canceled";
+    mockOrders.get(oCancel.orderPublicId)!.scope.statusCanceled = true;
 
     // 4. L-P10: Order moved to custom cancel-key status after queueing -> `ORDER_CANCELED`, zero HTTP, `payload_enc = NULL`
     const oCustomCancelKey = seedOrderAndCustomer({
@@ -1408,6 +1411,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       orderPublicId: oCustomCancelKey.orderPublicId,
     });
     mockOrders.get(oCustomCancelKey.orderPublicId)!.scope.statusKey = "canceled_by_customer";
+    mockOrders.get(oCustomCancelKey.orderPublicId)!.scope.statusCanceled = true;
 
     // 5. L-P10: Order moved to custom catalogue-canceled status (`statusCanceled: true`) after queueing -> `ORDER_CANCELED`, zero HTTP, `payload_enc = NULL`
     const oCatalogCancel = seedOrderAndCustomer({
@@ -4140,5 +4144,129 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
     const staffLegacyPost = await staffCaller.production.order.preview({ orderPublicId: legacyOrder.orderPublicId });
     expect(staffLegacyPost.p201.payload?.customer_id).toBe("RPCUS-9A8B7C6D5");
+  });
+
+  it("N-P15: refuses Retry and Redeliver on a canceled order with ORDER_CANCELED and records exactly one refusal audit on P101 and P201 requests", async () => {
+    const admin = makeStepUpAdmin(h);
+    const staff = makeStaff(h);
+    const adminCaller = createCaller(admin);
+    const staffCaller = createCaller(staff);
+    await configureEnabledProduction(admin);
+
+    // 1. Retry on a failed P101 dispatch after the order is marked statusCanceled: true -> refused ORDER_CANCELED
+    const retryOrder = seedOrderAndCustomer({
+      orderId: 996,
+      orderPublicId: "01JORDER000000000000000996",
+      reference: "ORD-NP15-RETRY",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+    });
+    nextHttpHandler = async () => ({
+      status: 400,
+      headers: { "content-type": "application/json" },
+      body: Buffer.from('{"error":"bad_request"}', "utf8"),
+    });
+    const failedP101 = await staffCaller.production.order.requestP101({ orderPublicId: retryOrder.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    mockOrders.get(retryOrder.orderPublicId)!.scope.statusKey = "voided_custom";
+    mockOrders.get(retryOrder.orderPublicId)!.scope.statusCanceled = true;
+
+    const auditBeforeRetry = h.audit.events.length;
+    await expect(
+      staffCaller.production.order.retry({
+        orderPublicId: retryOrder.orderPublicId,
+        dispatchPublicId: failedP101.publicId,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "ORDER_CANCELED" } });
+    const retryRefusals = h.audit.events
+      .slice(auditBeforeRetry)
+      .filter((e) => e.eventName === "integration.production.dispatch.refused");
+    expect(retryRefusals).toHaveLength(1);
+    expect(retryRefusals[0]).toMatchObject({
+      action: "retry",
+      reasonCode: "ORDER_CANCELED",
+      orderPublicId: retryOrder.orderPublicId,
+    });
+
+    // 2. Redeliver on a delivered P101 dispatch after the order is marked statusCanceled: true -> refused ORDER_CANCELED
+    const redeliverOrder = seedOrderAndCustomer({
+      orderId: 997,
+      orderPublicId: "01JORDER000000000000000997",
+      reference: "ORD-NP15-REDELIVER",
+      packets: [{ packetNumber: 2, tier: "Standard" }],
+    });
+    nextHttpHandler = async () => ({
+      status: 200,
+      headers: { "content-type": "application/json" },
+      body: Buffer.from('{"ok":true}', "utf8"),
+    });
+    const deliveredP101 = await staffCaller.production.order.requestP101({
+      orderPublicId: redeliverOrder.orderPublicId,
+    });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    mockOrders.get(redeliverOrder.orderPublicId)!.scope.statusKey = "voided_custom";
+    mockOrders.get(redeliverOrder.orderPublicId)!.scope.statusCanceled = true;
+
+    const auditBeforeRedeliver = h.audit.events.length;
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: redeliverOrder.orderPublicId,
+        dispatchPublicId: deliveredP101.publicId,
+        reason: "Replay after cancellation check",
+        confirmation: "REDELIVER",
+        idempotencyKey: "np15-rdlv-canceled-001",
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "ORDER_CANCELED" } });
+    const redeliverRefusals = h.audit.events
+      .slice(auditBeforeRedeliver)
+      .filter((e) => e.eventName === "integration.production.dispatch.refused");
+    expect(redeliverRefusals).toHaveLength(1);
+    expect(redeliverRefusals[0]).toMatchObject({
+      action: "redeliver",
+      reasonCode: "ORDER_CANCELED",
+      orderPublicId: redeliverOrder.orderPublicId,
+    });
+
+    // 3. P101 and P201 request paths on a canceled order each write the refusal audit EXACTLY ONCE
+    const reqOrder = seedOrderAndCustomer({
+      orderId: 998,
+      orderPublicId: "01JORDER000000000000000998",
+      reference: "ORD-NP15-REQ-AUDIT",
+      statusKey: "voided_custom",
+      statusCanceled: true,
+      packets: [{ packetNumber: 3, tier: "Standard" }],
+    });
+
+    const auditBeforeP101 = h.audit.events.length;
+    await expect(
+      staffCaller.production.order.requestP101({ orderPublicId: reqOrder.orderPublicId }),
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "ORDER_CANCELED" } });
+    const p101Refusals = h.audit.events
+      .slice(auditBeforeP101)
+      .filter((e) => e.eventName === "integration.production.dispatch.refused");
+    expect(p101Refusals).toHaveLength(1);
+    expect(p101Refusals[0]).toMatchObject({
+      action: "request",
+      reasonCode: "ORDER_CANCELED",
+      orderPublicId: reqOrder.orderPublicId,
+      attributes: expect.objectContaining({ phase: "P101" }),
+    });
+
+    const auditBeforeP201 = h.audit.events.length;
+    await expect(
+      staffCaller.production.order.requestP201({
+        orderPublicId: reqOrder.orderPublicId,
+        phase1ArtifactsConfirmed: true,
+      }),
+    ).rejects.toMatchObject({ code: "CONFLICT", cause: { reasonCode: "ORDER_CANCELED" } });
+    const p201Refusals = h.audit.events
+      .slice(auditBeforeP201)
+      .filter((e) => e.eventName === "integration.production.dispatch.refused");
+    expect(p201Refusals).toHaveLength(1);
+    expect(p201Refusals[0]).toMatchObject({
+      action: "request",
+      reasonCode: "ORDER_CANCELED",
+      orderPublicId: reqOrder.orderPublicId,
+      attributes: expect.objectContaining({ phase: "P201" }),
+    });
   });
 });

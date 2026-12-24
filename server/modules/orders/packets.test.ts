@@ -280,7 +280,7 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
     expect(stored.map((i) => i.tier).sort()).toEqual(["Basic", "Basic", null].sort());
   });
 
-  it("L-P10: getProductionScope marks statusCanceled true for custom canceled statuses and category='canceled' catalogue rows", async () => {
+  it("L-P10 / N-P13: getProductionScope marks statusCanceled via readStatusLookupInTx for missing, active, and retired catalogue rows", async () => {
     const created = await mod.orders.create(alice.principal, {
       projectName: "L-P10 Status Cancel Check",
       items: [{ productPublicId: ids["synthetic-41-basic"]!, quantity: 1 }],
@@ -289,11 +289,15 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
     const [row] = await t.db.select().from(orders).where(eq(orders.publicId, created.publicId));
     expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(false);
 
-    // Custom status key containing "cancel" (created via standard catalogue rule)
+    // Missing catalogue row with custom cancel key -> fallback key rule applies (statusCanceled: true)
     await t.db.update(orders).set({ statusKey: "canceled_by_customer" }).where(eq(orders.id, row!.id));
     expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(true);
 
-    // Legacy/custom catalogue row whose key omits "cancel" but category is "canceled"
+    // Missing catalogue row with non-cancel key -> fallback key rule applies (statusCanceled: false)
+    await t.db.update(orders).set({ statusKey: "custom_unlisted_open" }).where(eq(orders.id, row!.id));
+    expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(false);
+
+    // Active catalogue row whose key omits "cancel" but category is "canceled" -> statusCanceled: true
     await t.db.insert(orderStatusCatalog).values({
       publicId: "01JLP10CATVOID000000000001",
       key: "voided_legacy",
@@ -306,6 +310,22 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
       retired: false,
     });
     await t.db.update(orders).set({ statusKey: "voided_legacy" }).where(eq(orders.id, row!.id));
+    expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(true);
+
+    // Retired catalogue row with category = "canceled" -> retired row still counts (statusCanceled: true)
+    await t.db.insert(orderStatusCatalog).values({
+      publicId: "01JLP10CATVOID000000000002",
+      key: "voided_retired",
+      staffLabel: "Retired Void",
+      customerLabel: "Canceled",
+      tone: "neutral",
+      category: "canceled",
+      attention: "none",
+      position: 100,
+      retired: true,
+      retiredAt: h.clock.now(),
+    });
+    await t.db.update(orders).set({ statusKey: "voided_retired" }).where(eq(orders.id, row!.id));
     expect((await mod.getProductionScope(row!.id))?.statusCanceled).toBe(true);
 
     // Active status remains false
