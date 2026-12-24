@@ -267,7 +267,7 @@ Mounted by HTTP security maintainer (`server/http/API.md` slots `K webhook` and 
 
 ---
 
-## 6. Capabilities, Jobs & Exports for `/root`
+## 6. Capabilities, Jobs & Exports for the lead
 
 - Capabilities:
   - `payments.manage` (`admin`, in `STEP_UP_CAPABILITIES`)
@@ -280,11 +280,11 @@ Mounted by HTTP security maintainer (`server/http/API.md` slots `K webhook` and 
   - Intent is committed as `pending` under `FOR UPDATE` locks before outbound provider egress; `unknown` transport/5xx/409/429 outcomes reserve refundable balance and never resend `POST`.
   - Verified `refund.created` / `refund.updated` webhooks re-query the provider via `lookupRefund` before settling.
   - Manual payments execute synchronously inside `tx` with `executionKind = "recorded_only"` and zero external calls.
-- Server exports (for `/root` container & tRPC wiring):
+- Server exports (for the lead's container & tRPC wiring):
   - `createPaymentsModule`, `type PaymentsModule` from `server/modules/payments/index.ts`
   - `paymentsRouter` from `server/modules/payments/router.ts`
   - Drizzle tables `paymentAttempts`, `paymentWebhookEvents`, `paymentRefunds` from `server/modules/payments/schema.ts`
-- Client export (for `/root` `client/src/app/registry.ts`):
+- Client export (for the lead's `client/src/app/registry.ts`):
   - `paymentsFeature` from `client/src/features/payments/routes.tsx` (`/admin/payments`, Console group `"Billing & compliance"`, `order: 41`, `capability: "payments.manage"`, plus Console order workspace Refunds tab).
 
 ---

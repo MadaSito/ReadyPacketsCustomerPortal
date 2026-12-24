@@ -1,6 +1,6 @@
 # Increment 11 contract — order folders created in Microsoft 365 ahead of files
 
-Lead: /root. Branch: `feat/increment-11` (from `main` 8c34be0). Migration: `0011_increment_11`.
+Branch: `feat/increment-11` (from `main` 8c34be0). Migration: `0011_increment_11`.
 
 ## Request (owner, 2026-12-04)
 

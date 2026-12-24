@@ -18,19 +18,19 @@ across the wire, no secrets or personal data in logs). This file adds only what 
 
 - Branch `feat/increment-05` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the required trailer).
-- Never build or start servers (only `/root` and UI foundation maintainer do). Verify with the FULL
+- Never build or start servers (only the lead and UI foundation maintainer do). Verify with the FULL
   `pnpm typecheck` (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests
   one file at a time with `scripts/dev/test.sh <file>`.
-- `/root` generates `migrations/0005_increment_05.sql` once. Additive only (installed sites are upgraded in
+- The lead generates `migrations/0005_increment_05.sql` once. Additive only (installed sites are upgraded in
   place): new tables, new nullable columns or columns with defaults, new indexes. Declare your tables in
-  your module's `schema.ts`, then report "schema final" to `/root`. Do not run `drizzle-kit`.
-- Capabilities are already added by `/root` (see `shared/capabilities.ts`, block "increment 05").
-- New server modules are mounted by `/root` in `server/trpc/root.ts` and `server/container.ts`; new client
-  features in `client/src/app/registry.ts`. Tell `/root` the export names when the module compiles.
-- No new dependencies. Ask `/root` first if you believe one is needed.
+  your module's `schema.ts`, then report "schema final" to the lead. Do not run `drizzle-kit`.
+- Capabilities are already added by the lead (see `shared/capabilities.ts`, block "increment 05").
+- New server modules are mounted by the lead in `server/trpc/root.ts` and `server/container.ts`; new client
+  features in `client/src/app/registry.ts`. Tell the lead the export names when the module compiles.
+- No new dependencies. Ask the lead first if you believe one is needed.
 - Every feature is off by default behind a setting, switching it on is audited, and nothing breaks when it
   is off. Exception: the acceptance log centre is a read view over existing evidence and is always on.
-- Reports to `/root`: done / commits / not done / needs — at most 150 words. Publish interfaces in your
+- Reports to the lead: done / commits / not done / needs — at most 150 words. Publish interfaces in your
   module's `API.md`; keep messages to other owners short.
 
 ## 1. Decisions
@@ -190,7 +190,7 @@ across the wire, no secrets or personal data in logs). This file adds only what 
 | H accessibility review (axe, keyboard, 320 px, both themes) | assurance maintainer | client tests, findings to owners |
 | I shared components and browser verification in the QA environment | UI foundation maintainer | shared UI, QA scripts |
 | J ADRs 0042–0045, administrator guide, customer help, CHANGELOG | platform maintainer | `docs/**` |
-| K migration, capabilities, mounting, integration, release | /root | `migrations/**`, `shared/capabilities.ts`, registries |
+| K migration, capabilities, mounting, integration, release | the lead | `migrations/**`, `shared/capabilities.ts`, registries |
 
 ## 3. Ports (signatures are binding; owners may add optional fields)
 
@@ -260,4 +260,4 @@ releaseForOrderInTx(tx: Tx, input: { orderPublicId: string; reason: "order_cance
    verified), an administrator-guide section and, where customers see the feature, a help article draft.
 4. Works at 320 px and in dark mode; no information in colour only; every control has an accessible name;
    focus is managed in dialogs; status changes are announced.
-5. Report to `/root` (≤150 words). Schema owners: "schema final" as early as possible.
+5. Report to the lead (≤150 words). Schema owners: "schema final" as early as possible.

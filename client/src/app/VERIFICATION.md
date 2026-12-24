@@ -29,7 +29,7 @@ The axe runs use the wcag2a/aa, wcag21a/aa, wcag22aa and best-practice tags. col
 | C-07 | Closed | Toast tracks hover and focus-within separately and resumes the timer only when both are released. |
 | C-08 | Closed | DataTable has a mobile "Sort by" select and a direction toggle driven by the same sort state. The wide-table wrapper is a focusable, labelled region. Evidence: `isolation.test.tsx` "DataTable mobile sorting". |
 | Focus on navy | Closed | `.rp-on-navy` switches the focus ring to teal-light on the console sidebar and drawer. It stays at 3:1 or better against navy and navy-elevated in both themes (`review.test.tsx`). |
-| Sticky header and drawers | Partly | `html { scroll-padding-top: 5rem }`, the skip link uses `preventScroll` plus `scrollIntoView`, and overlays do not restore focus when closing caused a navigation. Rendered focus-obscuration checks are pending /root's browser QA. |
+| Sticky header and drawers | Partly | `html { scroll-padding-top: 5rem }`, the skip link uses `preventScroll` plus `scrollIntoView`, and overlays do not restore focus when closing caused a navigation. Rendered focus-obscuration checks are pending the lead's browser QA. |
 
 The H-3 preview banner is a permanent, non-dismissible "Preview — synthetic data only" notice in the public, customer and console frames. It appears when `platform.presentation.preview` is true or the build is the preview runtime (`review.test.tsx`).
 

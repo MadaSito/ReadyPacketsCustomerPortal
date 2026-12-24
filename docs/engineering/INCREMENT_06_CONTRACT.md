@@ -35,20 +35,20 @@ increment 06 needs.
 
 - Branch `feat/increment-06` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the required trailer).
-- Never build or start servers (only `/root` and UI foundation maintainer do). Verify with the FULL typecheck
+- Never build or start servers (only the lead and UI foundation maintainer do). Verify with the FULL typecheck
   (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests one file at a time
   (`scripts/dev/test.sh <file>`).
-- `/root` generates `migrations/0006_increment_06.sql` once. Additive only: new tables, new nullable columns
+- The lead generates `migrations/0006_increment_06.sql` once. Additive only: new tables, new nullable columns
   or columns with defaults, new indexes. Declare tables in your module's `schema.ts`, then report "schema
-  final" to `/root`. Do not run `drizzle-kit`.
-- Capabilities are already added by `/root` (`shared/capabilities.ts`, block "increment 06"): `reports.read`
+  final" to the lead. Do not run `drizzle-kit`.
+- Capabilities are already added by the lead (`shared/capabilities.ts`, block "increment 06"): `reports.read`
   (staff + admin), `reports.manage`, `reports.export` (step-up), `policies.notices.send` (step-up),
   `security.incidents.read`.
-- Dependencies already added by `/root`, for the browser only (lazy chunks, never imported by `server/`):
+- Dependencies already added by the lead, for the browser only (lazy chunks, never imported by `server/`):
   `mammoth` (DOCX → HTML), `docx` (build DOCX), `pdfjs-dist` (PDF text), `@tiptap/extension-table`,
-  `@tiptap/extension-text-align`. No other new dependency without asking `/root`.
-- New server modules are mounted by `/root` (`server/trpc/root.ts`, `server/container.ts`); new client
-  features in `client/src/app/registry.ts`. Tell `/root` the export names when the module compiles.
+  `@tiptap/extension-text-align`. No other new dependency without asking the lead.
+- New server modules are mounted by the lead (`server/trpc/root.ts`, `server/container.ts`); new client
+  features in `client/src/app/registry.ts`. Tell the lead the export names when the module compiles.
 - **Defaults in this increment.** The owner could not find features that were shipped switched off. So:
   what the owner asked for is ON after upgrade when it is safe and needs no configuration (recording,
   workflow export/import, document editing, receipts, reports, PWA install prompt, name check, relaxed
@@ -58,7 +58,7 @@ increment 06 needs.
   Every switch is audited. Nothing breaks when a feature is off.
 - A change to a stored setting shape must read old stored values (parse with defaults; never throw on an
   old value). Installed sites are upgraded in place.
-- Reports to `/root`: done / commits / not done / needs — at most 150 words. Publish interfaces in your
+- Reports to the lead: done / commits / not done / needs — at most 150 words. Publish interfaces in your
   module's `API.md`; keep messages to other owners short. Ask the owner of a file before touching it.
 
 ## 1. Decisions
@@ -249,7 +249,7 @@ increment 06 needs.
   (`pdfjs-dist`, worker from the same origin, `isEvalSupported: false`, no remote fonts/cmaps), `markdown`.
   All lazy-loaded; no parser runs on the server; the server keeps validating every stored file as today.
   Guards: 10 MB input, ZIP entry count/size ratio check before parsing, 200 pages for PDF, a time limit,
-  and a clear failure message. CSP stays strict (no `unsafe-eval`); if a library needs it, report to `/root`.
+  and a clear failure message. CSP stays strict (no `unsafe-eval`); if a library needs it, report to the lead.
 - **Editor** (`client/src/features/docedit`): open a `.docx` the user may read on an order → edit in the
   existing rich-text editor (headings, paragraphs, bold/italic/underline/strike, lists, links, tables,
   alignment, images already in the document) → "Save as new version". The original is never changed: the

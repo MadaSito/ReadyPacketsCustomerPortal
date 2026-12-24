@@ -1,7 +1,7 @@
 # ReadyPackets Portal — Build Contract
 
-The team's working agreement for the secure rebuild. The integrator (`/root`) owns this file. If something
-here conflicts with the source specifications, the specifications win — tell `/root`.
+The team's working agreement for the secure rebuild. The integrator (the lead) owns this file. If something
+here conflicts with the source specifications, the specifications win — tell the lead.
 
 ## 1. What we are building
 
@@ -64,7 +64,7 @@ scripts/dev/add-dep.sh <pkg>              # only if truly needed; record why in 
 ```
 
 - **Never** run `pnpm install`, bare `tsc`, bare `vitest`, `vite`, `pnpm dev`, a browser, Playwright or any
-  long-lived server. Only `/root` and the UI foundation engineer run builds/browsers. Verify UI with jsdom
+  long-lived server. Only the lead and the UI foundation engineer run builds/browsers. Verify UI with jsdom
   component tests (`@testing-library/react`, `axe-core`).
 - Never run `git add -A`, `git commit -a`, `git stash`, `git reset`, `git checkout -- .`, `git rebase` or push.
   Commit **only your own paths** through `scripts/dev/commit.sh`, early and often (small, conventional
@@ -81,7 +81,7 @@ insertion described below, using a targeted edit (never rewrite the file), and n
 
 | Path | Owner |
 | --- | --- |
-| `server/core/**`, `server/container.ts`, `server/main.ts`, `server/trpc/**`, `server/db/**`, `server/http/requestState.ts`, `server/http/moduleRoutes.ts`, `tests/helpers/**`, `tests/foundation.test.ts`, `client/src/lib/{runtime,routes}.ts`, `client/src/app/registry.ts`, `scripts/dev/**`, `scripts/ops/{migrate,seed-demo,create-admin}.ts`, `migrations/**`, root config files, `docs/engineering/**`, `docs/application-context/**`, `docs/session-logs/**` | `/root` (integrator) |
+| `server/core/**`, `server/container.ts`, `server/main.ts`, `server/trpc/**`, `server/db/**`, `server/http/requestState.ts`, `server/http/moduleRoutes.ts`, `tests/helpers/**`, `tests/foundation.test.ts`, `client/src/lib/{runtime,routes}.ts`, `client/src/app/registry.ts`, `scripts/dev/**`, `scripts/ops/{migrate,seed-demo,create-admin}.ts`, `migrations/**`, root config files, `docs/engineering/**`, `docs/application-context/**`, `docs/session-logs/**` | the lead (integrator) |
 | `server/modules/identity/**`, `client/src/features/identity/**` | identity maintainer |
 | `server/modules/assurance/**`, `client/src/features/assurance/**` | assurance maintainer |
 | `server/http/**` (except the two integrator files), `server/security/**` (except `fieldCrypto.ts`), `client/src/lib/sessionTransport.ts`, `tests/http/**` | HTTP security maintainer |
@@ -282,11 +282,11 @@ transport-agnostic — just use `@/lib` helpers.
 3. Positive, negative-authorization, validation and failure-path tests exist; high-impact writes are proven
    to be audited transactionally (audit failure ⇒ no write).
 4. `API.md` and `VERIFICATION.md` are current. Work is committed through `scripts/dev/commit.sh`.
-5. You sent `/root` a short final report: what is done, what is verified, what is not, and any decisions that
+5. You sent the lead a short final report: what is done, what is verified, what is not, and any decisions that
    deserve an ADR.
 
 ## 7. Communication
 
-- Ask the owning engineer directly about their interface. Ask `/root` only for changes to integrator-owned
+- Ask the owning engineer directly about their interface. Ask the lead only for changes to integrator-owned
   files or cross-cutting decisions. Keep messages short and concrete (file path + signature).
-- If you finish early, tell `/root`; there is review and documentation work to pick up.
+- If you finish early, tell the lead; there is review and documentation work to pick up.

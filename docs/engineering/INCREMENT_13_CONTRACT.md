@@ -1,6 +1,6 @@
 # Increment 13 contract — default order folders (template) and creation for every order
 
-Lead: /root. Branch: `feat/increment-13` (from `main` 7d542b5). Migration: `0013_increment_13` (additive only).
+Branch: `feat/increment-13` (from `main` 7d542b5). Migration: `0013_increment_13` (additive only).
 
 ## Request (owner, 2026-12-04, message 44)
 

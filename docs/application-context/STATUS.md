@@ -1336,7 +1336,7 @@ PR #25, "Increment 09: clickable mail links, trash with restore and permanent de
 
 ## Accepted risks and known gaps (increment 09)
 
-Each item is a limit of what was built, recorded by /root, not a defect that blocks release.
+Each item is a limit of what was built, recorded by the lead, not a defect that blocks release.
 
 1. **Share image path.** The share image path in `index.html` is relative. Some link-preview services need an absolute URL. The portal is `noindex` and sign-in only.
 2. **Mail links need HTTPS.** Links in e-mail become clickable only when the portal address is HTTPS.
@@ -1415,7 +1415,7 @@ Branch HEAD `76e767f`. PR #23, merge commit `1587d11` on `main`, 2026-11-26; the
 
 ## Accepted risks and known gaps (increment 08)
 
-Accepted by /root for this increment. Each item is a limit of what was built, not a defect that blocks release.
+Accepted by the lead for this increment. Each item is a limit of what was built, not a defect that blocks release.
 
 1. **Webhooks on cancelled attempts.** A verified signed "paid" webhook can still book a payment on a cancelled or expired attempt, which is the historical recovery behaviour. A lookup alone never does: it raises `PAID_ON_CANCELLED_ATTEMPT` and waits for an administrator's step-up **Check with Stripe now**.
 2. **Per-process cool-down.** The cool-down on a customer repeatedly checking a cancelled attempt is kept per server process, not shared between processes.

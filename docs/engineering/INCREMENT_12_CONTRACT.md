@@ -1,6 +1,6 @@
 # Increment 12 contract — configurable customer welcome wizard (first setup / first sign-in)
 
-Lead: /root. Branch: `feat/increment-12` (from `main` after increment 11 is merged). Migration: `0012_increment_12`.
+Branch: `feat/increment-12` (from `main` after increment 11 is merged). Migration: `0012_increment_12`.
 
 ## Request (owner, 2026-12-04, message 42, verbatim)
 

@@ -18,30 +18,30 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 ## 0. Working rules
 
 - Branch `feat/increment-09` is checked out in the shared tree. Nobody switches branches, pushes, builds or
-  starts servers (only `/root`).
+  starts servers (only the lead).
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>`.
 - Verify with the FULL type check (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0` and
   your tests one file at a time (`source scripts/dev/env.sh; NO_COLOR=1 pnpm exec vitest run <file>`), eslint
   and vitest under `flock /tmp/rp-light.lock`. Add or update tests for everything you change. The host has
   2 vCPUs: never run the full suite.
-- `/root` generates `migrations/0009_increment_09.sql` once. **Additive only**: new tables, new nullable
+- The lead generates `migrations/0009_increment_09.sql` once. **Additive only**: new tables, new nullable
   columns or columns with defaults, new indexes, enum widening. Declare them in your module's `schema.ts` and
-  report **"schema final"** to `/root` as early as you can. Do not run `drizzle-kit`. No backfill in SQL.
+  report **"schema final"** to the lead as early as you can. Do not run `drizzle-kit`. No backfill in SQL.
 - New capabilities, module mounts (`server/trpc/root.ts`, `server/container.ts`, `client/src/app/registry.ts`),
-  service ports on the container and raw HTTP routes are added by `/root`. Ask with exact names and signatures.
+  service ports on the container and raw HTTP routes are added by the lead. Ask with exact names and signatures.
   Already added: capabilities `trash.read`, `trash.manage`, `trash.purge` (step-up), `trash.retention.manage`
   (step-up); administrators only.
 - Never put real names, e-mail addresses, customer IDs, keys or signing secrets in code, tests or documents.
   Synthetic examples only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`).
 - CodeQL blocks security severity ≥ 7. Fix, never baseline.
 - Existing data keeps working. API v1 responses stay backward compatible (new fields may be added).
-- Report to `/root` in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
+- Report to the lead in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
 
-## 1. Decisions (settled; do not reopen without `/root`)
+## 1. Decisions (settled; do not reopen without the lead)
 
 ### D1 Clickable links in e-mail (jobs maintainer; UI part UI foundation maintainer + page owners)
 
-Found by `/root`: `server/modules/jobs/mail.ts` `htmlAlternative(text)` and the text-derived
+Found by the lead: `server/modules/jobs/mail.ts` `htmlAlternative(text)` and the text-derived
 `defaultBodyHtml` in `mailTemplates/systemCatalogue.ts` escape the text into `<p>…</p>`, so a URL in the HTML
 part is plain text. Many mail clients do not turn that into a link. Templates without an explicit HTML seed
 (for example `orders.confirmed`), and any stored/published template whose HTML carries a bare `{{link}}` in a
@@ -252,7 +252,7 @@ export interface TrashParticipant {
 
 ### D3 New logo and brand files (UI foundation maintainer; documents platform maintainer)
 
-- Source of truth committed by `/root` under `docs/brand/master/`: the two 4096 px square lockups and
+- Source of truth committed by the lead under `docs/brand/master/`: the two 4096 px square lockups and
   `MASTER-ReadyPacketsBrandIdentity.zip` exactly as supplied (package 2026.10.15.2, "Document-Stack consistent
   full-lockup system"). Unpacked for reference at `/tmp/brandzip/2026-document-stack-complete-identity/` (read
   `docs/LOGO_USAGE.md`, `docs/DIGITAL_SYSTEM.md`, `docs/BRAND_ROLLOUT.md`, `platform-and-print-exports/README.md`).
@@ -318,7 +318,7 @@ permanent deletion for an order and a customer, retention job, logo in both them
 | Logo, brand assets, `EmailLink`, shells, public pages | UI foundation maintainer | `client/public/**`, `client/src/ui/**`, `client/src/app/shell/**`, `shared/brand.ts`, `client/index.html`, public/legal page layouts |
 | Checklist, accessibility review of new UI, assurance module | assurance maintainer | `docs/operations/GO_LIVE_CHECKLIST.md`, `server/modules/assurance/**` |
 | Documents, session log, brand guide; platform and protection modules | platform maintainer | `docs/**` except the checklist and this contract, `server/modules/platform/**`, `server/modules/protection/**` |
-| Security review of the increment | HTTP security maintainer | findings to owners and `/root` |
+| Security review of the increment | HTTP security maintainer | findings to owners and the lead |
 | QA sweep routes, isolation probes for the new procedures | portable ops maintainer | `scripts/qa/**`, `tests/integration/**` |
 
 If a module you own reads orders or customers and is not named in your row, it is still yours to check. If a
@@ -328,4 +328,4 @@ path listed here was another peer's in an earlier increment, the row above wins 
 
 Type check, eslint and the touched test files pass; every new write is permission-checked, audited and
 idempotent; no new personal data in logs; both themes; no overflow 240–1440 px; axe WCAG 2.2 AA tags clean on
-changed routes; documents updated; `/root` has verified the behaviour on the QA server.
+changed routes; documents updated; the lead has verified the behaviour on the QA server.

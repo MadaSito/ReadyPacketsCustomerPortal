@@ -22,15 +22,15 @@ lock rules, client conventions, shared-machine discipline). This file adds what 
 
 - Branch `feat/increment-03` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh`, early and often. One test file at a time
-  (`scripts/dev/test.sh <file>`). Only `/root` and UI foundation maintainer run builds or browsers.
-- **Migrations:** do not create any. Change your `schema.ts`; tell `/root` when it is final. `/root`
+  (`scripts/dev/test.sh <file>`). Only the lead and UI foundation maintainer run builds or browsers.
+- **Migrations:** do not create any. Change your `schema.ts`; tell the lead when it is final. The lead
   generates `migrations/0002_*.sql` once. Every change must be additive and safe on a database that already
   holds data (a real installation exists and will be upgraded): new tables, new nullable columns or columns
   with defaults; no renames, no drops, no tightening of existing columns.
-- **Dependencies:** ask `/root` first (package, licence, why no built-in), then `scripts/dev/add-dep.sh` and a
+- **Dependencies:** ask the lead first (package, licence, why no built-in), then `scripts/dev/add-dep.sh` and a
   row in `DEPENDENCIES.md`. Cloud SDKs are not acceptable where a signed HTTPS request through our egress
   policy does the job (they bring their own HTTP stack and bypass it).
-- **Capabilities** already added by `/root`: `mail.manage`, `mail.content.read`, `automations.read`,
+- **Capabilities** already added by the lead: `mail.manage`, `mail.content.read`, `automations.read`,
   `automations.manage`, `storage.manage`, `identity.sso.manage` (all admin; all but `automations.read`
   require step-up). `workflows.manage` and `integrations.manage` exist.
 - **Shared files** (`server/core/types.ts`, `server/container.ts`, `client/src/app/registry.ts`, navigation):
@@ -45,10 +45,10 @@ lock rules, client conventions, shared-machine discipline). This file adds what 
 - **Nothing here has been or can be tested against the real provider** in this sandbox (no tenant, no
   bucket, no mailbox). Test against local protocol fakes, say so in your `VERIFICATION.md`, and give the
   administrator a "Test connection" action that reports a safe, specific result.
-- Report to `/root` in at most 150 words: what is done, commits, what is not done, what you need.
-  Talk to other owners directly for interface details; copy `/root` only on decisions that change this file.
+- Report to the lead in at most 150 words: what is done, commits, what is not done, what you need.
+  Talk to other owners directly for interface details; copy the lead only on decisions that change this file.
 
-## 1. Decisions (ADRs 0024–0028, written by /root)
+## 1. Decisions (ADRs 0024–0028, written by the lead)
 
 1. **SSO is OpenID Connect against one Microsoft Entra tenant** (authorization code + PKCE, confidential
    client), not SAML. The SAML scaffold stays disabled and is labelled as not offered.
@@ -219,7 +219,7 @@ our CSP — no inline `<style>` injection, no `unsafe-inline`), **RichTextEditor
 (headings, bold / italic, lists, links, images by https URL, buttons, variables as chips; output goes
 through the server sanitiser), **Wizard / Stepper** if the existing one does not fit, the **SSO button**
 style, and the console navigation for the new pages (E-mail delivery, E-mail templates, Automations,
-Storage connections, Single sign-on, Workflows). Propose the two libraries to `/root` first.
+Storage connections, Single sign-on, Workflows). Propose the two libraries to the lead first.
 Also: run the browser checks for packages D, F and J at 1440 px and 390 px when owners ask.
 
 ### L. Backups to a storage connection — recovery ops maintainer
@@ -231,13 +231,13 @@ job that installs the previous release (`d964a3b`), creates data, upgrades to th
 runs the smoke checks. Report any step an operator cannot reasonably perform.
 
 ### M. Security review — HTTP security maintainer (reviews, does not author)
-Read-only review, findings to the owner and `/root`: the OIDC flow and session issuance (I), every new
+Read-only review, findings to the owner and the lead: the OIDC flow and session issuance (I), every new
 outbound destination and its egress rule (C, G, H, J), HTML sanitisation and the inert preview (B, D),
 webhook and template injection (J), secret handling everywhere, CSP changes (K). Update the threat model.
 
 ### N. Documents — owners for their module (`API.md`, `VERIFICATION.md`, admin-guide section);
 compliance maintainer for the draft privacy notice (new recipients: Microsoft Graph, the chosen storage
-providers); `/root` for ADRs, status, application context, requirements register and session log.
+providers); the lead for ADRs, status, application context, requirements register and session log.
 
 ## 3. Ports between packages (owners publish exact types in their `API.md` on day one)
 
@@ -268,7 +268,7 @@ providers); `/root` for ADRs, status, application context, requirements register
 - Accessibility: every new page passes the axe checks used by the existing feature tests, works at 320 px,
   and is operable by keyboard; drag-only interactions always have a non-drag alternative.
 
-### 4.1 Review gates added after the design review (HTTP security maintainer, accepted by /root)
+### 4.1 Review gates added after the design review (HTTP security maintainer, accepted by the lead)
 
 - **I (SSO):** `state` is consumed atomically and is bound to its purpose (sign-in, link, step-up, test),
   the browser (pre-auth cookie) and, for link / step-up, the session. Enforce verifier, nonce, an explicit
@@ -306,4 +306,4 @@ providers); `/root` for ADRs, status, application context, requirements register
 
 Types and lint clean for your paths; tests for the service rules and the negative cases; component tests
 with axe for each page; `API.md` and `VERIFICATION.md` updated, stating plainly what was tested against a
-fake and what has never touched the real provider; schema final and reported; report to `/root`.
+fake and what has never touched the real provider; schema final and reported; report to the lead.

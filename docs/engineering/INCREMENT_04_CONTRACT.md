@@ -23,11 +23,11 @@ Owner input (2026-11-21, after upgrading the live server to increment 03), thirt
 conventions). The working rules of `INCREMENT_03_CONTRACT.md` §0 apply unchanged, with these differences:
 
 - Branch `feat/increment-04` is checked out in the shared tree. Nobody switches branches or pushes.
-- `/root` generates `migrations/0003_*.sql` once. Additive only (the live server will be upgraded). If you
-  need something drizzle-kit cannot express (FULLTEXT index), give `/root` the exact statement.
-- Capabilities already added by `/root` (see `shared/capabilities.ts`, block "increment 04").
-- New server modules are mounted by `/root` in `server/trpc/root.ts` and `server/container.ts`; new client
-  features in `client/src/app/registry.ts`. Tell `/root` the export names when the module compiles. Until
+- The lead generates `migrations/0003_*.sql` once. Additive only (the live server will be upgraded). If you
+  need something drizzle-kit cannot express (FULLTEXT index), give the lead the exact statement.
+- Capabilities already added by the lead (see `shared/capabilities.ts`, block "increment 04").
+- New server modules are mounted by the lead in `server/trpc/root.ts` and `server/container.ts`; new client
+  features in `client/src/app/registry.ts`. Tell the lead the export names when the module compiles. Until
   then build and test in your own folder.
 - Raw HTTP routes (API v1, webhook receivers, payment return / webhook routes) are **mounted by
   HTTP security maintainer** in `server/http`; the owning module exports an Express router factory and states
@@ -35,9 +35,9 @@ conventions). The working rules of `INCREMENT_03_CONTRACT.md` §0 apply unchange
 - Pre-approved dependencies: `mmdb-lib` (MIT, country lookup; HTTP security maintainer). Everything else: ask.
   No payment SDKs, no cloud SDKs: signed HTTPS through `integrations/egress.ts`.
 - `ffmpeg` is a system package (installer and image add it; portable ops maintainer). It is never a Node dependency.
-- Reports to `/root`: at most 150 words. Keep messages to other owners short; publish interfaces in `API.md`.
+- Reports to the lead: at most 150 words. Keep messages to other owners short; publish interfaces in `API.md`.
 
-## 1. Decisions (ADRs 0029–0037, written by /root)
+## 1. Decisions (ADRs 0029–0037, written by the lead)
 
 1. **Phases.** A workflow definition may group statuses into ordered phases. When an order leaves a phase the
    phase is locked: its uploads, acknowledgements and customer-editable data become read-only. Staff with
@@ -350,4 +350,4 @@ Written findings in `docs/verification/INCREMENT_04_SECURITY_REVIEW.md`, severit
    what is not verified), an administrator-guide section and a customer-help article draft (Markdown) in
    your module folder.
 5. Works at 320 px and in dark mode; no text in colour only; every control has an accessible name.
-6. Report to `/root`: done / commits / not done / needs — at most 150 words. Then schema final → `/root`.
+6. Report to the lead: done / commits / not done / needs — at most 150 words. Then schema final → the lead.

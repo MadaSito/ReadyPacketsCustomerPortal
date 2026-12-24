@@ -47,7 +47,7 @@ export interface ArchiveView {
 }
 ```
 
-tRPC, mounted by /root as `fileArchives` (`server/modules/files/archivesRouter.ts`, `fileArchivesRouter`):
+tRPC, mounted by the lead as `fileArchives` (`server/modules/files/archivesRouter.ts`, `fileArchivesRouter`):
 
 | Procedure | Who | Input → output |
 |---|---|---|

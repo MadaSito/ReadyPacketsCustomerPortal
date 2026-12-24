@@ -16,7 +16,7 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 ## 0. Working rules
 
 - Branch `feat/increment-10` is checked out in the shared tree. Nobody switches branches, pushes, builds,
-  stashes or starts servers (only `/root`).
+  stashes or starts servers (only the lead).
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the trailer; never add
   a second one).
 - Verify with the FULL type check (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0` and
@@ -25,17 +25,17 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
   run the full suite.
 - Jobs maintainer assembles `migrations/0010_increment_10.sql` once. **Additive only**: new nullable columns
   or columns with defaults, new indexes, enum widening. Declare columns in your module's `schema.ts`, send the
-  exact DDL to jobs maintainer, and report **"schema final"** to `/root` early. No `drizzle-kit`. No backfill.
-- New capabilities, module mounts, container ports and raw HTTP routes are added by `/root`. Ask with exact
+  exact DDL to jobs maintainer, and report **"schema final"** to the lead early. No `drizzle-kit`. No backfill.
+- New capabilities, module mounts, container ports and raw HTTP routes are added by the lead. Ask with exact
   names and signatures. None are expected in this increment.
 - Synthetic examples only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`). No real names, addresses,
   keys or secrets anywhere.
 - CodeQL blocks security severity ≥ 7 (also in tests: no first-match `.replace("x", …)` sanitisers).
 - Existing data, published workflow versions, older export files and API v1 responses keep working. Every new
   field is optional and additive; absent means today's behaviour.
-- Report to `/root` in 150 words or fewer: commits, what was verified and how, what is not verified, risks.
+- Report to the lead in 150 words or fewer: commits, what was verified and how, what is not verified, risks.
 
-## 1. Decisions (settled; do not reopen without `/root`)
+## 1. Decisions (settled; do not reopen without the lead)
 
 ### D1 — Order statuses and colour coding
 
@@ -93,7 +93,7 @@ workflows).
 portable ops maintainer). Files without it import as before; an unknown colour value in a file is refused with a
 field-level message, never stored.
 
-**D1.5 Regression proof (assurance maintainer, and `/root` live).** One integration test and one live pass:
+**D1.5 Regression proof (assurance maintainer, and the lead live).** One integration test and one live pass:
 create a status with a colour; rename it; recolour it; reorder; add it to a draft with transitions; publish;
 move an order into it from the console; the customer and the console both show label and colour; filter the
 console list by it; retire it (refused while a draft uses it, allowed after) and restore it; export and
@@ -217,7 +217,7 @@ attributes; colour values never reach a style attribute or class name unvalidate
 `CHANGELOG.md`, `STATUS.md`, `APPLICATION_CONTEXT.md`, `docs/guides/ADMIN_GUIDE.md` (status colours; policy
 acknowledgement on a phase, with a worked example), customer guide note, `docs/operations/UPGRADE.md`
 (migration 0010), `GO_LIVE_CHECKLIST.md` rows (prefix `STC` for status colours, `PAK` for policy
-acknowledgement), module `API.md` / `VERIFICATION.md` files by their owners. Session log by `/root`.
+acknowledgement), module `API.md` / `VERIFICATION.md` files by their owners. Session log by the lead.
 
 ## 2. Owners
 
@@ -236,19 +236,19 @@ acknowledgement), module `API.md` / `VERIFICATION.md` files by their owners. Ses
 | integrations maintainer | API v1 `color`; check webhooks and automations that name statuses still work |
 | jobs maintainer | `migrations/0010_increment_10.sql`, migration test, upgrade from 0009 data |
 | assurance maintainer | D1.5 and D2 integration tests (assembled path), accessibility tests |
-| HTTP security maintainer | D2.8 review; findings to owners and `/root` |
+| HTTP security maintainer | D2.8 review; findings to owners and the lead |
 | platform maintainer | D3 |
 
 ## 3. Definition of done
 
 Full type check clean, eslint zero warnings, every touched test file green, migration applies on a copy of
-increment-09 data and on an empty database, security review CLEAR, `/root` live pass on the QA server
+increment-09 data and on an empty database, security review CLEAR, the lead live pass on the QA server
 (D1.5 list; D2 with note, policy, both; optional and required; typed name; changed policy text; unavailable
 policy; reopen and resubmit; log and export; axe in light and dark; 240–1440 px), documents updated.
 
 ## 4. Amendments during the build
 
-Rulings by `/root` after the contract was written. Where they differ from the text above, these apply.
+Rulings by the lead after the contract was written. Where they differ from the text above, these apply.
 
 - **Business archives (D1.4, D2.7).** A portable business archive carries no shared status colour and never changes the receiving installation's status catalogue. A phase acknowledgement travels as sealed history: it is not displayed and not mapped to a local policy, and no phase progress is created from it. Workflow export and import do carry the colour and the phase's policy.
 - **Workflow transfer format.** Format 4 is written only when a colour or a phase policy is used. Installations older than increment 10 refuse format 4 files.

@@ -6,7 +6,7 @@ Decision 7 applies: the forum is **off by default**. Members post under a displa
 e-mail address or legal name. Posts are rate-limited, can be reported and are moderated (hide, lock, pin,
 remove), with an audit trail. Community pages are `noindex`.
 
-## Exports (for /root to mount)
+## Exports (for the lead to mount)
 
 | Where | Export |
 |---|---|

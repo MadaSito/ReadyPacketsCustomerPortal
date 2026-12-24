@@ -313,7 +313,7 @@ Setting `orders.console_access.enabled` (default **false**) gates `access.grant`
 
 ### C3: release on cancel (decision G-C3-02)
 
-On cancellation the orders transaction asks `services.compliance.orderPaymentExposureInTx(tx, orderPublicId)`. It calls `promotions.releaseForOrderInTx(tx, { orderPublicId, reason: "order_cancelled" })` only when the answer is **exactly** `{ grossPaidMinor: 0, payableInvoiceOpen: false, providerCapturePending: false, providerAttemptEver: false }`. Under /root's conservative scope decision, a provider payment attempt row that has **ever** existed for the order, in any status (failed, cancelled, expired or ambiguous), keeps the code used. A missing field counts as exposure.
+On cancellation the orders transaction asks `services.compliance.orderPaymentExposureInTx(tx, orderPublicId)`. It calls `promotions.releaseForOrderInTx(tx, { orderPublicId, reason: "order_cancelled" })` only when the answer is **exactly** `{ grossPaidMinor: 0, payableInvoiceOpen: false, providerCapturePending: false, providerAttemptEver: false }`. Under the lead's conservative scope decision, a provider payment attempt row that has **ever** existed for the order, in any status (failed, cancelled, expired or ambiguous), keeps the code used. A missing field counts as exposure.
 
 Any exposure, a missing port or an error keeps the redemption used, and the cancel still succeeds. A refund never releases a redemption. A manual release is `promotions.admin.releaseRedemption`, which the promotions module owns.
 

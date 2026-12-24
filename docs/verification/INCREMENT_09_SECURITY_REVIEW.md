@@ -2,7 +2,7 @@
 
 Record for contract D4. Scope: D1 (links in e-mail), D2 (trash, restore, permanent deletion, retention) and D3 (logo and brand files) on `feat/increment-09`.
 
-**Method.** A source review by HTTP security maintainer, in several rounds, with findings sent to the owning engineers and to `/root`. It was not a penetration test. **Outcome (reported by /root):** D1, D2 and D3 CLEAR at the end of the review.
+**Method.** A source review by HTTP security maintainer, in several rounds, with findings sent to the owning engineers and to the lead. It was not a penetration test. **Outcome (reported by the lead):** D1, D2 and D3 CLEAR at the end of the review.
 
 This record lists the binding design decisions and the findings known to the documentation owner. The reviewer's detailed finding texts went to the owners and are not reproduced here.
 

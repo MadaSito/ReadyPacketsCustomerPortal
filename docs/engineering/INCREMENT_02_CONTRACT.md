@@ -8,11 +8,11 @@ Owner input received during session 01 (after the first build was integrated):
 
 `BUILD_CONTRACT.md` still governs everything (ownership, authorization, audit, errors, tx/lock rules,
 client conventions). This file only adds what the two features need so engineers can work in parallel.
-Only `/root` and ui_foundation run builds or browsers. Run one test file at a time. Commit with
-`scripts/dev/commit.sh`. Do not create migrations: `/root` generates `migrations/0001_*.sql` once after the
-schema changes land. Tell `/root` when your schema is final.
+Only the lead and ui_foundation run builds or browsers. Run one test file at a time. Commit with
+`scripts/dev/commit.sh`. Do not create migrations: the lead generates `migrations/0001_*.sql` once after the
+schema changes land. Tell the lead when your schema is final.
 
-## Decisions (ADR 0022, ADR 0023 — written by /root)
+## Decisions (ADR 0022, ADR 0023 — written by the lead)
 
 1. The catalog stays owner-controlled, versioned data. The matrix is shipped as a data file and loaded by an
    explicit, audited operator command. Nothing about packets or prices is hardcoded in application logic.
@@ -81,7 +81,7 @@ bundle rule, prints a summary. Never deletes. Refuses a file that fails the sche
 
 ## B. Orders (owner: orders maintainer)
 
-Schema (final names; tell /root when done):
+Schema (final names; tell the lead when done):
 
 - `catalog_groups`: `group_key varchar(64) null unique`, `packet_number tinyint unsigned null unique`.
 - `catalog_products`: `packet_number tinyint unsigned null`, `tier enum('Basic','Standard','Premium') null`,
@@ -172,7 +172,7 @@ operator confirmation that the Phase I artifacts exist (the portal cannot see th
 
 Authorization: new capability `orders.production.trigger` (staff and admin) for requesting P101 / P201 and
 reading an order's dispatch history; re-send is admin + step-up; settings are `integrations.manage`.
-(`/root` adds the capability to `shared/capabilities.ts` on request — send the exact lines.)
+(the lead adds the capability to `shared/capabilities.ts` on request — send the exact lines.)
 
 Audit (durable, in-tx): `integration.production.settings.changed`, `…dispatch.requested`,
 `…dispatch.delivered`, `…dispatch.failed`, `…dispatch.dead`, `…dispatch.resent`, `…dispatch.refused`

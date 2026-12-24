@@ -22,19 +22,19 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
 
 - Branch `feat/increment-07` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>`.
-- Never build or start servers (only `/root` and UI foundation maintainer do). Verify with the FULL type check
+- Never build or start servers (only the lead and UI foundation maintainer do). Verify with the FULL type check
   (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests one file at a time
   (`scripts/dev/test.sh <file>`).
-- `/root` generates `migrations/0007_increment_07.sql` once. **Additive only**: new tables, new nullable
+- The lead generates `migrations/0007_increment_07.sql` once. **Additive only**: new tables, new nullable
   columns or columns with defaults, new indexes, enum widening. Declare tables in your module's `schema.ts`,
-  then report "schema final" to `/root`. Do not run `drizzle-kit`. Data seeding and backfill run in code at
+  then report "schema final" to the lead. Do not run `drizzle-kit`. Data seeding and backfill run in code at
   start-up (idempotent), not in SQL.
-- Capabilities already added by `/root` (`shared/capabilities.ts`, block "increment 07"): `orders.stage.run`
+- Capabilities already added by the lead (`shared/capabilities.ts`, block "increment 07"): `orders.stage.run`
   (staff + admin, step-up), `orders.stage.review` (staff + admin), `orders.stage.reopen` (admin, step-up),
   `orders.questions.manage` (staff + admin), `orders.statuses.manage` (admin, step-up), `ops.alerts.read` and
   `ops.alerts.manage` (staff + admin), `files.archive.order` (admin, step-up).
 - Further capabilities, dependencies, module mounts (`server/trpc/root.ts`, `server/container.ts`,
-  `client/src/app/registry.ts`) and raw HTTP routes are added by `/root` (routes with HTTP security maintainer).
+  `client/src/app/registry.ts`) and raw HTTP routes are added by the lead (routes with HTTP security maintainer).
   Ask with the exact names.
 - **Words.** The customer and the administrator read **"Phase"**. In code the new model is `stages` (the
   word `phases` is already taken by the status groupings of definition formats 1 and 2). One stage = one
@@ -48,7 +48,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   feature is used and is audited.
 - **Existing orders are never re-pinned** and nothing fires retroactively on upgrade, publish or import.
 - A change to a stored setting or definition shape must read old stored values (parse with defaults).
-- Reports to `/root`: done / commits / not done / needs — at most 150 words. Publish interfaces in your
+- Reports to the lead: done / commits / not done / needs — at most 150 words. Publish interfaces in your
   module's `API.md`. Ask the owner of a file before touching it. Short messages between owners.
 
 ## 1. Decisions

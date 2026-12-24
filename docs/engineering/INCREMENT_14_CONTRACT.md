@@ -1,6 +1,6 @@
 # Increment 14 contract — company-branded e-mail for every outgoing message
 
-Lead: /root. Branch: `feat/increment-14` (from `main` 056934c). Migration: none expected (the setting lives in the settings registry). If an owner finds a migration is needed, stop and tell the lead first.
+Branch: `feat/increment-14` (from `main` 056934c). Migration: none expected (the setting lives in the settings registry). If an owner finds a migration is needed, stop and tell the lead first.
 
 ## Request (owner, 2026-12-05, message 46)
 

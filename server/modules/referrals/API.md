@@ -15,7 +15,7 @@ Implements Decision 8 (Customer Referrals):
 
 ---
 
-## 2. Container & Router Mount Exports (for `/root`)
+## 2. Container & Router Mount Exports (for the lead)
 
 - **Server module (`server/modules/referrals/index.ts`)**:
   - `export interface ReferralsModule extends ModuleLifecycle { ... }`

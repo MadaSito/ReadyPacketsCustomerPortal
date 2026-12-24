@@ -24,27 +24,27 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 ## 0. Working rules
 
 - Branch `feat/increment-08` is checked out in the shared tree. Nobody switches branches, pushes, builds or
-  starts servers (only `/root`).
+  starts servers (only the lead).
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>`.
 - Verify with the FULL type check (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and
   your tests one file at a time (`source scripts/dev/env.sh; NO_COLOR=1 pnpm exec vitest run <file>`). Add or
   update tests for everything you change. The host has 2 vCPUs: never run the full suite.
-- `/root` generates `migrations/0008_increment_08.sql` once. **Additive only**: new tables, new nullable
+- The lead generates `migrations/0008_increment_08.sql` once. **Additive only**: new tables, new nullable
   columns or columns with defaults, new indexes, enum widening, `varchar` widening. Declare them in your
-  module's `schema.ts` and report **"schema final"** to `/root` as early as you can (before the rest of your
+  module's `schema.ts` and report **"schema final"** to the lead as early as you can (before the rest of your
   work is finished). Do not run `drizzle-kit`. Backfill runs in idempotent start-up code or lazily, never in SQL.
 - New capabilities, module mounts (`server/trpc/root.ts`, `server/container.ts`, `client/src/app/registry.ts`),
-  service ports on the container and raw HTTP routes are added by `/root`. Ask with exact names and signatures.
+  service ports on the container and raw HTTP routes are added by the lead. Ask with exact names and signatures.
 - Never put real names, e-mail addresses, customer IDs, keys or signing secrets in code, tests or documents.
   Synthetic examples only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`). A test fixture that looks
-  like a key needs a reviewed line in `.gitleaksignore`; tell `/root`.
+  like a key needs a reviewed line in `.gitleaksignore`; tell the lead.
 - CodeQL blocks security severity ≥ 7 (for example single-pass tag stripping by regular expression). Fix, never
   baseline.
 - Existing data keeps working: existing orders keep their references, existing users keep signing in, existing
   active Stripe configurations stay active, API v1 responses stay backward compatible (new fields may be added).
-- Report to `/root` in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
+- Report to the lead in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
 
-## 1. Decisions (settled; do not reopen without `/root`)
+## 1. Decisions (settled; do not reopen without the lead)
 
 ### D1 Names (identity maintainer)
 
@@ -59,7 +59,7 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
   saved. Entra OIDC/SAML: use `given_name` / `family_name` (SAML givenname/surname) when present.
 - Greeting ("Welcome back, …", mail salutations) uses preferred name, else first name. Legal/billing/invoice
   contexts keep the full name.
-- Port for other modules (added to the identity service surface; `/root` wires nothing new if it already hangs
+- Port for other modules (added to the identity service surface; the lead wires nothing new if it already hangs
   off `services.identity`):
   `identity.users.namePartsInTx(tx, userId) → { firstName: string; lastName: string; preferredName: string | null; customerRef: string | null }`.
 
@@ -106,7 +106,7 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 
 ### D4 Billing profile (compliance maintainer module + settings page; recovery ops maintainer checkout; identity maintainer registration)
 
-- One saved billing profile per account, validated by `shared/billingDetails.ts` (created by `/root`; cart
+- One saved billing profile per account, validated by `shared/billingDetails.ts` (created by the lead; cart
   `types.ts` re-exports it instead of its private copy).
 - New module `server/modules/billingProfile` (table `customer_billing_profiles`: `user_id` unique, encrypted
   JSON with AAD bound to the user's public id, `country`, `region`, `version`, timestamps). tRPC
@@ -117,7 +117,7 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
   `billing name`, `billing street-address` …, error wiring) and a "Billing information" page in account settings.
 - Registration: optional, collapsed section "Billing information (optional — you can add it later)". When
   filled it must be complete and valid; it is stored only when a NEW account is created (never for an existing
-  e-mail address; the response stays indistinguishable). `/root` passes the port to identity.
+  e-mail address; the response stays indistinguishable). The lead passes the port to identity.
 - Checkout: when a profile exists, radio group "Use my saved billing information" (summary shown, default) /
   "Enter different billing information"; with new details a checkbox "Save as my billing information"
   (checked when no profile exists). No profile → today's form plus the checkbox.
@@ -222,14 +222,14 @@ without a signed webhook") is therefore replaced:
 | Documents, session log | platform maintainer | `docs/**` except the checklist |
 | Export / import / backup / erasure coverage | portable contract maintainer | portable modules |
 | Mail samples, salutations, ops alert plumbing | jobs maintainer | `server/modules/jobs/**`, `server/modules/mailTemplates/**`, `server/modules/opsAlerts/**` |
-| Security review of the increment | HTTP security maintainer | findings to owners and `/root` |
+| Security review of the increment | HTTP security maintainer | findings to owners and the lead |
 | QA sweep routes | portable ops maintainer | `scripts/qa/**` |
 
 ## 3. Definition of done
 
 Type check, eslint and the touched test files pass; every new write is owner-checked, audited and idempotent;
 no new personal data in logs; both themes; no overflow 240–1440 px; axe WCAG 2.2 AA tags clean on changed
-routes; documents updated; `/root` has verified the behaviour on the QA server.
+routes; documents updated; the lead has verified the behaviour on the QA server.
 
 The result, the verification and the accepted risks and known gaps for this increment are recorded in
 [STATUS.md](../application-context/STATUS.md#verification-for-increment-08) and

@@ -10,7 +10,7 @@ Decision 7 & §2.F apply:
 
 ---
 
-## 1. Exports (for `/root` to mount)
+## 1. Exports (for the lead to mount)
 
 | Where | Export | Mount Target |
 | --- | --- | --- |
