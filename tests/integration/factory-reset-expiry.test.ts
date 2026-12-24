@@ -230,10 +230,16 @@ describe("factory reset expiry (D3), WINDOW_OPEN details (D9) and readiness.last
 
   it("N-25ab: a start whose own transaction wins the expiry refuses RUN_EXPIRED and rolls it back; the next sweep records it once", async () => {
     const run = await confirmFresh();
-    // One second before the start deadline: the read before the transaction finds nothing overdue.
-    sys.clock.advance(new Date(run.startDeadline).getTime() - sys.clock.now().getTime() - 1_000);
+    // Sign in and step up close to the deadline (each TOTP step moves the fake clock 31 s, and the step-up stays
+    // fresh for 2 minutes), then stop one second before the start deadline: the read before the transaction finds
+    // nothing overdue.
+    const deadline = new Date(run.startDeadline).getTime();
+    sys.clock.advance(deadline - sys.clock.now().getTime() - 90_000);
     await signInAgain();
     await freshStepUp();
+    const remaining = deadline - sys.clock.now().getTime() - 1_000;
+    expect(remaining).toBeGreaterThan(0);
+    sys.clock.advance(remaining);
     const auditsBefore = await expiredAudits();
     const sendsBefore = expiredSends();
     // The deadline passes between that read (the expiry probe selects only the run id) and the start's own transaction.
