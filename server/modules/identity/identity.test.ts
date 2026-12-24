@@ -21,7 +21,8 @@ import { CUSTOMER_REF_PATTERN, deriveNameParts } from "./normalize.js";
 import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
 import { factoryResetTombstoneColumns } from "./trash.js";
-import { SYSTEM_STATUS_REASON_CODES } from "./live.js";
+import { isErasedUserRow, SYSTEM_STATUS_REASON_CODES } from "./live.js";
+import { erasedSql } from "./admin.js";
 import { ZodError } from "zod";
 import { createPasswordHasher } from "./password/hasher.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, users, userSessions } from "./schema.js";
@@ -1215,6 +1216,27 @@ describe("identity module (MySQL)", () => {
         // Idempotent: a second full run converts nothing.
         expect(await drain(principal)).toEqual({ converted: 0, failed: 0, remaining: 0 });
         expect((await identity.admin.standardiseReferencesPreview(principal)).toConvert).toBe(0);
+      });
+
+      it("LD-25-12: the SQL erased test (erasedSql) and isErasedUserRow agree on every timestamp/label combination", async () => {
+        const now = h.clock.now();
+        const combos: Array<{ purgedAt: Date | null; purgeStartedAt: Date | null; statusReasonCode: string | null }> = [];
+        for (const purgedAt of [null, now]) for (const purgeStartedAt of [null, now]) for (const statusReasonCode of [null, "PURGED"]) combos.push({ purgedAt, purgeStartedAt, statusReasonCode });
+        const made: Array<{ id: number; expected: boolean }> = [];
+        for (const combo of combos) {
+          const u = await makeUser();
+          await db.db.update(users).set(combo).where(eq(users.id, u.id));
+          const row = await userRow(u.id);
+          made.push({ id: u.id, expected: isErasedUserRow(row) });
+          // Structural only: a PURGED label without purge timestamps is live.
+          expect(isErasedUserRow(row)).toBe(combo.purgedAt !== null || combo.purgeStartedAt !== null);
+        }
+        for (const { id, expected } of made) {
+          const [r] = await db.db.select({ erased: erasedSql }).from(users).where(eq(users.id, id));
+          expect(Number(r!.erased)).toBe(expected ? 1 : 0);
+        }
+        // Leave the DB clean for later drains: every row made here becomes a tombstone.
+        for (const { id } of made) await db.db.update(users).set({ purgedAt: now }).where(eq(users.id, id));
       });
 
       it("erased means purge timestamps, not a reason label: purged and reset tombstones are skipped, a live customer labelled PURGED converts; the order display agrees (L-25i)", async () => {

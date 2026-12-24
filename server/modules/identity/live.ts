@@ -64,12 +64,14 @@ export function isLiveUserRow(row: { trashedAt: Date | null; purgedAt: Date | nu
 }
 
 /**
- * The ONE definition of "name erased or being erased": tombstone (`purged_at`), permanent deletion started
- * (`purge_started_at`) or the PURGED reason code. Used by order references, the customer-reference conversion and the
- * editor display-name port; a trashed account is a separate check (`isLiveUserRow`).
+ * The ONE definition of "name erased or being erased" (LD-25-12, L-25bp), structural only: tombstone (`purged_at`) or
+ * permanent deletion started (`purge_started_at`). A PURGED reason code alone never marks a row erased: system reason
+ * codes cannot be stored by a status change (L-25i), so a live row carrying that label by hand still holds its data and
+ * is live. Used by order references, the customer-reference conversion (whose SQL twin is `erasedSql` in admin.ts) and
+ * the editor display-name port; a trashed account is a separate check (`isLiveUserRow`).
  */
-export function isErasedUserRow(row: { purgedAt: Date | null; purgeStartedAt: Date | null; statusReasonCode: string | null }): boolean {
-  return row.purgedAt !== null || row.purgeStartedAt !== null || row.statusReasonCode === "PURGED";
+export function isErasedUserRow(row: { purgedAt: Date | null; purgeStartedAt: Date | null }): boolean {
+  return row.purgedAt !== null || row.purgeStartedAt !== null;
 }
 
 /** Options for mutation consumers (D2 integration, http_security review). */

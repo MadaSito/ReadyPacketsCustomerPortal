@@ -466,11 +466,16 @@ describe("Increment 27 (C8 / N-27g): updatedByDisplayName on drafts.get and draf
     expect((await get()).updatedByDisplayName).toBeNull();
     await t.db.update(users).set({ trashedAt: null, purgedAt: h.clock.now() }).where(eq(users.id, other.id));
     expect((await get()).updatedByDisplayName).toBeNull();
-    // N-27ba: permanent deletion started (purge_started_at) or the PURGED reason code is erased too.
+    // N-27ba, LD-25-12: permanent deletion started (purge_started_at) is erased too.
     await t.db.update(users).set({ purgedAt: null, purgeStartedAt: h.clock.now() }).where(eq(users.id, other.id));
     expect((await get()).updatedByDisplayName).toBeNull();
+    // LD-25-12 (L-25i): a live row labelled PURGED by hand, with no purge timestamps, is live and keeps its name.
     await t.db.update(users).set({ purgeStartedAt: null, statusReasonCode: "PURGED" }).where(eq(users.id, other.id));
+    expect((await get()).updatedByDisplayName).toBe("Hera Example");
+    // A PURGED row with purge_started_at shows none.
+    await t.db.update(users).set({ purgeStartedAt: h.clock.now() }).where(eq(users.id, other.id));
     expect((await get()).updatedByDisplayName).toBeNull();
+    await t.db.update(users).set({ purgeStartedAt: null }).where(eq(users.id, other.id));
     await t.db.update(users).set({ statusReasonCode: null, nameEnc: "rpenc:v1:unreadable" }).where(eq(users.id, other.id));
     expect((await get()).updatedByDisplayName).toBeNull(); // unreadable name: null, never an error
     await setName(other, "Hera Example");
