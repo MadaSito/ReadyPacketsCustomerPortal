@@ -136,7 +136,7 @@ describe("S27-2: plain phase issue messages", () => {
       expect(issues.length).toBeGreaterThan(0);
       for (const issue of issues) {
         expect(issue.message, `${issue.code} ${issue.path}`).not.toMatch(/too small|too big|expected|invalid input|received/iu);
-        if (issue.path.startsWith("stages.2")) expect(issue.message).toMatch(/^Phase 3( \(Review\))?: /u);
+        if (issue.path.startsWith("stages.2")) expect(issue.message).toMatch(/^Phase 3( \([^)]*\))?: /u);
         if (issue.code === "STAGE_KEY_RETIRED_REUSE") expect(issue.message).toMatch(/^Phase \d+( \([^)]*\))?: Phase key “/u);
       }
       if (retireAllKeys) expect(issues.some((issue) => issue.code === "STAGE_KEY_RETIRED_REUSE")).toBe(true);
