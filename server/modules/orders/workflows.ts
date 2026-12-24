@@ -8,7 +8,6 @@ import { STEP_UP_MAX_AGE_MS } from "../../trpc/trpc.js";
 import { ulid, ULID_PATTERN } from "../../core/ids.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import { ATTRIBUTE_STRING_RE } from "../audit/envelope.js";
-
 import { scanValue } from "../../observability/redact.js";
 import type { ActorCheck } from "./actor.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
@@ -40,6 +39,8 @@ import {
 
 /** S27-24: workflow issue codes are UPPER_SNAKE; anything else is left out of the audit attribute. */
 const ISSUE_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+/** N-27dq (LD-27-30): `issue_codes` for WORKFLOW_DRAFT_INVALID when no valid issue code was listed. */
+export const UNSPECIFIED_ISSUE_CODES = "UNSPECIFIED";
 
 /**
  * S27-24 (LD-27-29): the closed set of publishDraft refusals audited as `workflow.publish.denied`. Anything else
@@ -456,7 +457,10 @@ export function createWorkflowService(deps: WorkflowDeps) {
         attributes: {
           workflow_public_id: workflowPublicId,
           ...(kept.length > 0 ? { issue_codes: kept.join(",") } : {}),
-          ...(isInvalid && (kept.length < codes.length || codes.length < new Set(listed).size) ? { issue_codes_truncated: true } : {}),
+          // N-27dq (LD-27-30): an invalid draft with no usable issue code (the phases could not be parsed, which
+          // throws without details) records the sentinel instead of an empty list; no truncated flag.
+          ...(isInvalid && codes.length === 0 ? { issue_codes: UNSPECIFIED_ISSUE_CODES } : {}),
+          ...(isInvalid && codes.length > 0 && (kept.length < codes.length || codes.length < new Set(listed).size) ? { issue_codes_truncated: true } : {}),
         },
         ...(isInvalid ? { safeCounts: { issues: listed.length } } : {}),
       });

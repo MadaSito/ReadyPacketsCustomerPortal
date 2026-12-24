@@ -3,7 +3,7 @@
  * lookup refusals, never without the authenticated session in the request context, and the refusal stands when the
  * audit write fails. All data SYNTHETIC.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { count, eq } from "drizzle-orm";
 import { DomainError, forbidden, notFound } from "../../core/errors.js";
 import { getRequestContext, newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
@@ -18,9 +18,26 @@ import { orderWorkflowDrafts, orderWorkflows, orderWorkflowVersions } from "./sc
 import { STANDARD_V3_DEFINITION } from "./stageModel.js";
 import { BLANK_DRAFT, type WorkflowDraftDefinition } from "./workflowDesign.js";
 import { DEFAULT_WORKFLOW } from "./workflowTypes.js";
-import { createWorkflowService, PUBLISH_DENIED_REASON_CODES } from "./workflows.js";
+import { createWorkflowService, PUBLISH_DENIED_REASON_CODES, UNSPECIFIED_ISSUE_CODES } from "./workflows.js";
 import { fakeIdentity, insertUser, ordersTestSchema, type TestUser } from "./testSupport.js";
 import type { WorkflowStage } from "../../../shared/workflowStages.js";
+
+/**
+ * N-27dq: the phase-parse failure of disabledGatedStageKeysForPublish (WORKFLOW_DRAFT_INVALID without details) is not
+ * reachable through a saved draft (the draft check refuses malformed phases first), so this switch makes the real
+ * function see malformed phases for one publish. Off by default: every other test uses the real function unchanged.
+ */
+const designSwitch = vi.hoisted(() => ({ malformedPhases: false }));
+vi.mock("./workflowDesign.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./workflowDesign.js")>();
+  return {
+    ...actual,
+    disabledGatedStageKeysForPublish: (definition: Parameters<typeof actual.disabledGatedStageKeysForPublish>[0]) =>
+      actual.disabledGatedStageKeysForPublish(
+        designSwitch.malformedPhases ? ({ stages: [{ key: "INVALID KEY WITH SPACES!", disabled: true }] } as unknown as typeof definition) : definition,
+      ),
+  };
+});
 
 let t: TestDb;
 let h: TestHarness;
@@ -160,6 +177,7 @@ beforeEach(() => {
   actorRefusal = null;
   rulesOn = true;
   targetsWired = true;
+  designSwitch.malformedPhases = false;
 });
 
 interface AuditedCase {
@@ -306,6 +324,35 @@ describe("S27-24: workflow.publish.denied (LD-27-29)", () => {
       h.audit.failRecords = false;
       actorRefusal = null;
     }
+  });
+
+  it("N-27dq: an invalid draft whose phases cannot be read records issue_codes UNSPECIFIED with 0 issues; the error is unchanged", async () => {
+    const draft = await newDraft(simpleDraft());
+    const request = contextFor(admin.principal);
+    const before = await published();
+    designSwitch.malformedPhases = true;
+    let error: unknown;
+    try {
+      error = await runWithRequestContext(request, () =>
+        expectError(service.publishDraft(admin.principal, { draftId: draft.draftId, expectedVersion: draft.expectedVersion, makeDefault: false }), "VALIDATION:WORKFLOW_DRAFT_INVALID"));
+    } finally {
+      designSwitch.malformedPhases = false;
+    }
+    // The error the client reads is the one disabledGatedStageKeysForPublish throws: no details added.
+    expect(error).toMatchObject({ safeMessage: "The workflow's phases could not be read. Fix the problems listed before publishing." });
+    expect((error as DomainError).details).toBeUndefined();
+    const denied = h.audit.named("workflow.publish.denied");
+    expect(denied).toHaveLength(1);
+    expect(denied[0]).toMatchObject({
+      reasonCode: "WORKFLOW_DRAFT_INVALID",
+      resource: { type: "order_workflow_draft", publicId: draft.draftId },
+      attributes: { workflow_public_id: "none", issue_codes: UNSPECIFIED_ISSUE_CODES },
+      safeCounts: { issues: 0 },
+    });
+    expect(UNSPECIFIED_ISSUE_CODES).toBe("UNSPECIFIED");
+    expect(denied[0]!.attributes).not.toHaveProperty("issue_codes_truncated");
+    expect(envelopeOf(denied[0]!, request).dropped_attributes).toBe(0);
+    expect(await published()).toEqual(before);
   });
 
   it("an actor refusal looks the same for an existing and a missing draft (no existence oracle)", async () => {
