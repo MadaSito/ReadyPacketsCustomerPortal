@@ -62,12 +62,16 @@ function lineReader() {
 
 function describeMount(mount: StorageMountInfo): string {
   if (mount.undetermined !== null) {
-    return `The mount of ${mount.storageDir} could NOT be determined: ${mount.undetermined}. Check it yourself (findmnt -T, df) before you continue.\n`;
+    return (
+      `The mount of ${mount.storageDir} could NOT be determined: ${mount.undetermined}. Check it yourself (findmnt -T, df) before you continue.\n` +
+      mount.warnings.slice(1).map((w) => `WARNING: ${w}.\n`).join("")
+    );
   }
   return (
-    `${mount.storageDir} is on the mount ${String(mount.mountPoint)}: source ${String(mount.source)}, filesystem type ${String(mount.fsType)} ` +
-    "(read from /proc/self/mountinfo).\n" +
-    (mount.mountPoint === "/" ? "WARNING: that is the root filesystem, not a separate storage volume.\n" : "")
+    `${mount.storageDir} (read from /proc/self/mountinfo inside the ops sandbox): mount point ${String(mount.mountPoint)}, ` +
+    `source ${String(mount.source)}, filesystem type ${String(mount.fsType)}, device ${String(mount.device)}, ` +
+    `root ${String(mount.root)}; the "/" filesystem is device ${String(mount.rootFilesystemDevice)}.\n` +
+    mount.warnings.map((w) => `WARNING: ${w}.\n`).join("")
   );
 }
 

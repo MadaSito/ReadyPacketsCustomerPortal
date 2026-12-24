@@ -101,6 +101,22 @@ export interface StorageMountInfo {
   mountPoint: string | null;
   source: string | null;
   fsType: string | null;
+  /** `major:minor` of the filesystem holding the path (mountinfo field 3). */
+  device: string | null;
+  /**
+   * Path inside that filesystem the mount shows (mountinfo field 4). Information only: it is not "/" inside the ops unit
+   * (the storage dir is bind-mounted onto itself) and for a subdirectory of a separate volume.
+   */
+  root: string | null;
+  /** `major:minor` of the "/" entry, for comparison. */
+  rootFilesystemDevice: string | null;
+  /**
+   * L-P40: plain-words warnings. Inside the ops sandbox (ProtectSystem=strict, ReadWritePaths=storage) the storage
+   * directory is itself a bind mount point, so the mount point alone says nothing; the device number does. Warns when
+   * the device equals that of "/" (or the mount point is "/"), when no "/" entry is found, when lines cannot be parsed,
+   * and when the mount cannot be determined at all.
+   */
+  warnings: string[];
   /** Set when the mount could not be determined, in plain words. */
   undetermined: string | null;
 }
@@ -142,6 +158,11 @@ export interface KnowledgeOrphansReport {
   absent: KnowledgeOrphanRow[];
   /** Rows whose object is present but altered (size or SHA-256 differs): reported, never removed. */
   altered: KnowledgeOrphanRow[];
+  /**
+   * N-P45: created_at of the oldest and newest absent row (UTC, ISO), so the operator can compare the dry run with
+   * what they expect before applying; null when nothing is absent.
+   */
+  absentCreatedAt: { oldest: string; newest: string } | null;
   storage: { reachable: true; proof: StorageReachabilityProof } | { reachable: false; reasonCode: string; detail: string };
   applied: { attachmentsRemoved: number; ticketsRemoved: number } | null;
   nextStep: string;
@@ -243,6 +264,17 @@ interface ScanResult {
   altered: ScannedRow[];
   /** The OLDEST knowledge attachment found present (by created_at, then id). */
   oldestPresent: ScannedRow | null;
+}
+
+function absentCreatedAtRange(rows: readonly ScannedRow[]): KnowledgeOrphansReport["absentCreatedAt"] {
+  if (rows.length === 0) return null;
+  let oldest = rows[0]!.createdAt;
+  let newest = oldest;
+  for (const r of rows) {
+    if (r.createdAt < oldest) oldest = r.createdAt;
+    if (r.createdAt > newest) newest = r.createdAt;
+  }
+  return { oldest: isoOf(oldest), newest: isoOf(newest) };
 }
 
 const older = (a: ScannedRow, b: ScannedRow) => a.createdAt < b.createdAt || (a.createdAt === b.createdAt && a.id < b.id);
@@ -386,30 +418,55 @@ function unescapeMount(field: string): string {
   return field.replace(/\\([0-7]{3})/g, (_m, oct: string) => String.fromCharCode(Number.parseInt(oct, 8)));
 }
 
-/** Mount source and filesystem type of `storageDir`, from /proc/self/mountinfo (no command is spawned). */
+/**
+ * Mount of `storageDir` from /proc/self/mountinfo (no command is spawned): the longest covering mount point, the last
+ * stacked entry winning. Fields: id parent major:minor root mount-point options [optional...] - fstype source super.
+ */
 export async function storageMountInfo(storageDir: string, read: () => Promise<string>): Promise<StorageMountInfo> {
   const target = path.resolve(storageDir);
-  const none = (why: string): StorageMountInfo => ({ storageDir: target, mountPoint: null, source: null, fsType: null, undetermined: why });
+  const none = (why: string): StorageMountInfo => ({
+    storageDir: target, mountPoint: null, source: null, fsType: null, device: null, root: null, rootFilesystemDevice: null, warnings: [`the mount could not be determined: ${why}`], undetermined: why,
+  });
   let text: string;
   try {
     text = await read();
   } catch (error) {
     return none(`/proc/self/mountinfo could not be read (${errnoCode(error)})`);
   }
-  let best: StorageMountInfo | null = null;
+  let best: { mountPoint: string; source: string; fsType: string; device: string; root: string } | null = null;
+  let slashDevice: string | null = null;
+  let unparsed = 0;
   for (const line of text.split("\n")) {
+    if (line.trim() === "") continue;
     const fields = line.trim().split(" ");
     const dash = fields.indexOf("-");
-    if (fields.length < 7 || dash < 6 || fields.length < dash + 3) continue;
+    if (fields.length < 7 || dash < 6 || fields.length < dash + 3 || !/^\d+:\d+$/.test(fields[2]!)) {
+      unparsed += 1;
+      continue;
+    }
+    const device = fields[2]!;
+    const root = unescapeMount(fields[3]!);
     const mountPoint = unescapeMount(fields[4]!);
+    if (mountPoint === "/") slashDevice = device;
     const covers = mountPoint === "/" || target === mountPoint || target.startsWith(`${mountPoint}/`);
     if (!covers) continue;
-    // The last matching line for the longest mount point is the one in effect (later mounts stack on top).
-    if (!best || mountPoint.length >= (best.mountPoint ?? "").length) {
-      best = { storageDir: target, mountPoint, fsType: fields[dash + 1]!, source: unescapeMount(fields[dash + 2]!), undetermined: null };
+    if (!best || mountPoint.length >= best.mountPoint.length) {
+      best = { mountPoint, fsType: fields[dash + 1]!, source: unescapeMount(fields[dash + 2]!), device, root };
     }
   }
-  return best ?? none("no entry of /proc/self/mountinfo covers this path");
+  const parseWarning = unparsed > 0 ? [`${unparsed} line(s) of /proc/self/mountinfo could not be parsed`] : [];
+  if (!best) {
+    const n = none("no entry of /proc/self/mountinfo covers this path");
+    return { ...n, warnings: [...n.warnings, ...parseWarning] };
+  }
+  const warnings: string[] = [...parseWarning];
+  if (best.mountPoint === "/" || (slashDevice !== null && best.device === slashDevice)) {
+    warnings.push(`the path is on the same filesystem (device ${best.device}) as "/", not on a separate storage volume`);
+  }
+  if (slashDevice === null) {
+    warnings.push(`no "/" entry was found in /proc/self/mountinfo, so it cannot be checked whether device ${best.device} is the root filesystem`);
+  }
+  return { storageDir: target, ...best, rootFilesystemDevice: slashDevice, warnings, undetermined: null };
 }
 
 function publicRow(r: ScannedRow): KnowledgeOrphanRow {
@@ -463,6 +520,7 @@ export async function runKnowledgeOrphans(deps: KnowledgeOrphansDeps, options: K
             checked: 0,
             absent: [],
             altered: [],
+            absentCreatedAt: null,
             storage: { reachable: false, reasonCode: error.reasonCode, detail: "No files/ directory yet and no knowledge attachment row: nothing to check." },
             applied: null,
             nextStep: "Nothing to remove.",
@@ -505,13 +563,16 @@ export async function runKnowledgeOrphans(deps: KnowledgeOrphansDeps, options: K
         reason_code: error.reasonCode,
         storage_proof: "operator_assertion",
         mount_fs_type: mount.fsType ?? "undetermined",
+        mount_device: mount.device ?? "undetermined",
+        mount_warnings: mount.warnings.length,
         ...error.detail,
       });
     } else {
       if (error.reasonCode === "STORAGE_STAT_FAILED") await refuse(error, "none");
       storage = { reachable: false, reasonCode: error.reasonCode, detail: error.safeMessage };
       deps.logger.warn("knowledge attachment clean-up: storage not proved reachable", { operation: "knowledge_orphans", mode, reason_code: error.reasonCode, ...error.detail });
-      if (options.apply) await refuse(error, "none");
+      // N-P41: with nothing to remove the apply is not refused for a missing witness; it reports "Nothing to remove".
+      if (options.apply && first.absent.length > 0) await refuse(error, "none");
     }
   }
   const proofKind = storage.reachable ? storage.proof.kind : "none";
@@ -521,6 +582,7 @@ export async function runKnowledgeOrphans(deps: KnowledgeOrphansDeps, options: K
     checked: first.checked,
     absent: first.absent.map(publicRow),
     altered: first.altered.map(publicRow),
+    absentCreatedAt: absentCreatedAtRange(first.absent),
     storage,
     applied: null,
     nextStep:
@@ -582,6 +644,8 @@ export async function runKnowledgeOrphans(deps: KnowledgeOrphansDeps, options: K
         storage_witness_table: "none",
         storage_assertion_replaced: storage.reachable && storage.proof.kind === "operator_assertion" ? storage.proof.replacedReasonCode : "none",
         storage_mount_fs_type: storage.reachable && storage.proof.kind === "operator_assertion" ? (storage.proof.mount.fsType ?? "undetermined") : "undetermined",
+        storage_mount_device: storage.reachable && storage.proof.kind === "operator_assertion" ? (storage.proof.mount.device ?? "undetermined") : "undetermined",
+        storage_mount_warnings: String(storage.reachable && storage.proof.kind === "operator_assertion" ? storage.proof.mount.warnings.length : 0),
       };
   const attributes = {
     actor_type: "host-operator",

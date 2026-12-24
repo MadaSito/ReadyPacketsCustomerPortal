@@ -644,6 +644,9 @@ export async function reconcileAndVerifyIsolatedRestore(options: {
         } else if (missing.length > 0) {
           const removed = await removeKnowledgeAttachmentsWithoutObjects(targetConn, missing, tableSet);
           addDelta("knowledge_article_attachments", -removed.attachments);
+          // LD-P6 (N-P43): defensive. Step 4 above clears every knowledge_attachment_tickets row before this point in
+          // every restore mode, so removed.tickets is 0 today; this line only matters if that order ever changes. The
+          // step 4 delta (addDelta(ticketTable, -cleared)) is the one the tests pin.
           addDelta("knowledge_attachment_tickets", -removed.tickets);
           const articleIds = [...new Set(missing.map((m) => m.articleId))].sort((a, b) => a - b);
           const listed = articleIds.slice(0, KNOWLEDGE_WARNING_ARTICLE_CAP);

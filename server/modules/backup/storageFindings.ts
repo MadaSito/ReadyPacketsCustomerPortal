@@ -90,7 +90,8 @@ export function createStorageFindingsCollector(): StorageFindingsCollector {
         tables: [...byTable.values()].sort((a, b) => a.table.localeCompare(b.table)),
         examples,
         examplesMore: missing + corrupted - examples.length,
-        allAbsent: missing > 0 && missing >= Math.max(checked, missing),
+        // N-P42: a single missing object says nothing about the mount; at least two, all absent, do.
+        allAbsent: missing >= 2 && missing >= checked,
         runbook: STORAGE_FINDINGS_RUNBOOK,
       };
     },
