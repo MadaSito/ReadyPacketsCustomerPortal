@@ -1,7 +1,7 @@
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createTRPCClient, httpBatchLink } from "@trpc/client";
-import { useLayoutEffect, type ReactElement } from "react";
+import { useLayoutEffect, useState, type ReactElement } from "react";
 import superjson from "superjson";
 import { describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
@@ -1993,59 +1993,75 @@ describe("Factory reset screens (Increment 25)", () => {
     partialRender.unmount();
   });
 
-  it("L-25cc: binds acknowledgements and typed host to previewToken in the same render (before effects) so refreshing to a new token clears inputs, sets aria-disabled, and blocks submit", async () => {
+  it("L-25cc: binds acknowledgements and typed host to previewToken in the same render (before effects) so refreshing to a new token clears inputs, sets aria-disabled, and blocks submit without remounting", async () => {
     const user = userEvent.setup();
     const firstToken = ["preview", "tok", "a"].join("-");
     const nextToken = ["preview", "tok", "b"].join("-");
     const onConfirm = vi.fn();
     let sawFirstRenderCleared = false;
+    let hostInputBefore: HTMLInputElement | null = null;
+    let boxesBefore: HTMLElement[] = [];
 
-    function FirstRenderObserver({ preview }: { preview: PreviewView }) {
+    function StatefulTokenHarness() {
+      const [token, setToken] = useState(firstToken);
+      const preview: PreviewView = { ...previewFixture, previewToken: token };
+
       useLayoutEffect(() => {
-        if (preview.previewToken !== nextToken) return;
+        if (token !== nextToken) return;
         const boxes = screen.getAllByRole("checkbox");
         const hostInput = screen.getByLabelText(/Type the canonical host name/i) as HTMLInputElement;
         const submitBtn = screen.getByRole("button", { name: "Schedule factory reset" });
-        expect(boxes.length).toBeGreaterThan(0);
-        for (const box of boxes) {
+        // Prove PreviewConfirmPanel stayed mounted (same DOM nodes, not a remount).
+        expect(hostInput).toBe(hostInputBefore);
+        expect(boxes).toHaveLength(boxesBefore.length);
+        boxes.forEach((box, idx) => {
+          expect(box).toBe(boxesBefore[idx]);
           expect(box).not.toBeChecked();
-        }
+        });
         expect(hostInput.value).toBe("");
         expect(submitBtn).toHaveAttribute("aria-disabled", "true");
         // Activating the submit control during the very first render with the new token must send nothing.
         fireEvent.click(submitBtn);
         expect(onConfirm).not.toHaveBeenCalled();
         sawFirstRenderCleared = true;
-      }, [preview.previewToken]);
+      }, [token]);
 
       return (
-        <PreviewConfirmPanel
-          preview={preview}
-          confirmPending={false}
-          confirmError={null}
-          previewStale={false}
-          onConfirm={onConfirm}
-          onRefreshPreview={vi.fn()}
-          onBack={vi.fn()}
-        />
+        <>
+          <button type="button" onClick={() => setToken(nextToken)}>
+            Switch preview token
+          </button>
+          <PreviewConfirmPanel
+            preview={preview}
+            confirmPending={false}
+            confirmError={null}
+            previewStale={false}
+            onConfirm={onConfirm}
+            onRefreshPreview={vi.fn()}
+            onBack={vi.fn()}
+          />
+        </>
       );
     }
 
-    const { rerender } = renderUi(
-      <FirstRenderObserver preview={{ ...previewFixture, previewToken: firstToken }} />,
-    );
+    renderUi(<StatefulTokenHarness />);
+
+    // Capture DOM nodes before ticking/typing so we can prove no remount occurs on token switch.
+    boxesBefore = screen.getAllByRole("checkbox");
+    hostInputBefore = screen.getByLabelText(/Type the canonical host name/i) as HTMLInputElement;
 
     // Tick every required acknowledgement and type the canonical host.
-    for (const box of screen.getAllByRole("checkbox")) {
+    for (const box of boxesBefore) {
       await user.click(box);
     }
-    await user.type(screen.getByLabelText(/Type the canonical host name/i), "portal.example.test");
+    await user.type(hostInputBefore, "portal.example.test");
     const submitBtn = screen.getByRole("button", { name: "Schedule factory reset" });
     expect(submitBtn).not.toHaveAttribute("aria-disabled");
 
-    // Refresh to a new preview token: same-render derivation clears boxes, host, and aria-disabled before effects run.
-    rerender(<FirstRenderObserver preview={{ ...previewFixture, previewToken: nextToken }} />);
+    // Switch previewToken inside the same mounted provider tree: same-render derivation clears boxes, host, and aria-disabled before effects run.
+    await user.click(screen.getByRole("button", { name: "Switch preview token" }));
     expect(sawFirstRenderCleared).toBe(true);
+    expect(screen.getByLabelText(/Type the canonical host name/i)).toBe(hostInputBefore);
     await user.click(screen.getByRole("button", { name: "Schedule factory reset" }));
     expect(onConfirm).not.toHaveBeenCalled();
   });
