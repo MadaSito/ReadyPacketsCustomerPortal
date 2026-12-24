@@ -2,7 +2,7 @@
  * Increment 25 (D1–D4, D8.3, B2–B4, B6, B10.1): readiness, current, report, preview, confirm, cancel and the evidence
  * step. Checkpoint-1 scope: no stage deletes anything; `start`, `continue` and `abandon` are not mounted yet.
  */
-import { and, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
+import { and, desc, eq, gte, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -60,7 +60,13 @@ interface Evidence {
 }
 
 /** D5: closed summary of what the evidence step delivered (see `evidenceSummary`). */
-export const EVIDENCE_SUMMARIES = ["independent_delivery", "delivered_not_counted", "no_channel", "pending", "failed"] as const;
+/** LD-25-3: how far back, and how many at a time, the sweep retries an expired notice left "due". */
+const STRANDED_NOTICE_MS = 24 * 60 * 60_000;
+const STRANDED_NOTICE_LIMIT = 10;
+
+export const EVIDENCE_SUMMARIES = [
+  "independent_delivery", "delivered_not_counted", "no_channel", "pending", "not_completed", "failed",
+] as const;
 export type EvidenceSummary = (typeof EVIDENCE_SUMMARIES)[number];
 
 /** M-B: the runner's view of its claim. Every write is a compare-and-set on `version`. */
@@ -255,6 +261,27 @@ export function createFactoryResetService(deps: ModuleDeps) {
    * D3: expiry outside a caller's transaction (reads, the sweep, and before each mutation). One cheap indexed query
    * when nothing is overdue, and nothing else. Returns the number of runs this call expired.
    */
+  /**
+   * LD-25-3: a winner that stopped between its commit and the claim (or whose claim threw) leaves the notice "due".
+   * Only the sweep retries those, through the same compare-and-set claim; bounded to runs that expired in the last
+   * 24 hours, newest first, a few at a time (the `state, id` index; the evidence column is read for those rows only).
+   */
+  async function sendStrandedExpiredNotices(): Promise<void> {
+    const rows = await db.select({ publicId: factoryResetRuns.publicId, evidenceJson: factoryResetRuns.evidenceJson })
+      .from(factoryResetRuns).where(and(
+        eq(factoryResetRuns.state, "expired"), gte(factoryResetRuns.finishedAt, new Date(now().getTime() - STRANDED_NOTICE_MS)),
+      )).orderBy(desc(factoryResetRuns.id)).limit(STRANDED_NOTICE_LIMIT);
+    const due = rows.filter((r) => parseJson<Evidence | null>(r.evidenceJson, null)?.notices?.expired === "due").map((r) => r.publicId);
+    await sendExpiredNotices(due);
+  }
+
+  /** D3 + LD-25-3: the housekeeping sweep: record overdue expiries, then retry notices a stopped winner left due. */
+  async function sweep(): Promise<number> {
+    const expired = await expireNow();
+    await sendStrandedExpiredNotices();
+    return expired;
+  }
+
   async function expireNow(): Promise<number> {
     const [overdue] = await db.select({ id: factoryResetRuns.id }).from(factoryResetRuns).where(and(
       eq(factoryResetRuns.activeSlot, 1), eq(factoryResetRuns.state, "scheduled"), lte(factoryResetRuns.startDeadline, now()),
@@ -283,10 +310,16 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   function effectiveOptionsOf(run: RunRow) {
     const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
-    const backupsStageDone = run.state === "completed" || run.stageIndex > FACTORY_RESET_STAGES.indexOf("backups");
+    const backupsStageDone = run.startedAt !== null
+      && (run.state === "completed" || run.stageIndex > FACTORY_RESET_STAGES.indexOf("backups"));
+    const outcome = backupsOutcomeOf(options, deps.config.installKind, backupsStageDone);
+    // LD-25-4: "to_delete" only while a stage can still run (scheduled, or started and running, paused or failed,
+    // which can be continued). A cancelled, expired, abandoned or never-started failed run will delete nothing more.
+    const mayStillRun = run.state === "scheduled"
+      || (run.startedAt !== null && (run.state === "running" || run.state === "paused" || run.state === "failed"));
     return {
       staff: options.staff === true, configuration: options.configuration === true,
-      backups: backupsOutcomeOf(options, deps.config.installKind, run.startedAt !== null && backupsStageDone),
+      backups: outcome === "to_delete" && !mayStillRun ? "kept" as const : outcome,
     };
   }
 
@@ -305,8 +338,10 @@ export function createFactoryResetService(deps: ModuleDeps) {
    * up recently. `delivered_not_counted`: acknowledged without independent evidence, yet some notice was delivered
    * (to the actor or on a recently changed channel). `no_channel`: acknowledged and nothing was delivered.
    */
-  function evidenceSummary(state: FactoryResetEvidenceState, evidence: Evidence): EvidenceSummary {
-    if (state === "pending") return "pending";
+  function evidenceSummary(state: FactoryResetEvidenceState, evidence: Evidence, runState: FactoryResetRunState): EvidenceSummary {
+    // N-25z: "pending" only on a run that can still proceed; a run that ended (expired, cancelled, abandoned, failed)
+    // while its evidence step was unfinished never completes it.
+    if (state === "pending") return runState === "scheduled" ? "pending" : "not_completed";
     if (state === "failed") return "failed";
     if (state === "sent") return "independent_delivery";
     const delivered = Object.values(evidence.mail).some((o) => o === "accepted") || (evidence.siem ?? []).some((d) => d.status === "delivered");
@@ -377,7 +412,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
         },
         siem: (evidence.siem ?? []).map((d) => ({ destinationName: names.get(d.publicId) ?? "Removed destination", status: d.status })),
         // D5: what was actually delivered, so the page never says "none configured" when notices went out.
-        summary: evidenceSummary(evidenceState as FactoryResetEvidenceState, evidence),
+        summary: evidenceSummary(evidenceState as FactoryResetEvidenceState, evidence, state),
         notCounted: notCountedOf(evidence),
       },
       spool: progress.spool.map((d) => ({
@@ -716,7 +751,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   return {
     /** D3: the housekeeping sweep's entry (factoryReset/index.ts). One cheap query when nothing is overdue. */
-    sweepExpired: expireNow,
+    sweepExpired: sweep,
 
     /** Any full administrator (K3). No counts of personal data. Records an expiry it sees (D3), nothing else. */
     async readiness(principalIn: SessionPrincipal | null) {

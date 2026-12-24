@@ -1322,9 +1322,16 @@ expired notice due. After commit the winner claims the notice by compare-and-set
 administrators as for cancel. Callers: the housekeeping schedule `factory_reset.expiry.sweep` (job type
 `platform.factory_reset.expiry_sweep`, every 5 minutes, routine supersedable class in `jobs/housekeeping.ts`; one
 indexed query when nothing is overdue), every factory reset read (`readiness`, `current`, `report`) and every
-mutation before it acts. A mail failure never undoes the expiry. An attempt interrupted after the claim may lose
-the expiry mail (it is not re-sent, so no duplicate); the audit record, forwarded to SIEM, is the durable notice.
-Start or cancel of an expired run is refused with `RUN_EXPIRED`.
+mutation before it acts. Reads record an expiry they see (it is determined by time, not by the caller); a failure
+to record it there is logged as a warning and never fails the read. A mail failure never undoes the expiry.
+LD-25-3: if the winner stops after its commit but before the claim (or the claim itself fails), the notice stays
+"due"; the sweep, and only the sweep, retries notices still "due" on runs that expired in the last 24 hours (at most
+10 per sweep), through the same compare-and-set claim, so each notice is sent at most once. An attempt interrupted
+after the claim may lose the expiry mail (a "claimed" notice is never re-sent, so no duplicate); the audit record,
+forwarded to SIEM, is the durable notice.
+Start or cancel of an expired run is refused with `RUN_EXPIRED`. N-25ab: when a mutation's own transaction wins the
+expiry and then refuses with `RUN_EXPIRED`, the refusal rolls that expiry back with it: the call writes no audit
+record and sends no mail, and the next sweep or read records the expiry once.
 
 C2 (D3) — `readiness.lastRun`: `{ runId, state, finishedAt }` of the latest finished run, or `null`; returned while
 the gate is held.
@@ -1332,11 +1339,14 @@ the gate is held.
 C3 (D9) — `WINDOW_OPEN` carries `details.windowEndsAt` (ISO 8601 UTC).
 
 C4 (D5) — the run view's `evidence` adds `summary` (`independent_delivery` | `delivered_not_counted` |
-`no_channel` | `pending` | `failed`) and `notCounted { mail, siem }` (deliveries on channels changed in the 24
+`no_channel` | `pending` | `not_completed` | `failed`; N-25z: `pending` only while the run can still proceed, and
+`not_completed` for a run that ended, for example expired under B2.6, while its evidence step was unfinished) and `notCounted { mail, siem }` (deliveries on channels changed in the 24
 hours before confirm, L-I b).
 
 C5 (D12) — the run view and report add `effectiveOptions { staff, configuration, backups }` where `backups` is
-`kept` | `to_delete` | `deleted` | `skipped_docker`; `options` stays the stored request. The completed audit carries
+`kept` | `to_delete` | `deleted` | `skipped_docker`; `options` stays the stored request. LD-25-4: `to_delete` only
+while a stage can still run (`scheduled`, or started and `running`, `paused` or `failed`); a cancelled, expired or
+abandoned run, or one that failed before it started, whose backups stage did not complete reports `kept`. The completed audit carries
 `backups_outcome` (same enum), forwarded by the catalogue entry of `platform.factory_reset.completed`; a value
 outside the enum is withheld by the projection.
 

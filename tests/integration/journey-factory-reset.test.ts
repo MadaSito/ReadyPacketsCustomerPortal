@@ -22,7 +22,8 @@ let admin: ReadyAdmin;
 
 type Preview = { previewToken: string; requiredAcknowledgements: string[]; removed: { category: string; count: number }[];
   evidence: { offBoxEvidence: boolean; otherRecipients: number; siemDestinations: number; independence?: string }; confirmationHost: string };
-type Run = { runId: string; state: string; evidence: { state: string; mail: { sent: number; otherThanActor: number }; siem: { destinationName: string; status: string }[] };
+type Run = { runId: string; state: string; evidence: { state: string; mail: { sent: number; otherThanActor: number }; siem: { destinationName: string; status: string }[];
+    summary: string; notCounted: { mail: number; siem: number } };
   can: { cancel: boolean }; confirmedAt: string; windowEndsAt: string; startDeadline: string; lastReasonCode: string | null };
 
 const NO_OPTIONS = { staff: false, backups: false, configuration: false };
@@ -381,6 +382,9 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     const ok = Browser.ok(await confirm(p2));
     expect(ok.evidence.state).toBe("sent");
     expect(ok.evidence.mail.otherThanActor).toBe(1);
+    // LD-25-5: an older (independent) channel accepted: counted, nothing set aside.
+    expect(ok.evidence.summary).toBe("independent_delivery");
+    expect(ok.evidence.notCounted).toEqual({ mail: 0, siem: 0 });
     await freshStepUp();
     Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: ok.runId }));
     route.mockRestore(); send.mockRestore();
@@ -709,6 +713,9 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
       const run = Browser.ok(await confirm(p));
       expect(run.evidence.state).toBe("none_acknowledged");
       expect(sentTo).toContain(NEW_ADMIN); // still notified
+      // LD-25-5: accepted by an administrator changed in the last 24 hours: delivered, not counted.
+      expect(run.evidence.summary).toBe("delivered_not_counted");
+      expect(run.evidence.notCounted).toEqual({ mail: 1, siem: 0 });
       const confirmed = (await sys.audit({ eventName: "platform.factory_reset.confirmed" })).filter((e) => e.resourcePublicId === run.runId);
       expect(confirmed[0]?.reasonCode).toBe("ONLY_RECENT_CHANNELS");
       expect((confirmed[0]?.attributes as Record<string, unknown>)?.evidence_independent).toBe(false);
@@ -726,6 +733,19 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
       const p2 = await preview();
       expect(p2.evidence).toMatchObject({ siemDestinations: 1, independence: "only_recent_channels" });
       expect(p2.requiredAcknowledgements).toContain("no_off_box_evidence");
+      // LD-25-5: that recent destination delivers: delivered, not counted (SIEM side).
+      const transmit = vi.spyOn(sys.container.services.siem, "transmitNow").mockResolvedValue(
+        [{ publicId: NEW_DEST, status: "delivered" }] as unknown as Awaited<ReturnType<typeof sys.container.services.siem.transmitNow>>);
+      try {
+        await freshStepUp();
+        const recentSiem = Browser.ok(await confirm(p2));
+        expect(recentSiem.evidence.summary).toBe("delivered_not_counted");
+        expect(recentSiem.evidence.notCounted).toEqual({ mail: 0, siem: 1 });
+        await freshStepUp();
+        Browser.ok(await admin.browser.mutate("factoryReset.cancel", { runId: recentSiem.runId }));
+      } finally {
+        transmit.mockRestore();
+      }
       // (3) Older than 24 hours, the same destination is independent.
       sys.clock.advance(25 * 3_600_000);
       await signInAgain();
