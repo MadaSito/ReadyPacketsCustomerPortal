@@ -771,6 +771,7 @@ describe("increment 26 (W4): phase question templates runtime", () => {
         updatedAt: now,
       });
 
+      const auditsBeforeRace = h.audit.events.length;
       const [raceA, raceB] = await Promise.all([
         t.db.transaction((tx) =>
           applyPhaseTemplatesInTx(
@@ -787,13 +788,70 @@ describe("increment 26 (W4): phase question templates runtime", () => {
           ),
         ),
       ]);
-      expect(raceA.applied + raceB.applied).toBe(2);
-      expect(raceA.skipped + raceB.skipped).toBe(2);
+      // LD-26-1: order-row FOR UPDATE lock serializes both transactions deterministically without InnoDB 1213 deadlock.
+      const sortedRace = [raceA, raceB].sort((a, b) => b.applied - a.applied);
+      expect(sortedRace).toEqual([
+        { applied: 2, skipped: 0 },
+        { applied: 0, skipped: 2 },
+      ]);
       const raceRows = await t.db
         .select()
         .from(orderQuestions)
         .where(and(eq(orderQuestions.orderId, order2!.id), eq(orderQuestions.stageKey, stage0Key)));
       expect(raceRows).toHaveLength(2);
+      const raceAudits = h.audit.events
+        .slice(auditsBeforeRace)
+        .filter((e) => e.eventName === "order.questions.phase_applied" && e.resource?.publicId === order2PublicId);
+      expect(raceAudits).toHaveLength(1);
+
+      // LD-26-1 third case: prove applyPhaseTemplatesInTx acquires the orders row FOR UPDATE lock.
+      let releaseHolder!: () => void;
+      const holderReady = new Promise<void>((resolve) => {
+        // resolved inside the holder transaction after FOR UPDATE succeeds
+        releaseHolder = resolve;
+      });
+      let commitHolder!: () => void;
+      const waitForCommit = new Promise<void>((resolve) => {
+        commitHolder = resolve;
+      });
+      const holderTx = t.db.transaction(async (lockTx) => {
+        await lockTx.select({ id: orders.id }).from(orders).where(eq(orders.id, order2!.id)).limit(1).for("update");
+        releaseHolder();
+        await waitForCommit;
+      });
+      await holderReady;
+
+      let blockedResolved = false;
+      const blockedCall = t.db
+        .transaction((tx) =>
+          applyPhaseTemplatesInTx(
+            tx,
+            { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
+            { orderId: order2!.id, orderPublicId: order2PublicId, bound, statusKey: stage0Status, lockState: "none", trigger: "reopen", canceled: false },
+          ),
+        )
+        .then((res) => {
+          blockedResolved = true;
+          return res;
+        });
+
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(blockedResolved).toBe(false);
+      commitHolder();
+      await holderTx;
+      const afterUnlock = await blockedCall;
+      expect(afterUnlock).toEqual({ applied: 0, skipped: 2 });
+
+      // Vanished order fails with ORDER_NOT_FOUND rather than returning silently.
+      await expect(
+        t.db.transaction((tx) =>
+          applyPhaseTemplatesInTx(
+            tx,
+            { crypto: h.deps.crypto, clock: h.deps.clock, audit: h.deps.audit },
+            { orderId: 999_999_999, orderPublicId: ulid(), bound, statusKey: stage0Status, lockState: "none", trigger: "reopen", canceled: false },
+          ),
+        ),
+      ).rejects.toMatchObject({ code: "NOT_FOUND", reasonCode: "ORDER_NOT_FOUND" });
     } finally {
       await t.cleanup();
     }
