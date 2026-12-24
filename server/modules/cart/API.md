@@ -1,6 +1,6 @@
 # Cart & Checkout Module API (Increments 04–09)
 
-Owner: `recovery_ops_engineer` (`server/modules/cart/**`, `client/src/features/cart/**`).
+Owner: recovery ops maintainer (`server/modules/cart/**`, `client/src/features/cart/**`).
 Import types from `server/modules/cart/index.ts`; reach the runtime instance at call time via `deps.services.cart`.
 
 ## 1. Architecture & Security Invariants (ADR 0035, ADR 0043, ADR 0044, Increment 06 D3/D5/D14)

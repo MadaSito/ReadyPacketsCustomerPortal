@@ -2,7 +2,7 @@
 
 Record for the increment 10 contract (D2.8). Scope: D1 (status colours) and D2 (policy acknowledgement on a phase) on `feat/increment-10`.
 
-**Method.** A source review by http_security_engineer, in several rounds, with findings sent to the owning engineers and to `/root`. It was not a penetration test. The reviewer read source and tests and did not run the application. **Outcome (reported by /root):** CLEAR at `76a447f`.
+**Method.** A source review by HTTP security maintainer, in several rounds, with findings sent to the owning engineers and to `/root`. It was not a penetration test. The reviewer read source and tests and did not run the application. **Outcome (reported by /root):** CLEAR at `76a447f`.
 
 ## Binding rules checked
 

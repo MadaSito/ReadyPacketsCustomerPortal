@@ -1,6 +1,6 @@
 # Trash Module (`server/modules/trash`)
 
-Owner: `recovery_ops_engineer` (Increment 09, Decision D2 & D2.8).
+Owner: recovery ops maintainer (Increment 09, Decision D2 & D2.8).
 
 ## Responsibilities
 - Participant registry (`TrashRegistry` / `TrashParticipant` in `./ports.ts`).

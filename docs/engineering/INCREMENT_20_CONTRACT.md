@@ -5,15 +5,15 @@
 **Baseline.** Investigated against main 03d72307 (read-only).
 
 **Owners.**
-- Design and jobs server side (`server/modules/jobs/**` and the handlers' registration flags): assurance_builder.
-- UI: client_builder.
-- Deploy scripts, UPGRADE.md, other docs and the PR: delivery_builder.
-- SIEM catalogue: observability_builder.
-- Design and code review: mfa_security_reviewer.
+- Design and jobs server side (`server/modules/jobs/**` and the handlers' registration flags): assurance maintainer.
+- UI: client maintainer.
+- Deploy scripts, UPGRADE.md, other docs and the PR: delivery maintainer.
+- SIEM catalogue: observability maintainer.
+- Design and code review: security reviewer.
 
 **Gate.** No feature code until the design verdict has no open High or Medium, and the lead's GO.
 
-**Amendment 1 (2026-12-11, about 04:05 EST).** This folds in, in one commit, the lead's rulings (Q1-Q6, challenges 1-3), the reviewer's M1 fix as chosen by the lead and confirmed by the reviewer with five binding conditions (R9a, R12, R14), the reviewer's lows L1-L6 and delivery_builder's deploy points. Section D (the bulk backlog action) is DROPPED. Section L records the challenge answers with evidence.
+**Amendment 1 (2026-12-11, about 04:05 EST).** This folds in, in one commit, the lead's rulings (Q1-Q6, challenges 1-3), the reviewer's M1 fix as chosen by the lead and confirmed by the reviewer with five binding conditions (R9a, R12, R14), the reviewer's lows L1-L6 and delivery maintainer's deploy points. Section D (the bulk backlog action) is DROPPED. Section L records the challenge answers with evidence.
 
 **Data.** Synthetic examples only.
 
@@ -110,7 +110,7 @@ R3. Nothing that is interrupted is replayed. No job type's retry-safety flag cha
 
 R4. There is no command-line tool, no automatic maintenance switch and no gate bypass. `--yes` keeps its meaning.
 
-## C. Superseded settlement (server, assurance_builder)
+## C. Superseded settlement (server, assurance maintainer)
 
 ### The allow-list
 
@@ -242,14 +242,14 @@ R10a. **SIEM keys (L6), closed or numeric.** Both new events, and the R12 events
 - `slot_epoch_s`, `attempt`, `superseded_count`, `streak_length`: numeric. `slot_epoch_s` is a new key, because the existing local `schedule_slot` attribute (queue.ts:88-89) is an ISO string and keys are global. The existing `jobAudit` attributes are not changed.
 - No payload, no error text, no IDs other than the standard job resource.
 
-observability_builder adds the events and keys to the SIEM catalogue (`server/modules/siem/projection.ts`).
+Observability maintainer adds the events and keys to the SIEM catalogue (`server/modules/siem/projection.ts`).
 
 R11. **Fencing (L5).** This changes no fencing or lease rule. Not every handler re-checks ownership. Some do, with `job.assertStillOwned(tx)` and the fencing token (for example the sweep at offsite.ts); others commit database work without re-checking. In both cases, a process whose lease was reaped can still finish committed database work, whether the row becomes unknown or superseded. An unknown row never blocks the next slot (`scheduleTick` checks only the slot's own row), so superseding adds no overlap that does not exist today. All listed handlers are idempotent, so an overlap with the next slot is harmless. That is the reason they qualify.
 
 R12. **Attention after 3 non-completed slots (Q4, mandatory; answers challenge 3).**
 - **Mandatory (reviewer condition 4).** It counts superseded, failed and unknown slots alike. That is what catches a held chain-head lock that repeats 1205 every slot.
 - **Trigger.** When a slot row of an allow-listed schedule settles as non-completed (superseded, other `failed`, or `unknown`), a check (see N1 below for where it runs) reads the newest 3 slot rows of that schedule name through the unique index. If all 3 are settled non-completed and the streak has just reached length 3, it writes `job.schedule.not_completing` at ERROR severity (outcome `failed`, keys from R10a plus `streak_length`). This applies to every reason, including a `ChainKeyMismatchError` unknown, which adds a signal instead of removing one.
-- **Where it shows.** The attention item is derived, not stored: `jobs.admin.scheduleAttention` (capability `jobs.read`) returns, for each allow-listed schedule whose newest 3 settled slot rows are all non-completed, `{ scheduleName, jobType, streakLength, since, lastReasonCode }`. That is at most 10 schedules times 3 rows, read through the unique index, with no new table. client_builder shows it:
+- **Where it shows.** The attention item is derived, not stored: `jobs.admin.scheduleAttention` (capability `jobs.read`) returns, for each allow-listed schedule whose newest 3 settled slot rows are all non-completed, `{ scheduleName, jobType, streakLength, since, lastReasonCode }`. That is at most 10 schedules times 3 rows, read through the unique index, with no new table. Client maintainer shows it:
   - as a callout at the top of /admin/jobs;
   - as the same callout on /admin/maintenance.
   The ERROR SIEM event reaches external monitoring.
@@ -322,7 +322,7 @@ It shows type names and counts only, from `SELECT type, COUNT(*) … GROUP BY ty
 
 **Sanitising (reviewer L4).** `upgrade.sh` uses `mysql --raw`, so the per-type query selects `type` only where `type REGEXP '^[a-z0-9_.]{1,64}$'`. Rows with any other type are counted on one line, `(unrecognised type): N`. The total in the refusal line stays the full count.
 
-## F. Upgrade path (deploy/, delivery_builder implements)
+## F. Upgrade path (deploy/, delivery maintainer implements)
 
 R21. **Check before the build as well as after.** `upgrade.sh` runs the unknown-jobs check (with the R20 per-type lines) BEFORE `build_release`, so the operator learns about it before a long build. The existing check after the build (:136-138) and the check after the stop (:198-200) stay. The message and refusal are identical; nothing is weakened.
 
@@ -376,7 +376,7 @@ R24. **CI**, in the existing native-install workflow, on a real systemd runner:
 
 No existing gate or confirmation is removed or relaxed.
 
-R25. **UPGRADE.md** (delivery_builder). A new first step, before running `upgrade.sh`:
+R25. **UPGRADE.md** (delivery maintainer). A new first step, before running `upgrade.sh`:
 
 > **Start maintenance before you run the upgrade.** Open Administration → Maintenance, click "Start maintenance", and wait until Drain status reads "Queue drained". The upgrade builds the new release before it stops anything. On a small server the build can slow the database and the background worker enough that scheduled jobs are interrupted. With maintenance on, no background job runs during the build, so none can be interrupted.
 
@@ -386,7 +386,7 @@ Also:
 - Known limit (Q3): the audit retention history can show an interrupted run as "running"; that is out of scope for this increment.
 - A note explains "swap: 0B" (R23).
 
-## G. Exact UI strings (client_builder)
+## G. Exact UI strings (client maintainer)
 
 The bulk panel is dropped with section D. Remaining UI:
 

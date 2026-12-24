@@ -59,7 +59,7 @@ Evidence classes: **automated-test** (a named test asserts it), **manual-check**
 | `getProductionScope`: sorted packets, other items counted, caller tx honoured, null when missing | automated-test | packets.test › … › quotes the bundle hint … |
 | Disabled rule ⇒ no discount, `bundle: null` | automated-test | packets.test › … › disabled rule … |
 | Packet wizard (picker, server-quoted totals, review discount, quantity-1 items), packet rule error message, order detail packet terms and discount, admin packet fields and bundle rule dialog | automated-test (jsdom + axe) | orders.test.tsx › new order wizard › packet catalog … ; increment 02 display › … |
-| Portable v3 fields round trip through the portable module | not-verified here (collectors are owned by portable_ops_engineer) | — |
+| Portable v3 fields round trip through the portable module | not-verified here (collectors are owned by portable ops maintainer) | — |
 | Customer and console UI renders loading/empty/error states, no built-in catalog, wizard submits once with idempotency key, tab-from-URL, staff-only tabs hidden from customers, transition requires note, reassign requires typed reference, price input validated | automated-test (jsdom) | client/src/features/orders/orders.test.tsx (30 tests) |
 | No axe violations per page family (list, detail, admin list, catalog, workflows, widget) | automated-test (jsdom + axe; colour contrast not evaluable in jsdom) | orders.test.tsx › "… without axe violations" |
 | Real browser, assistive technology, 320–1920 px layouts | not-verified | — |
@@ -72,7 +72,7 @@ Evidence classes: **automated-test** (a named test asserts it), **manual-check**
 
 ## Increment 03 — workflow designer
 
-Server tests use a test database with fake identity, audit, files and engagement adapters (not the real identity module). Counts are as run by orders_engineer at commits bc092eb, e19a222 and 039ce05, one file at a time.
+Server tests use a test database with fake identity, audit, files and engagement adapters (not the real identity module). Counts are as run by orders maintainer at commits bc092eb, e19a222 and 039ce05, one file at a time.
 
 | Requirement | Evidence | Where |
 | --- | --- | --- |
@@ -92,7 +92,7 @@ Not verified here: the real identity module's step-up and actor re-validation (i
 
 ## Increment 04 — workflow rules, phase locks, console order actions (package A + item 13)
 
-Run by orders_engineer one file at a time on `feat/increment-04`. The server suites use the test database with migration 0003 (provisional, 4961345). Identity, audit, files and notifications are fake adapters, not the real modules. The client suites use jsdom with a fake tRPC proxy and axe-core. Colour contrast is not checked in jsdom.
+Run by orders maintainer one file at a time on `feat/increment-04`. The server suites use the test database with migration 0003 (provisional, 4961345). Identity, audit, files and notifications are fake adapters, not the real modules. The client suites use jsdom with a fake tRPC proxy and axe-core. Colour contrast is not checked in jsdom.
 
 | Requirement | Evidence | Where |
 | --- | --- | --- |
@@ -155,9 +155,9 @@ Not checked here: a real browser (RouteTabs overflow and select below 480 px, fo
 
 Run: `scripts/dev/test.sh` per file (above), `scripts/dev/tc.sh` (no errors under `orders/`; errors at the time were in other packages' in-progress files), ESLint on all changed paths.
 
-Tested only against fakes: the promotions port (real module is audit_engineer's); the compliance `orderPaymentExposureInTx` port (real implementation with `providerAttemptEver` in 97f2178, using `FOR SHARE NOWAIT` that fails closed; orders tests use a fake exposure port, and the end-to-end cancel → compliance → release path has not been run here); the real `guardAttempt` (siem_engineer); `compliance.listPublishedPolicies` for policy mapping.
+Tested only against fakes: the promotions port (real module is audit maintainer's); the compliance `orderPaymentExposureInTx` port (real implementation with `providerAttemptEver` in 97f2178, using `FOR SHARE NOWAIT` that fails closed; orders tests use a fake exposure port, and the end-to-end cancel → compliance → release path has not been run here); the real `guardAttempt` (SIEM maintainer); `compliance.listPublishedPolicies` for policy mapping.
 
-Not verified: real concurrent redemptions across connections; the HTTP body cap for transfer procedures; a real browser (320 px, zoom, dark mode contrast, screen-reader reading of the announcement); the transfer UI (files_engineer).
+Not verified: real concurrent redemptions across connections; the HTTP body cap for transfer procedures; a real browser (320 px, zoom, dark mode contrast, screen-reader reading of the announcement); the transfer UI (files maintainer).
 
 ## Increment 06 — D8 customer tasks, D10 transfer default, D14 order agreement gate
 

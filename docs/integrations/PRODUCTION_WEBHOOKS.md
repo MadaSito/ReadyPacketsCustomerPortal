@@ -1,6 +1,6 @@
 # ReadyPackets Production Pipeline Webhooks (`P101`, `P201`, Optional `P301` & `P401`)
 
-Owner: `integrations_engineer` (`server/modules/integrations/production/**`, `server/modules/integrations/egress.ts`, `server/modules/integrations/settings.ts`, `server/modules/integrations/schema.ts`, `client/src/features/integrations/routes.tsx`; admin/order UI in `client/src/features/integrations/production/**` owned by `siem_engineer`).
+Owner: integrations maintainer (`server/modules/integrations/production/**`, `server/modules/integrations/egress.ts`, `server/modules/integrations/settings.ts`, `server/modules/integrations/schema.ts`, `client/src/features/integrations/routes.tsx`; admin/order UI in `client/src/features/integrations/production/**` owned by SIEM maintainer).
 
 This document specifies the outbound production pipeline integration implemented in Increment 02 (`docs/engineering/INCREMENT_02_CONTRACT.md` §D) and extended in Increment 04 Part B (`docs/engineering/INCREMENT_04_PART_B.md` Decision B4) against the authoritative source documents:
 - `docs/source-specs/increment-02/P101_Order_Creation_Webhook_Reference.md`

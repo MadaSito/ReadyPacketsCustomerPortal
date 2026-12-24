@@ -42,6 +42,6 @@ scripts/dev/tc.sh
 - A real statement timeout on a slow query, timing across replicas, and memory use of a 100,000-row export.
 - The `receipts` dataset against data.
 - The purge job execution (only the job name is checked).
-- The client (engagement_engineer) and the mounted container and root router (owned by /root).
+- The client (engagement maintainer) and the mounted container and root router (owned by /root).
 - Accessibility of the report screens (client scope).
 - Old-setting parse: not applicable, since the module adds no settings.

@@ -1,7 +1,7 @@
 # Compliance module — Policies, Intake & Billing Evidence API (v1)
 
-Owner: `compliance_engineer` (`server/modules/compliance/**`, `client/src/features/compliance/routes.tsx`, `client/src/features/compliance/shared.tsx`).
-UI split: `files_engineer` owns `client/src/features/compliance/customer/**`; `orders_engineer` owns `client/src/features/compliance/admin/**`.
+Owner: compliance maintainer (`server/modules/compliance/**`, `client/src/features/compliance/routes.tsx`, `client/src/features/compliance/shared.tsx`).
+UI split: files maintainer owns `client/src/features/compliance/customer/**`; orders maintainer owns `client/src/features/compliance/admin/**`.
 Import types from `server/modules/compliance/index.ts`; reach the instance at call time via `deps.services.compliance`.
 
 ## 1. Cross-module service interface (`ComplianceModule`)
@@ -97,7 +97,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   ): Promise<{ recorded: number }>;
 
   /**
-   * Disabled-scaffold hook for `integrations_engineer` (verified Stripe webhook receipt).
+   * Disabled-scaffold hook for integrations maintainer (verified Stripe webhook receipt).
    * Per integrator security decision, `PROVIDER_LEDGER_BOOKING_ENABLED === false` (compile-time constant):
    * signed provider events are durably deduplicated in `compliance_provider_events` and audited
    * (`invoice.provider_event.scaffold_recorded`, outcome `refused`, reason `PROVIDER_LEDGER_DISABLED_IN_RELEASE`),
@@ -106,7 +106,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   recordProviderPayment(input: RecordProviderPaymentInput): Promise<RecordProviderPaymentResult>;
 
   /**
-   * Read-only snapshot hook for `portable_ops_engineer`.
+   * Read-only snapshot hook for portable ops maintainer.
    * Enumerates safe, non-executable historical evidence for authorized `orderIds` (order publicIds), cursor-paginated by `after`.
    */
   portableEvidence(
@@ -118,7 +118,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   ): Promise<PortableComplianceEvidenceBatch>;
 
   /**
-   * Import hook for `portable_ops_engineer`.
+   * Import hook for portable ops maintainer.
    * Stores historical policy versions/acceptances, intake definitions/submissions, and invoices/payments/refunds with `origin = "import"`
    * and explicit `(importId, sourceInstallationId, sourcePublicId)` provenance. Never fabricates local active consent.
    */
@@ -127,7 +127,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   /* ---- Increment 04 ports (Cart, Payments, Referrals, Public API v1) ---- */
 
   /**
-   * Server-side tax quote helper for `cart` (`recovery_ops_engineer`).
+   * Server-side tax quote helper for `cart` (recovery ops maintainer).
    * Reads `compliance.invoices.default_tax_rate_bps` (integer 0..5000 bps, default 0) inside `tx` and computes
    * half-up integer minor units on `Math.max(0, subtotalAfterDiscountMinor)`.
    */
@@ -142,7 +142,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   ): Promise<{ taxRateBps: number; taxMinor: number }>;
 
   /**
-   * Atomic customer-checkout invoice port for `cart` (`recovery_ops_engineer`).
+   * Atomic customer-checkout invoice port for `cart` (recovery ops maintainer).
    * Runs inside `cart`'s transaction (`tx`): verifies `principal` owns `orderPublicId`, computes integer line/tax/total
    * math, allocates the sequential invoice number, inserts an `issued` invoice + lines, records durable `invoice.created`
    * and `invoice.issued` events in `tx`, and returns the issued invoice summary ready for `payments.startCheckout`.
@@ -181,7 +181,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   }>;
 
   /**
-   * Checkout policy-acceptance hook for `cart` (`recovery_ops_engineer`).
+   * Checkout policy-acceptance hook for `cart` (recovery ops maintainer).
    * Records `portal_checkbox` or `typed_signature` acceptances bound to `orderId`/`orderPublicId` inside `tx`.
    */
   recordCheckoutAcceptances(
@@ -225,7 +225,7 @@ export interface ComplianceModule extends ModuleLifecycle {
   }>;
 
   /**
-   * In-transaction listener registration for `referrals` (`siem_engineer`, Package G).
+   * In-transaction listener registration for `referrals` (SIEM maintainer, Package G).
    * Invoked inside `tx` whenever an invoice transitions from unpaid (`status !== "paid"`) to `"paid"` (both manual
    * staff payment and verified Stripe/Square online payment).
    */
@@ -644,8 +644,8 @@ export interface AcceptanceLogExportResult {
 
 ### 10.2 D12 Document Import & D14 Order Agreement (MNDA) Admin Card + Shared Gate
 
-- `CreatePolicyDialog` (`PoliciesAdminPage.tsx`) and `DraftDialog` (`PolicyDetailPage.tsx`) mount `DocumentImportButton` (`integrations_engineer`) to fill `safe_markdown` draft text without auto-publishing; all client and server surfaces are designed and tested against WCAG 2.2 AA.
-- `PoliciesAdminPage.tsx` mounts `#order-agreement` (`OrderAgreementCard`) reading/updating `orders.admin.agreementGate.{get,update}` (`orders_engineer`) with step-up MFA challenge when disabling an active gate (`expectedEnabled`).
+- `CreatePolicyDialog` (`PoliciesAdminPage.tsx`) and `DraftDialog` (`PolicyDetailPage.tsx`) mount `DocumentImportButton` (integrations maintainer) to fill `safe_markdown` draft text without auto-publishing; all client and server surfaces are designed and tested against WCAG 2.2 AA.
+- `PoliciesAdminPage.tsx` mounts `#order-agreement` (`OrderAgreementCard`) reading/updating `orders.admin.agreementGate.{get,update}` (orders maintainer) with step-up MFA challenge when disabling an active gate (`expectedEnabled`).
 - Shared client agreement gate (`client/src/lib/agreementGate/{index.ts,AgreementDialog.tsx}`) exports `agreementStatus`, `useAgreementStatus`, `extractAgreementRequiredDetails`, and `AgreementDialog` for `cart`, `orders`, and `files`.
 
 ### 10.3 D15 Payment Receipts, Refund Notes & Company Billing Profile
@@ -775,7 +775,7 @@ export interface AcceptanceLogExportResult {
 
 `policies.manage` is in `STEP_UP_CAPABILITIES`, so `publishVersion` already needs a fresh step-up at the router and live inside the transaction. No code change was needed. `publishStepUp.test.ts` proves that a stale or missing step-up is refused and audited, and that nothing is published.
 
-### 15.4 Stamped accepted copies (R25-R28, identity_builder)
+### 15.4 Stamped accepted copies (R25-R28, identity maintainer)
 
 - **Flag**: `createDocument` takes an optional `stampAcceptedCopy: boolean` (default `false`). `updateDocument` takes an optional `stampAcceptedCopy`, and omitting it keeps the stored value. `listDocuments` and `getDocument` return `stampAcceptedCopy` (the stored flag) and `stampedByAgreementGate`. `stampedByAgreementGate` is true while `orders.agreement_gate` is enabled on this document, and copies are then made whatever the flag says (S28).
 - **Rule**: a copy is written when the flag is on OR the document is the enabled agreement-gate policy at acceptance time. It is written for a NEW portal `policy_acceptances` row and for a typed-signature upgrade of an existing portal row (a new signing event), at both sites: `accept` / registration / checkout through `acceptPolicyInTx`, and the welcome wizard through `acceptOnboardingInTx`. It is written in the same transaction, and if the copy fails, the acceptance (or upgrade) fails. Replays, portable imports and per-order acknowledgements (`order_policy_acceptances`) get no copy (LA4/L11). Nothing is backfilled.

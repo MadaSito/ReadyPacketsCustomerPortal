@@ -248,7 +248,7 @@ Migration `0005_increment_05` is additive. It adds eight tables: one workflow im
 
 ## Increment 07 and migration `0007`
 
-<!-- platform_engineer with http_security_engineer. Counts from /root at f4fa798; lead QA 2026-11-25. A reverse proxy with TLS on a VPS and the Docker image build were not verifiable in the QA environment. -->
+<!-- platform maintainer with HTTP security maintainer. Counts from /root at f4fa798; lead QA 2026-11-25. A reverse proxy with TLS on a VPS and the Docker image build were not verifiable in the QA environment. -->
 
 `0007_increment_07` is additive: new tables, nullable columns or columns with defaults, new indexes and enum widening. It drops and renames nothing. Seeding and backfill run in code at start-up and are idempotent; the migration contains no data SQL. It has 16 new tables, 40 new columns on 11 existing tables and one widened enum (`payment_webhook_events.status`) in 96 statements, with no `DROP`. Reported by /root at `f4fa798`: it applied cleanly on a copy of an increment 06 database (189 → 205 tables, 8 migrations), and existing orders got `payment_state = not_required` and `attention = none`. The schema is frozen for increment 07; any further change would need `0008`.
 
@@ -387,7 +387,7 @@ drill ends, not by the reset. The upgrade refusal itself takes no backup and del
 
 ## Increment 26: migration `0022`
 
-<!-- delivery_builder: facts from migrations/0022_increment_26.sql, shared/workflowStages.ts, shared/orderStageFileSync.ts, server/modules/orders/questions.ts and workflowTransfer.ts, and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73. Final head and verification: see STATUS.md (increment 26). -->
+<!-- Facts from migrations/0022_increment_26.sql, shared/workflowStages.ts, shared/orderStageFileSync.ts, server/modules/orders/questions.ts and workflowTransfer.ts, and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73. Final head and verification: see STATUS.md (increment 26). -->
 
 Increment 26 adds one additive migration, `0022_increment_26`, to the `order_questions` table:
 
@@ -413,7 +413,7 @@ What changes for administrators after the upgrade:
 
 ## Increment 24: migration `0021`
 
-<!-- delivery_builder: facts from migrations/0021_increment_24.sql and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1 with "Deviations and clarifications") on feat/increment-24-portable-selection-config. Final head and verification: see STATUS.md (increment 24). -->
+<!-- Facts from migrations/0021_increment_24.sql and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1 with "Deviations and clarifications") on feat/increment-24-portable-selection-config. Final head and verification: see STATUS.md (increment 24). -->
 
 Increment 24 adds one additive migration, `0021_increment_24`. It appends the value `records` to
 `portable_exports.selection` and changes nothing else. After the upgrade, 22 migrations are applied (`0000` to
@@ -438,7 +438,7 @@ What changes for administrators after the upgrade:
 
 ## Increment 23: migration `0020`
 
-<!-- delivery_builder: facts from feat/increment-23-mfa-self-choice (migrations/0020_increment_23.sql, server/modules/identity/mfaMethod.ts, settings.ts, server/modules/assurance/factors.ts, methodChange.ts, server/modules/siem/catalogue.ts, client/src/features/platform/pages/SignInVerificationPage.tsx) and docs/engineering/INCREMENT_23_CONTRACT.md. Final head and verification: see STATUS.md (increment 23). -->
+<!-- Facts from feat/increment-23-mfa-self-choice (migrations/0020_increment_23.sql, server/modules/identity/mfaMethod.ts, settings.ts, server/modules/assurance/factors.ts, methodChange.ts, server/modules/siem/catalogue.ts, client/src/features/platform/pages/SignInVerificationPage.tsx) and docs/engineering/INCREMENT_23_CONTRACT.md. Final head and verification: see STATUS.md (increment 23). -->
 
 **Nothing changes for anyone until an administrator opts in** on **Settings** → **Sign-in verification**. After the
 upgrade every account signs in exactly as before.
@@ -505,7 +505,7 @@ Increment 23 lets customers choose their sign-in verification method at first si
 
 ## Increment 22: no migration
 
-<!-- delivery_builder: facts from feat/increment-22-bulk-reconcile at 29f203dc (server/modules/jobs/admin.ts, router.ts, queue.ts, API.md, server/modules/siem/catalogue.ts, client/src/features/jobs/**, package.json) and docs/engineering/INCREMENT_22_CONTRACT.md. -->
+<!-- Facts from feat/increment-22-bulk-reconcile at 29f203dc (server/modules/jobs/admin.ts, router.ts, queue.ts, API.md, server/modules/siem/catalogue.ts, client/src/features/jobs/**, package.json) and docs/engineering/INCREMENT_22_CONTRACT.md. -->
 
 **Upgrading TO increment 22: the first upgrade still uses the one-by-one path.** The unknown-jobs check runs while the
 old release is still live, and the old release has no bulk action. If the refusal appears, record the reconciliations
@@ -554,7 +554,7 @@ each job. It has **no database migration and no schema change**: 20 migrations s
 
 ## Increment 21: migrations `0017`, `0018` and `0019`
 
-<!-- delivery_builder: facts from feat/increment-21-policies-order-flow (migrations/0017-0019, server/modules/orders/*, files/*, compliance/*, opsAlerts/schema.ts, platform/settings.ts, shared/customerNav.ts) and docs/engineering/INCREMENT_21_CONTRACT.md. -->
+<!-- Facts from feat/increment-21-policies-order-flow (migrations/0017-0019, server/modules/orders/*, files/*, compliance/*, opsAlerts/schema.ts, platform/settings.ts, shared/customerNav.ts) and docs/engineering/INCREMENT_21_CONTRACT.md. -->
 
 **Orders already in progress: read this first.** From increment 21 a customer can no longer move an order out of a phase
 that your team reviews until the team has accepted the submission. Before, a customer could sometimes move such an order
@@ -656,7 +656,7 @@ Sections 2–5 are unchanged. After the upgrade:
 
 ## Increment 20: no migration
 
-<!-- delivery_builder: facts from feat/increment-20-job-interruptions at 0e3a6e5a (deploy/upgrade.sh, deploy/lib.sh, server/modules/jobs/housekeeping.ts, queue.ts, admin.ts, server/modules/siem/catalogue.ts, server/modules/audit/envelope.ts, client/src/features/jobs/**) and docs/engineering/INCREMENT_20_CONTRACT.md. -->
+<!-- Facts from feat/increment-20-job-interruptions at 0e3a6e5a (deploy/upgrade.sh, deploy/lib.sh, server/modules/jobs/housekeeping.ts, queue.ts, admin.ts, server/modules/siem/catalogue.ts, server/modules/audit/envelope.ts, client/src/features/jobs/**) and docs/engineering/INCREMENT_20_CONTRACT.md. -->
 
 Increment 20 stops interrupted scheduled housekeeping jobs from blocking the next upgrade, and makes the upgrade
 safer on small servers. It has **no database migration and no schema change**: 17 migrations stay applied (`0000` to
@@ -721,7 +721,7 @@ safer on small servers. It has **no database migration and no schema change**: 1
 
 ## Increment 19: no migration
 
-<!-- delivery_builder: facts from feat/increment-19-sharepoint-folder-link at c640293d (server/modules/storage/orderFolderLinks.ts, shared/workflowStages.ts, server/modules/orders/stages.ts, stageRuntime.ts; client/src/features/storage/OrderSharePointFolderLink.tsx). -->
+<!-- Facts from feat/increment-19-sharepoint-folder-link at c640293d (server/modules/storage/orderFolderLinks.ts, shared/workflowStages.ts, server/modules/orders/stages.ts, stageRuntime.ts; client/src/features/storage/OrderSharePointFolderLink.tsx). -->
 
 Increment 19 adds an **Open SharePoint folder** link for staff and administrators on the order page and fixes the step
 order of older-format workflows. It has **no database migration**: 17 migrations stay applied (`0000` to `0016`).
@@ -753,7 +753,7 @@ order of older-format workflows. It has **no database migration**: 17 migrations
 
 ## Increment 18 and migration `0016`
 
-<!-- delivery_builder: migration read from migrations/0016_increment_18.sql (d83907e0) at 438cd069. -->
+<!-- Migration read from migrations/0016_increment_18.sql (d83907e0) at 438cd069. -->
 
 Increment 18 changes the order flow for customers, lets customers remove their own files before they submit a phase,
 and changes the SharePoint and OneDrive folder names for new orders. It has **one database migration**,
@@ -799,7 +799,7 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
 
 - **Rollback** (not tested). The supported install is single-node; there is no rolling or mixed-version mode. Don't
   drop the new columns or table by hand; increment 17 ignores them.
-  <!-- delivery_builder: wording agreed with identity_builder (2026-12-10, 8:14 PM EST); order checked against deploy/upgrade.sh lines 237-242 and the exit trap (lines 172-182) at 8b922a92. -->
+  <!-- Wording agreed with identity maintainer (2026-12-10, 8:14 PM EST); order checked against deploy/upgrade.sh lines 237-242 and the exit trap (lines 172-182) at 8b922a92. -->
   - **What the script does on failure.** `deploy/upgrade.sh` never rolls back by itself.
     - If it stops at or before `BACKUP-VERIFIED`, no migration has run and the old release is still current. Follow
       the [section 6](#6-recovery-if-an-upgrade-stops-mid-way) row for the question or message where it stopped.
@@ -821,7 +821,7 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
 
 ### After upgrading to increment 18
 
-<!-- delivery_builder: labels read from client/src/features/orders/pages/AdminWorkflowsPage.tsx and workflows/PublishDraftDialog.tsx, rules from server/modules/orders/stageStartup.ts, workflows.ts, files/index.ts and storage/index.ts at 8f1464c6. -->
+<!-- Labels read from client/src/features/orders/pages/AdminWorkflowsPage.tsx and workflows/PublishDraftDialog.tsx, rules from server/modules/orders/stageStartup.ts, workflows.ts, files/index.ts and storage/index.ts at 8f1464c6. -->
 
 If the upgrade applied ([Did the upgrade apply?](#did-the-upgrade-apply)) but customers see no change, check which
 workflow their orders use. **Remove**, the new step order in a phase and the customer-ID-only order folders for phase
@@ -843,7 +843,7 @@ file sync apply only to orders on a **phases workflow** (format 3).
 
 ## Increment 17 and migration `0015`
 
-<!-- delivery_builder: migration read from migrations/0015_increment_17.sql on feat/increment-17-email-mfa. -->
+<!-- Migration read from migrations/0015_increment_17.sql on feat/increment-17-email-mfa. -->
 
 Increment 17 lets an administrator set an account to sign in with an e-mail code as its second step. It has **one
 database migration**, `0015_increment_17`. After the upgrade, 16 migrations are applied (`0000` to `0015`).
@@ -870,7 +870,7 @@ database migration**, `0015_increment_17`. After the upgrade, 16 migrations are 
 
 ## Increment 16 and migration `0014`
 
-<!-- platform_engineer: Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
+<!-- Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
 
 Increment 16 builds new customer IDs from the customer's name. It has **one database migration**, `0014_increment_16` (at `d3c587f`), with one additive statement: `ALTER TABLE orders ADD owner_ref_history_id bigint unsigned`. The column is nullable, with no backfill, no index and no foreign key. It records which customer ID applies to each order and holds no ID text. The customer ID columns already hold 32 characters, so the new 22-character IDs need no change there. After the upgrade, 15 migrations are recorded as applied (`0000` to `0014`).
 
@@ -899,7 +899,7 @@ Increment 15 makes order files visible through the whole order flow. It has **no
 
 ## Increment 14: no migration
 
-<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. -->
+<!-- From INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. -->
 
 Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours and font. It has **no database migration**: the setting lives in the settings registry. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
 
@@ -918,7 +918,7 @@ Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours an
 
 ## Increment 13 and migration `0013`
 
-<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Migration details confirmed by portable_ops_engineer (d7c9de9). -->
+<!-- From INCREMENT_13_CONTRACT.md with A1–A3. Migration details confirmed by portable ops maintainer (d7c9de9). -->
 
 `0013_increment_13` (at `d7c9de9`) is additive only: three statements, two `CREATE TABLE` and one `CREATE INDEX` on the existing folder ledger `storage_order_folder_sets` (used to check how much folder work is waiting). There is no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
 
@@ -936,7 +936,7 @@ Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours an
 
 ## Increment 12 and migration `0012`
 
-<!-- platform_engineer, increment 12. Migration details from integrations_engineer (7f5eb3f). -->
+<!-- platform maintainer, increment 12. Migration details from integrations maintainer (7f5eb3f). -->
 
 `0012_increment_12` (at `7f5eb3f`, 18 SQL statements) is additive only. It adds the welcome wizard tables (`onboarding_wizard`, `onboarding_wizard_draft`, `onboarding_wizard_versions`, `onboarding_progress`) and the decline record `policy_declines`. It also adds `policy_documents.kind`, with the default `standard`, and widens `policy_acceptances.context` to include `onboarding`. Nothing is dropped or renamed. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`).
 

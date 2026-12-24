@@ -1,7 +1,7 @@
 # Automations Module — Public Contract & API (`v1.0.0`, Increment 03 Package J)
 
-Owner: `engagement_engineer` (`server/modules/automations/**`)
-Client & Trigger Catalogue / Tap Owner: `audit_engineer` (`client/src/features/automations/**`, `server/modules/audit/{tap,triggerCatalogue}.ts`)
+Owner: engagement maintainer (`server/modules/automations/**`)
+Client & Trigger Catalogue / Tap Owner: audit maintainer (`client/src/features/automations/**`, `server/modules/audit/{tap,triggerCatalogue}.ts`)
 
 ---
 
@@ -89,8 +89,8 @@ Hard guardrail (`assertAllowedActionKey`): **no action may mutate order status, 
 | `notification.send_in_app` | `automations` (`engagement`) | `true` | `{ recipientKey: string; titleTemplate: string; bodyTemplate: string; linkField?: string }` | Calls `services.engagement.notifications.notify` with `idempotencyKey = ctx.idempotencyKey`. |
 | `support.create_ticket` | `automations` (`engagement`) | `true` | `{ requesterKey?: string; category: TicketCategory; priority: TicketPriority; subjectTemplate: string; bodyTemplate: string; bindOrderFromContext?: boolean }` | Creates customer/staff ticket bound to `ctx.idempotencyKey`; never triggers downstream automations (`automation:<runPublicId>` correlation). |
 | `webhook.call` | `automations` (`integrations` egress) | `false` | `{ url: string; payloadFields: string[]; timeoutMs?: number }` + `secrets: { signingSecret: string }` | Validated via `services.integrations.egress` (`purpose: "webhook"`, `https:` only, `requireAllowlistRule: true`, `fetchPinned`, no redirects). Signed with `X-RP-Webhook-Id`, `X-RP-Webhook-Timestamp`, `X-RP-Webhook-Signature: v1=<hmac_sha256(ts + "." + body)>`. Lease-fenced (`assertStillOwned(tx)`) before dispatch; interrupted `dispatching` step becomes `unknown` (never re-sent automatically). |
-| `sharepoint.sync_order` | `portable_contract_engineer` (H) | `true` | `{ connectionPublicId?: string }` | `requiresOrderContext: true`; enqueues fenced SharePoint order sync job with `ctx.correlationId` & `ctx.idempotencyKey`. |
-| `storage.copy_order_files` | `files_engineer` (G) | `true` | `{ connectionPublicId?: string }` | `requiresOrderContext: true`; enqueues fenced order-file storage copy job with `ctx.correlationId` & `ctx.idempotencyKey`. |
+| `sharepoint.sync_order` | portable contract maintainer (H) | `true` | `{ connectionPublicId?: string }` | `requiresOrderContext: true`; enqueues fenced SharePoint order sync job with `ctx.correlationId` & `ctx.idempotencyKey`. |
+| `storage.copy_order_files` | files maintainer (G) | `true` | `{ connectionPublicId?: string }` | `requiresOrderContext: true`; enqueues fenced order-file storage copy job with `ctx.correlationId` & `ctx.idempotencyKey`. |
 | `order.set_completion` | `automations` (D5) | `true` | `{ kind: "fixed" \| "range"; percent?: number; minPercent?: number; maxPercent?: number; delayMinutes?: number }` | `requiresOrderContext: true`, `forbidOnStaffOnlyTrigger: true`. `delayMinutes` 0..43,200 (30 days). Range draws once on the server via `crypto.randomInt(min, max + 1)` and persists `resolved_percent` in `order_completion_jobs`, fenced by `orders.completion_revision`. |
 | `webhook.enqueue_subscription` | `automations` (`integrations` D7) | `true` | `{ targetKey: string; eventKey?: string; includeEvaluatedFields?: boolean }` | `forbidOnStaffOnlyTrigger: true`. Accepts only `STAGE_WEBHOOK_TARGET` (`production:P101..P401` or `subscription:<ULID>`); raw URLs and secrets are forbidden. Enqueues via `services.integrations.workflowWebhooks.enqueueStageWebhook`. |
 | `dashboard.create_alert` | `automations` (`opsAlerts` D5/D6) | `true` | `{ severity: "warning" \| "error" \| "critical"; titleTemplate: string; bodyTemplate?: string; code?: string }` | Permitted on `staffOnly: true` triggers (`STAFF_ONLY_ALLOWED_ACTION_KEYS`). Renders non-personal trigger fields only (`recipient_name` forbidden) and emits via `services.opsAlerts.emit`. |

@@ -1,6 +1,6 @@
 # ReadyPackets portal — threat model
 
-Status: base draft 2026-11-20, with the increment 03 review scope in §10. Owner of this document: orders_engineer. Scope is the self-hosted
+Status: base draft 2026-11-20, with the increment 03 review scope in §10. Owner of this document: orders maintainer. Scope is the self-hosted
 customer portal at `my.readypackets.com` in this repository. It is a design-and-source document. It is not a
 penetration test, an OWASP certification or an ASVS attestation. Controls marked "tested" carry the evidence
 class of their test (see `docs/verification/REQUIREMENTS_REGISTER.md`): unit tests, synthetic MySQL, loopback
@@ -312,7 +312,7 @@ or SharePoint destination is verified here. The historical base sections above a
 | Audit tap to automation worker and external receivers | Internal event becomes public, recursive automation, duplicate dispatch, escaped audit transaction | Validate catalogue projections and live recipients; carry an origin marker through jobs and mail; deduplicate event/version/action and use fences, limits and signed bounded webhook delivery. Staff-only triggers may produce only in-app notifications: mail and external actions default-deny. Notifications persist the audience, suppress secondary mail and use same-statement live-role predicates on reads and mutations. A missing savepoint must fail closed; see J-A01/J-A02. MySQL/local-fake regression evidence is recorded in the ledger. |
 | Portal to OAuth/storage and SharePoint | Credential substitution, redirect or resumable-session SSRF, revoked assignment still copies customer bytes | Bind OAuth state to actor, session, provider and connection revision. The callback stages only an encrypted code; a first-party CSRF POST with the original persisted session and live authority is required for exchange (G-O01; local MySQL/HTTP tests with synthetic provider transport). Require exact provider lineage and central egress, no Graph bearer on upload-session URLs. Recheck destination generation and scope before each write; an already in-flight upload cannot be recalled. SharePoint also needs dispatch-time settings enforcement and uniqueness across jobs. Local files remain authoritative; remote backups must be verified and encrypted before copy. |
 
-## 10a. Increment 04 — workflow rules and console order actions (orders_engineer)
+## 10a. Increment 04 — workflow rules and console order actions (orders maintainer)
 
 | Boundary | Main abuse case | Control and evidence boundary |
 | --- | --- | --- |
@@ -321,7 +321,7 @@ or SharePoint destination is verified here. The historical base sections above a
 | Console to `orders.admin.access.*` / `createForCustomer` | Over-sharing, enumeration, unaudited creation on behalf | Features ship off; capability + step-up; uniform refusals; audit in the transaction; both parties notified. Not verified against the real identity step-up. |
 | Public API to the `orders` provider | Integration moves or creates orders beyond its scope | Scopes checked by the public API module; provider acts as `system`, transitions only where the workflow lists `api`, tier must match. Tested through the provider directly, not over HTTP. |
 
-## 10b. Increment 04 part B — console order workspace (orders_engineer, S1)
+## 10b. Increment 04 part B — console order workspace (orders maintainer, S1)
 
 | Boundary | Main abuse case | Control and evidence boundary |
 | --- | --- | --- |
@@ -332,7 +332,7 @@ or SharePoint destination is verified here. The historical base sections above a
 
 ## 10c. Increment 17 — e-mail codes as a second factor
 
-<!-- delivery_builder: written from assurance/factors.ts, assurance/emailCodes.ts, assurance/admin.ts, jobs/mail.ts and migrations/0015_increment_17.sql on feat/increment-17-email-mfa. The security design review (no open High or Medium in the design) was by source inspection only; it is not a test or an audit. -->
+<!-- Written from assurance/factors.ts, assurance/emailCodes.ts, assurance/admin.ts, jobs/mail.ts and migrations/0015_increment_17.sql on feat/increment-17-email-mfa. The security design review (no open High or Medium in the design) was by source inspection only; it is not a test or an audit. -->
 
 | Boundary | Main abuse case | Control and evidence boundary |
 | --- | --- | --- |
@@ -354,7 +354,7 @@ or SharePoint destination is verified here. The historical base sections above a
   the portal cannot control when, or whether, the message reaches the inbox, nor how long it stays there.
 - **Mail outage = sign-in outage** for accounts set to **E-mail code** only; the fallback is an administrator changing
   the method after checking the person's identity outside the portal.
-- **Accepted advisories** (mfa_security_reviewer, source inspection only; shortened here, the reviewer's full
+- **Accepted advisories** (security reviewer, source inspection only; shortened here, the reviewer's full
   wording is in the [session log](../session-logs/2026-12-09-session-01.md#security-design-review)):
   - **L6:** the mail-readiness check runs just before the change transaction when an administrator selects e-mail
     codes, not inside it. Fails closed (codes are not delivered; the user can be switched back). Optional follow-up:
@@ -388,9 +388,9 @@ or SharePoint destination is verified here. The historical base sections above a
 
 ## Change log
 
-- 2026-11-20 — first complete draft (orders_engineer).
-- 2026-11-20 — AC-11 (increment 02 pricing and offerings import) added (orders_engineer).
-- 2026-11-21 — Increment 03 boundary, review gates and evidence distinctions added (http_security_engineer).
-- 2026-11-21 — AC-12 and section 10a (increment 04 workflow rules and console order actions) added (orders_engineer).
-- 2026-11-26 — Increment 08: name fragments in order references added to assets and residual risks, per /root's ruling on D2 (platform_engineer).
-- 2026-12-09 — Section 10c (increment 17 e-mail codes as a second factor, honest limits, advisories L6–L10) added (delivery_builder).
+- 2026-11-20 — first complete draft (orders maintainer).
+- 2026-11-20 — AC-11 (increment 02 pricing and offerings import) added (orders maintainer).
+- 2026-11-21 — Increment 03 boundary, review gates and evidence distinctions added (HTTP security maintainer).
+- 2026-11-21 — AC-12 and section 10a (increment 04 workflow rules and console order actions) added (orders maintainer).
+- 2026-11-26 — Increment 08: name fragments in order references added to assets and residual risks, per /root's ruling on D2 (platform maintainer).
+- 2026-12-09 — Section 10c (increment 17 e-mail codes as a second factor, honest limits, advisories L6–L10) added (delivery maintainer).

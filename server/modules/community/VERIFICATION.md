@@ -1,6 +1,6 @@
 # Community forum verification
 
-Owner: audit_engineer (package M, increment 04). Evidence is tagged `automated-test`, `fake-only` or `not-verified`. Nothing here is a browser, screen-reader or penetration test.
+Owner: audit maintainer (package M, increment 04). Evidence is tagged `automated-test`, `fake-only` or `not-verified`. Nothing here is a browser, screen-reader or penetration test.
 
 ## What ran
 
@@ -24,7 +24,7 @@ Owner: audit_engineer (package M, increment 04). Evidence is tagged `automated-t
 | Moderation and admin changes are audited and logged in the same transaction | `community.test.ts` asserts the audit event for switching on, and the moderation-log rows for suspensions; the remaining actions use the same code path but are not asserted individually | `automated-test` (partial) |
 | Reply notifications to subscribers (capped at 100) | `community.test.ts` against the fake `engagement.notify` | `fake-only` |
 | Console pages: one `h1`, ordered headings, labelled controls, confirm before remove, Move up/down as the non-drag reorder alternative, step-up for settings | `console.test.tsx` including `pageA11y` cases in both themes (queue, remove dialog open, settings) | `automated-test` in jsdom only |
-| Customer pages (`/community/**`) | Owned by ui_foundation_engineer; see their `customer.test.tsx` | not covered here |
+| Customer pages (`/community/**`) | Owned by UI foundation maintainer; see their `customer.test.tsx` | not covered here |
 
 ## Not verified
 

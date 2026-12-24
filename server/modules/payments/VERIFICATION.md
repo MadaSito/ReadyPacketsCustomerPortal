@@ -26,8 +26,8 @@
 - `scripts/dev/tc.sh server/modules/payments` — 0 diagnostics
 - `scripts/dev/tc.sh server/modules/compliance` — 0 diagnostics
 - `scripts/dev/test.sh server/modules/payments/payments.test.ts` — 6/6 passed (real MySQL + Express raw HTTP)
-- `scripts/dev/test.sh server/modules/payments/providers/square.test.ts` — 4/4 passed (`files_engineer`)
-- `scripts/dev/test.sh client/src/features/payments/payments.test.tsx` — passed (`files_engineer`)
+- `scripts/dev/test.sh server/modules/payments/providers/square.test.ts` — 4/4 passed (files maintainer)
+- `scripts/dev/test.sh client/src/features/payments/payments.test.tsx` — passed (files maintainer)
 - `scripts/dev/test.sh client/src/features/auth/legal.test.tsx` — passed (including `axe-core` accessibility verification)
 
 ## 3. Increment 04 Part B — Package U (`payments.refunds`) Verification

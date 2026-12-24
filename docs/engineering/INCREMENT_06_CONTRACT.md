@@ -35,7 +35,7 @@ increment 06 needs.
 
 - Branch `feat/increment-06` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the required trailer).
-- Never build or start servers (only `/root` and ui_foundation_engineer do). Verify with the FULL typecheck
+- Never build or start servers (only `/root` and UI foundation maintainer do). Verify with the FULL typecheck
   (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests one file at a time
   (`scripts/dev/test.sh <file>`).
 - `/root` generates `migrations/0006_increment_06.sql` once. Additive only: new tables, new nullable columns
@@ -63,7 +63,7 @@ increment 06 needs.
 
 ## 1. Decisions
 
-### D1. Side panel accent (item 1) — ui_foundation_engineer
+### D1. Side panel accent (item 1) — UI foundation maintainer
 
 - Customer and console side panels use the navy brand panel in both themes (`--color-navy*`,
   `.rp-on-navy`), so the panel is clearly separated from the page in light and dark theme. Section labels
@@ -74,7 +74,7 @@ increment 06 needs.
 - Tokens only (`client/src/styles/index.css`); no per-page colours. Check axe + contrast in both themes at
   320, 768, 1280 px, forced-colours mode, and the collapsed (icon) state with tooltips/labels.
 
-### D2. Recording on orders (item 2, ADR 0047) — files_engineer
+### D2. Recording on orders (item 2, ADR 0047) — files maintainer
 
 - **Scope.** Audio recording (the existing recorder), from the order's files panel and from a phase task of
   kind `record` (D8). A clear "Record" button is visible wherever audio is accepted.
@@ -102,7 +102,7 @@ increment 06 needs.
   remaining time are visible; pause/resume stays; a wake-lock is requested while recording when available.
 - Admin: `/admin/files` shows the setting with the new bounds and the ffmpeg status.
 
-### D3. Upsell model (item 3) — recovery_ops_engineer
+### D3. Upsell model (item 3) — recovery ops maintainer
 
 - Seed a starter set of suggestions built from the catalogue (packets 1–6, tiers Basic/Standard/Premium,
   six-packet bundle; see `docs/source-specs` and the offerings matrix): (a) tier upgrade Basic → Standard and
@@ -115,7 +115,7 @@ increment 06 needs.
   on/off, and offers to turn on `feature.cart` when it is off), per-row enable switch, "Enable all" /
   "Disable all", create / edit / duplicate / delete as today. Capability `carts.upsells.manage`; audited.
 
-### D4. PWA (item 4, ADR 0048) — portable_ops_engineer
+### D4. PWA (item 4, ADR 0048) — portable ops maintainer
 
 - Audit and complete the existing PWA: manifest (`id`, `name`, `short_name`, `description`, `start_url`,
   `scope`, `display: standalone`, `display_override`, theme/background colours for both themes, `lang`,
@@ -136,7 +136,7 @@ increment 06 needs.
 - Installer/upgrade: migration 0006 in `deploy/` + CI, nginx (`Service-Worker-Allowed`, cache headers for
   `sw.js`/manifest: no long cache), upload size for recordings up to the new maximum, `UPGRADE.md`.
 
-### D5. Discount limits (item 5) — siem_engineer (server), audit_engineer (client), recovery_ops_engineer (cart), compliance_engineer (payments)
+### D5. Discount limits (item 5) — SIEM maintainer (server), audit maintainer (client), recovery ops maintainer (cart), compliance maintainer (payments)
 
 - `promotions.policy` gains configurable limits, all editable on the Discount codes page ("Limits" card)
   and in Platform settings: `maxDiscountPercent` (0.01–100, default **100**), `maxFixedAmountMinor`
@@ -162,7 +162,7 @@ increment 06 needs.
   limits, per-customer limit, eligibility, audit); creating one requires `promotions.manage` (step-up); the
   list flags codes that can bring a total to zero.
 
-### D6. Reports (item 6, ADR 0049) — portable_contract_engineer (server `server/modules/reports`), engagement_engineer (client `client/src/features/reports`)
+### D6. Reports (item 6, ADR 0049) — portable contract maintainer (server `server/modules/reports`), engagement maintainer (client `client/src/features/reports`)
 
 - **Built-in reports** (date range, compare with previous period, chart + table, CSV): Orders (created,
   completed, by status/phase/workflow/product and tier, turnaround time, overdue, revenue), Customers (new,
@@ -189,7 +189,7 @@ increment 06 needs.
 - Client: `/admin/reports` (overview cards → report pages → custom builder). Charts have a data-table
   alternative and text summary; colour is never the only encoding. Staff see built-in reports only.
 
-### D7. Sign-in bans, correlation, back-off (item 7, ADR 0050) — http_security_engineer (server + protection UI), identity_engineer (signals), audit_engineer (correlation), siem_engineer (forwarding)
+### D7. Sign-in bans, correlation, back-off (item 7, ADR 0050) — HTTP security maintainer (server + protection UI), identity maintainer (signals), audit maintainer (correlation), SIEM maintainer (forwarding)
 
 - **Signals.** identity publishes every failed and successful sign-in step (password, MFA, recovery code,
   passkey, password reset, SSO callback failure) to the protection port: `{ ip, accountRef?: hashed, kind,
@@ -217,13 +217,13 @@ increment 06 needs.
   privilege change followed by export. An incident has severity, status (open / acknowledged / closed),
   the correlated events (by correlation id, IP, account, time window), a timeline, and actions (ban IP,
   end sessions, open audit search with the filter). Incidents are audit events themselves and are
-  forwarded to SIEM/syslog (`security.incident.*`, `security.ban.*`) by siem_engineer's catalogue.
+  forwarded to SIEM/syslog (`security.incident.*`, `security.ban.*`) by SIEM maintainer's catalogue.
 - Abuse cases: header spoofing of the client IP; shared NAT (short first ban, escalation capped); an
   attacker locking out a victim's account is not made easier (bans are per IP, not per account);
   enumeration through different responses for banned vs unknown; the ban list cannot be flooded
   (cap + oldest temporary first).
 
-### D8. Phase tasks (item 8, ADR 0051) — orders_engineer (with files_engineer for enforcement)
+### D8. Phase tasks (item 8, ADR 0051) — orders maintainer (with files maintainer for enforcement)
 
 - A status (grouped by phase) carries **customer tasks**. Kinds: `upload` (existing slots), `acknowledge`
   (existing workflow-defined text, plus **order note**: staff write a note on that order for that step and
@@ -242,7 +242,7 @@ increment 06 needs.
   wrong and where ("2 to fix" opens a list that jumps to each finding). Existing definitions stay valid.
 - Workflow package `formatVersion` 2 (import accepts 1 and 2).
 
-### D9. Word documents in the portal (item 9, ADR 0052) — integrations_engineer (editor + converters), files_engineer (file ports)
+### D9. Word documents in the portal (item 9, ADR 0052) — integrations maintainer (editor + converters), files maintainer (file ports)
 
 - **In the browser only.** `client/src/lib/docconvert/`: `docxToHtml` (mammoth; output sanitised with the
   existing HTML sanitiser before it reaches the editor), `editorToDocx` (`docx` package), `pdfToText`
@@ -262,18 +262,18 @@ increment 06 needs.
 - Who: customers on their own orders for files they may read and where the order/phase allows uploads (a
   `respond_document` task with `edit_in_portal`, or the order accepts customer documents); staff/admin on
   files they may manage. Setting `files.document_editing` `{ enabled: true, maxBytes }`.
-- files_engineer provides: read-as-blob for the editor, `saveEditedVersion` (ownership, phase rules, D14
+- Files maintainer provides: read-as-blob for the editor, `saveEditedVersion` (ownership, phase rules, D14
   gate, type/size checks, audit `file.edited_version_created`), version listing.
 - `DocumentImportButton` (reusable): pick `.docx` / `.md` / `.pdf` → returns sanitised editor content plus a
   list of conversion warnings. Used by D12.
 
-### D10. Workflow export/import visible (item 10) — orders_engineer
+### D10. Workflow export/import visible (item 10) — orders maintainer
 
 - `orders.workflow_transfer.enabled` default becomes **true** (import stays admin + step-up, drafts only,
   ADR 0042 unchanged). The Workflows page shows row "Export", selection checkboxes with "Export selected",
   "Export all" and "Import"; when the setting is off, admins see a switch on the page to turn it on.
 
-### D11. Typed name must match (item 11) — compliance_engineer
+### D11. Typed name must match (item 11) — compliance maintainer
 
 - Setting `compliance.signature_name_check` `{ mode: "require" | "warn" | "off" }`, default `require`.
   Comparison: Unicode NFKC, case-insensitive, diacritics and punctuation ignored, whitespace collapsed;
@@ -284,7 +284,7 @@ increment 06 needs.
   acceptance port — one implementation). The acceptance record stores the match result. The acceptance log
   centre shows it. Mismatch attempts are audited without storing the typed text in clear.
 
-### D12. Policy import and update notices (item 12, ADR 0053) — compliance_engineer (dialog wiring), integrations_engineer (import component), assurance_engineer (notices), jobs_engineer (mail + schedule)
+### D12. Policy import and update notices (item 12, ADR 0053) — compliance maintainer (dialog wiring), integrations maintainer (import component), assurance maintainer (notices), jobs maintainer (mail + schedule)
 
 - **Import.** The New policy / New version dialog gets "Import from file" (`DocumentImportButton`): Word and
   Markdown keep headings, lists, emphasis, links and tables; PDF import extracts text only (said so in the
@@ -301,7 +301,7 @@ increment 06 needs.
 - In the portal, a user with a pending required policy is prompted on sign-in and on the next navigation
   (existing acceptance prompt), with the changes summary when the admin wrote one.
 
-### D13. Enforcement and session end (item 13, ADR 0053) — assurance_engineer (server in `server/modules/compliance/policyEnforcement*.ts` + UI), identity_engineer (session end + remediation step), compliance_engineer (review)
+### D13. Enforcement and session end (item 13, ADR 0053) — assurance maintainer (server in `server/modules/compliance/policyEnforcement*.ts` + UI), identity maintainer (session end + remediation step), compliance maintainer (review)
 
 - Per policy: `enforcement { mode: "none" | "required_to_continue", graceHours (0–720), warningText (plain
   text ≤ 1,000 chars, placeholders {policy}, {deadline}, {timeLeft}), appliesTo: audience }`, default
@@ -319,7 +319,7 @@ increment 06 needs.
   audience but can always reach the acceptance step; the break-glass note in `docs/operations` explains how
   to switch enforcement off from the server.
 
-### D14. MNDA before ordering or working (item 14) — orders_engineer (gate), compliance_engineer (admin card + port), recovery_ops_engineer (cart), files_engineer (uploads/recording/editing)
+### D14. MNDA before ordering or working (item 14) — orders maintainer (gate), compliance maintainer (admin card + port), recovery ops maintainer (cart), files maintainer (uploads/recording/editing)
 
 - Setting `orders.agreement_gate` `{ enabled: false, policyPublicId: null, applyTo: { placeOrder: true,
   workOnOrder: true }, signatureMode: "typed_name" | "checkbox", askAgainOnNewVersion: true }`. Admin card
@@ -334,7 +334,7 @@ increment 06 needs.
   keys are not customers and are not gated (documented).
 - No legal text is shipped. The owner imports their MNDA (D12).
 
-### D15. Receipts (item 15, ADR 0054) — compliance_engineer (payments + PDF + portal), jobs_engineer (mail with attachment)
+### D15. Receipts (item 15, ADR 0054) — compliance maintainer (payments + PDF + portal), jobs maintainer (mail with attachment)
 
 - When a payment is confirmed (verified Stripe/Square webhook, or a zero/waived total settled at checkout,
   or a manually recorded payment), create exactly one receipt per payment (idempotent on the payment id):
@@ -357,22 +357,22 @@ increment 06 needs.
 
 | Package | Owner | Items |
 | --- | --- | --- |
-| A | ui_foundation_engineer | D1; shared UI needs of others (countdown, switch-with-confirm, chart frame); browser QA |
-| B | files_engineer | D2; file ports for D8, D9, D14 |
-| C | integrations_engineer | D9 editor and converters; `DocumentImportButton` (D12) |
-| D | recovery_ops_engineer | D3; cart side of D5 and D14 |
-| E | portable_ops_engineer | D4; installer/upgrade/CI/nginx for 0006 and larger recordings |
-| F | siem_engineer | D5 server; SIEM catalogue for D7 events |
-| G | audit_engineer | D5 client; D7 correlation and incidents |
-| H | portable_contract_engineer | D6 server; portable/backup coverage of every new table |
-| I | engagement_engineer | D6 client; support-ticket metrics inputs |
-| J | http_security_engineer | D7 bans + back-off + protection UI; security review of the increment |
-| K | identity_engineer | D7 signals; D13 session end + `accept_policy` step |
-| L | orders_engineer | D8, D10, D14 gate |
-| M | compliance_engineer | D11, D15, payments part of D5, policy dialog wiring for D12, admin card for D14 |
-| N | assurance_engineer | D12 notices, D13 enforcement; accessibility review of the increment |
-| O | jobs_engineer | mail templates (receipt, policy notice, enforcement warning), attachments, scheduled notice job |
-| P | platform_engineer | ADRs 0047–0054, guides, CHANGELOG, STATUS, APPLICATION_CONTEXT, session log; pending doc edits |
+| A | UI foundation maintainer | D1; shared UI needs of others (countdown, switch-with-confirm, chart frame); browser QA |
+| B | files maintainer | D2; file ports for D8, D9, D14 |
+| C | integrations maintainer | D9 editor and converters; `DocumentImportButton` (D12) |
+| D | recovery ops maintainer | D3; cart side of D5 and D14 |
+| E | portable ops maintainer | D4; installer/upgrade/CI/nginx for 0006 and larger recordings |
+| F | SIEM maintainer | D5 server; SIEM catalogue for D7 events |
+| G | audit maintainer | D5 client; D7 correlation and incidents |
+| H | portable contract maintainer | D6 server; portable/backup coverage of every new table |
+| I | engagement maintainer | D6 client; support-ticket metrics inputs |
+| J | HTTP security maintainer | D7 bans + back-off + protection UI; security review of the increment |
+| K | identity maintainer | D7 signals; D13 session end + `accept_policy` step |
+| L | orders maintainer | D8, D10, D14 gate |
+| M | compliance maintainer | D11, D15, payments part of D5, policy dialog wiring for D12, admin card for D14 |
+| N | assurance maintainer | D12 notices, D13 enforcement; accessibility review of the increment |
+| O | jobs maintainer | mail templates (receipt, policy notice, enforcement warning), attachments, scheduled notice job |
+| P | platform maintainer | ADRs 0047–0054, guides, CHANGELOG, STATUS, APPLICATION_CONTEXT, session log; pending doc edits |
 
 ## 3. Definition of done (every package)
 
@@ -384,5 +384,5 @@ increment 06 needs.
   announced, 320 px reflow, both themes, target size ≥ 24 px (44 px for primary touch targets), reduced
   motion respected, no information by colour alone.
 - `API.md` and `VERIFICATION.md` of the module updated; an admin guide section for each admin-facing
-  feature (platform_engineer collects them).
+  feature (platform maintainer collects them).
 - Report honestly what was run and what was not.

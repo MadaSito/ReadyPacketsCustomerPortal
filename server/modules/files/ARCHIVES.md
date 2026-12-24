@@ -1,6 +1,6 @@
 # File archives (increment 07, package J, D8) — interface
 
-Owner: portable_contract_engineer. These files live in `server/modules/files` by agreement with files_engineer: `archives*.ts`, `archivesSchema.ts`, `archivesRouter.ts`, `archivesHttp.ts` and this document. Client code is in `client/src/features/files/archives/`. Status: interface published; implementation in progress.
+Owner: portable contract maintainer. These files live in `server/modules/files` by agreement with files maintainer: `archives*.ts`, `archivesSchema.ts`, `archivesRouter.ts`, `archivesHttp.ts` and this document. Client code is in `client/src/features/files/archives/`. Status: interface published; implementation in progress.
 
 ## What it does
 
@@ -57,9 +57,9 @@ tRPC, mounted by /root as `fileArchives` (`server/modules/files/archivesRouter.t
 | `cancel` (mutation) | the requester | `{ archiveId }` → `ArchiveView` (revoked) |
 | `issueDownloadTicket` (mutation) | the requester, same session, ready state | `{ archiveId }` → `{ ticket, expiresAt }` |
 
-HTTP: `registerFileArchiveHttpRoutes(router: Router, services: Services)` in `archivesHttp.ts` adds `POST /archives/download` under the existing `/api/files` router. Mounting it takes one line in `files/http.ts` (files_engineer). It uses the same CSRF, Origin, rate-limit and `sendPrivateDownload` rules as `/api/files/download`.
+HTTP: `registerFileArchiveHttpRoutes(router: Router, services: Services)` in `archivesHttp.ts` adds `POST /archives/download` under the existing `/api/files` router. Mounting it takes one line in `files/http.ts` (files maintainer). It uses the same CSRF, Origin, rate-limit and `sendPrivateDownload` rules as `/api/files/download`.
 
-Dependencies on Files (files_engineer): `listDeliverableFiles` and `openDeliverableFile`, as published. Each `FileRecord` needs `stageKey` (null if the file has no phase) for folder grouping in order ZIPs.
+Dependencies on Files (files maintainer): `listDeliverableFiles` and `openDeliverableFile`, as published. Each `FileRecord` needs `stageKey` (null if the file has no phase) for folder grouping in order ZIPs.
 
 ## Client
 
@@ -88,5 +88,5 @@ Both are short-lived operational rows. They are not in portable packages (manife
   - Tickets and lifetime: single use; another session's ticket is refused without burning it; expiry; a manifest change before download revokes the archive; the expire job purges the object.
 - **Client (`ArchiveAction.test.tsx`, jsdom):** queued → ready under StrictMode submits one native form POST with only `ticket` + `csrf`, makes no fetch, removes the form, keeps focus on the button and passes axe; a refused download (archive revoked as stale) is reported in the polite status line; a retry after an interrupted submission uses a fresh ticket.
 - **Type-checked and linted, not run:** `archivesRouter.ts` and `archivesHttp.ts` (including the 204 answer to a refused form POST). No real browser, mobile or screen-reader run.
-- **Download flow (browser):** a native top-level form POST (`application/x-www-form-urlencoded`, fields `ticket` and `csrf`) to `/api/files/archives/download`. The browser streams the attachment to disk; the page never holds the ZIP. The app layer (http_security_engineer) accepts the form only on this exact path, checks Origin, full session and the cookie + session-bound CSRF token, and hands the route a strict `{ ticket }`. A refusal inside the route answers `204 No Content` so the page stays put. The client then reads `downloadCount` from `status` to tell the user whether the download started. The sandboxed preview build refuses the form path and keeps a fetch fallback.
+- **Download flow (browser):** a native top-level form POST (`application/x-www-form-urlencoded`, fields `ticket` and `csrf`) to `/api/files/archives/download`. The browser streams the attachment to disk; the page never holds the ZIP. The app layer (HTTP security maintainer) accepts the form only on this exact path, checks Origin, full session and the cookie + session-bound CSRF token, and hands the route a strict `{ ticket }`. A refusal inside the route answers `204 No Content` so the page stays put. The client then reads `downloadCount` from `status` to tell the user whether the download started. The sandboxed preview build refuses the form path and keeps a fetch fallback.
 - **Known limits:** refusals raised before the route (origin, CSRF, session) are JSON responses and would navigate away from the page. A real Files selector and the real job runner have not been exercised together with this module.

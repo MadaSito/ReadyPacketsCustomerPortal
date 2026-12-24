@@ -1,6 +1,6 @@
 # Audit module — public API (v1)
 
-Owner: audit_engineer. Paths: `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**`.
+Owner: audit maintainer. Paths: `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**`.
 
 ## 1. AuditEmitter (`deps.audit`, `services.audit`) — `server/modules/audit/emitter.ts`
 
@@ -223,14 +223,14 @@ Everything lives in `auditCenter` (no new module). Files: `correlation/rules.ts`
 - **Rules** (severity / threshold / window min): brute_force_account high 10/15 · password_spraying high 5 accounts/10 · credential_stuffing critical 30/5 (≥5 accounts and ≥5 addresses) · distributed_account high 5 addresses/30 · success_after_failures critical 5/30 · mfa_fatigue high 5/10 · rate_limit_repeated medium 5/15 · ban_evasion high 1/30 · privilege_then_export high 1/60. Bounds: threshold 1–10000, window 1–1440, distinct 1–1000, merge 5–1440. Escalation: one severity level at ≥ 3× threshold.
 - **Inputs**: audit events only (auth.login.failed/succeeded, identity.sso.*_refused, auth.token.rejected{purpose=password_reset}, auth.mfa.challenge_denied, auth.totp.replay_denied/locked, auth.email_code.denied/locked, auth.step_up.denied, http.rate_limited, auth.rate_limited, security.ban.created, admin.staff.role_changed, export events). Account key: `account_ref` attribute → `signInSignals.accountRefForUser` → user public id. Addresses are compared by `source_address_ref` only; no raw address or identifier is stored in incident tables.
 - **Job** `security.correlation.run`, schedule `security.correlation.minute` (60 s). Bounded: 20 000 events per run (newest first; `lastRunTruncated`), 500 linked events per incident. Idempotent: the run holds the state row `FOR UPDATE`; evidence at or before a closed incident's close time never re-opens it.
-- **Audit events** (category security, actor system or the admin, resource `security_incident`, correlationId = incident public id): `security.incident.opened`, `.updated`, `.acknowledged`, `.closed`, `.action` — attributes `incident_public_id, rule_key, severity, status, event_count, account_count, address_count` (+ `escalated`, `close_reason`, `action_kind`, `ban_public_id`, `permanent`). SIEM catalogue: siem_engineer.
+- **Audit events** (category security, actor system or the admin, resource `security_incident`, correlationId = incident public id): `security.incident.opened`, `.updated`, `.acknowledged`, `.closed`, `.action` — attributes `incident_public_id, rule_key, severity, status, event_count, account_count, address_count` (+ `escalated`, `close_reason`, `action_kind`, `ban_public_id`, `permanent`). SIEM catalogue: SIEM maintainer.
 - **tRPC** `audit.incidents.{list, get, acknowledge, close, banAddress, endSessions, rules, updateRules}` and `audit.banEventAddress` — admins with `security.incidents.read`; `banAddress`/`banEventAddress` add `security.firewall.manage` (step-up) and call `services.protection.manualSignInBan` outside any transaction with the address decrypted server-side; `endSessions` adds `sessions.revoke_any` (step-up) and calls `services.identity.centre.endForUser(…, "SECURITY_INCIDENT")`; `updateRules` adds `security.firewall.manage` + step-up. Acknowledge/close use `expectedVersion` (`INCIDENT_CHANGED`). Close reasons: resolved, false_positive, duplicate, accepted_risk. Ban durations 15/60/1440/10080 min or null (permanent); reason 3–240 characters without control characters. Bans refuse with `CLIENT_ADDRESS_UNDETERMINABLE` when `protection.clientAddressTrust().determinable` is false.
 - **Client** (`auditFeature`): `/admin/audit/incidents` (counts, filters, last run, address warning, rules card), `/admin/audit/incidents/:publicId` (summary, actions, correlated events, timeline). `/admin/audit?incident=<id>` opens the incident's ready-made search; `/admin/audit?event=<id>` opens one event.
 - **Tests**: `correlation/rules.test.ts` (22), `correlation/incidents.test.ts` (9, real MySQL), `client/src/features/audit/incidents.test.tsx` (14, axe in both themes).
 
 ## Increment 07 — event names, order activity and triggers (package E)
 
-Audit owns the names; each owner emits its events (`deps.audit.record`, snake_case attributes, public ids only, no personal data, correlation id). Owners: tell audit_engineer about any change before you commit, because `orderActivity.ts` (customer timeline) and `triggerCatalogue.ts` are keyed on these names. Status: **proposed** unless marked confirmed.
+Audit owns the names; each owner emits its events (`deps.audit.record`, snake_case attributes, public ids only, no personal data, correlation id). Owners: tell audit maintainer about any change before you commit, because `orderActivity.ts` (customer timeline) and `triggerCatalogue.ts` are keyed on these names. Status: **proposed** unless marked confirmed.
 
 | Owner | Events | Key attributes |
 | --- | --- | --- |
@@ -326,7 +326,7 @@ Welcome-wizard acceptances are `policy.accepted` with `context` = `onboarding`. 
 
 ## Increment 13 — default order folders (D3/D4)
 
-Emitter: storage (`portable_ops_engineer`). All events are `integration`. They carry counts, the bulk scope and reason codes only. They never carry folder names, paths or the template tree.
+Emitter: storage (portable ops maintainer). All events are `integration`. They carry counts, the bulk scope and reason codes only. They never carry folder names, paths or the template tree.
 
 | Event | Action, outcome, severity, resource | Attributes · safe counts |
 | --- | --- | --- |

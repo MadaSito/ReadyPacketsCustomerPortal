@@ -82,22 +82,22 @@ insertion described below, using a targeted edit (never rewrite the file), and n
 | Path | Owner |
 | --- | --- |
 | `server/core/**`, `server/container.ts`, `server/main.ts`, `server/trpc/**`, `server/db/**`, `server/http/requestState.ts`, `server/http/moduleRoutes.ts`, `tests/helpers/**`, `tests/foundation.test.ts`, `client/src/lib/{runtime,routes}.ts`, `client/src/app/registry.ts`, `scripts/dev/**`, `scripts/ops/{migrate,seed-demo,create-admin}.ts`, `migrations/**`, root config files, `docs/engineering/**`, `docs/application-context/**`, `docs/session-logs/**` | `/root` (integrator) |
-| `server/modules/identity/**`, `client/src/features/identity/**` | identity_engineer |
-| `server/modules/assurance/**`, `client/src/features/assurance/**` | assurance_engineer |
-| `server/http/**` (except the two integrator files), `server/security/**` (except `fieldCrypto.ts`), `client/src/lib/sessionTransport.ts`, `tests/http/**` | http_security_engineer |
-| `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`, `client/src/features/platform/**`, `scripts/ops/keys/**` | platform_engineer |
-| `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**` | audit_engineer |
-| `server/modules/siem/**`, `client/src/features/siem/**` | siem_engineer |
-| `server/modules/jobs/**`, `client/src/features/jobs/**` | jobs_engineer |
-| `server/modules/orders/**`, `client/src/features/orders/**` | orders_engineer |
-| `server/modules/files/**`, `client/src/features/files/**` | files_engineer |
-| `server/modules/engagement/**`, `client/src/features/engagement/**` | engagement_engineer |
-| `server/modules/compliance/**`, `client/src/features/compliance/**` | compliance_engineer |
-| `portable/**` (contract, writer/reader, verifier CLI, reference importer, adapters) | portable_contract_engineer |
-| `server/modules/portable/**`, `client/src/features/portable/**` | portable_ops_engineer |
-| `server/modules/backup/**`, `client/src/features/backup/**`, `deploy/**`, `.github/**`, `scripts/ops/{backup,restore,install}/**`, `docs/runbooks/**` | recovery_ops_engineer |
-| `server/modules/integrations/**`, `client/src/features/integrations/**` | integrations_engineer |
-| `client/src/{app,ui,styles}/**` (except `app/registry.ts`), `client/src/lib/**` (except integrator + http files), `client/src/features/{auth,dashboard}/**`, `client/index.html`, `client/public/**`, `tests/helpers/clientSetup.ts` | ui_foundation_engineer |
+| `server/modules/identity/**`, `client/src/features/identity/**` | identity maintainer |
+| `server/modules/assurance/**`, `client/src/features/assurance/**` | assurance maintainer |
+| `server/http/**` (except the two integrator files), `server/security/**` (except `fieldCrypto.ts`), `client/src/lib/sessionTransport.ts`, `tests/http/**` | HTTP security maintainer |
+| `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`, `client/src/features/platform/**`, `scripts/ops/keys/**` | platform maintainer |
+| `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**` | audit maintainer |
+| `server/modules/siem/**`, `client/src/features/siem/**` | SIEM maintainer |
+| `server/modules/jobs/**`, `client/src/features/jobs/**` | jobs maintainer |
+| `server/modules/orders/**`, `client/src/features/orders/**` | orders maintainer |
+| `server/modules/files/**`, `client/src/features/files/**` | files maintainer |
+| `server/modules/engagement/**`, `client/src/features/engagement/**` | engagement maintainer |
+| `server/modules/compliance/**`, `client/src/features/compliance/**` | compliance maintainer |
+| `portable/**` (contract, writer/reader, verifier CLI, reference importer, adapters) | portable contract maintainer |
+| `server/modules/portable/**`, `client/src/features/portable/**` | portable ops maintainer |
+| `server/modules/backup/**`, `client/src/features/backup/**`, `deploy/**`, `.github/**`, `scripts/ops/{backup,restore,install}/**`, `docs/runbooks/**` | recovery ops maintainer |
+| `server/modules/integrations/**`, `client/src/features/integrations/**` | integrations maintainer |
+| `client/src/{app,ui,styles}/**` (except `app/registry.ts`), `client/src/lib/**` (except integrator + http files), `client/src/features/{auth,dashboard}/**`, `client/index.html`, `client/public/**`, `tests/helpers/clientSetup.ts` | UI foundation maintainer |
 
 Shared append-only files (minimal insertion in your own block, never touch others' lines):
 

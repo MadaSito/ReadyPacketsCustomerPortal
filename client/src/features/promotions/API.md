@@ -1,6 +1,6 @@
 # Promotions client feature (increment 05, D3 / package C2)
 
-Owner: audit engineer. Server: `server/modules/promotions` (siem_engineer, see its `API.md`, `contracts.ts`).
+Owner: audit engineer. Server: `server/modules/promotions` (SIEM maintainer, see its `API.md`, `contracts.ts`).
 
 ## Registry
 
@@ -53,7 +53,7 @@ Every write, reveal, release and export runs through `useStepUp().run`. `api.ts`
 - `feature.promotions`: the master switch, the "Discount codes" switch on the page.
 - `promotions.policy.maxDiscountPercent`: "Largest discount per order (%)", default 50.
 
-## Admin guide section (draft for platform_engineer)
+## Admin guide section (draft for platform maintainer)
 
 ### Discount codes
 

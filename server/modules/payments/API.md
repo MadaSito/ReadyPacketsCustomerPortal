@@ -1,6 +1,6 @@
 # Payments module — Hosted Stripe & Square Checkout API (Increment 04, Package K)
 
-Owner: `compliance_engineer` (`server/modules/payments/**`, `client/src/features/payments/**`).
+Owner: compliance maintainer (`server/modules/payments/**`, `client/src/features/payments/**`).
 Status: Day-one ports published; implementation in progress on `feat/increment-04`.
 Import types from `server/modules/payments/index.ts`; reach the runtime instance at call time via `deps.services.payments`.
 
@@ -122,7 +122,7 @@ export interface PaymentsModule extends ModuleLifecycle {
   }>;
 
   /**
-   * Contract §3 port for `cart` (`recovery_ops_engineer`) and customer invoice pay-now:
+   * Contract §3 port for `cart` (recovery ops maintainer) and customer invoice pay-now:
    * - Call AFTER the checkout transaction that created/issued the invoice has committed (performs outbound egress).
    * - When `provider === "none"`, returns `{ mode: "invoice", invoicePublicId }`.
    * - When `provider` is `"stripe"` or `"square"`, creates a `payment_attempts` row (`created`), creates the hosted
@@ -231,7 +231,7 @@ export interface PaymentProviderAdapter {
 
 ## 4. Raw HTTP Router Factories (`server/modules/payments/http.ts`)
 
-Mounted by `http_security_engineer` (`server/http/API.md` slots `K webhook` and `K return`):
+Mounted by HTTP security maintainer (`server/http/API.md` slots `K webhook` and `K return`):
 
 - `createPaymentWebhooksHttpRouter(services: Services): Router` (mounted at `/api/payments/webhooks`, `POST` only, raw `Buffer` up to 256 KiB, canonical host, no cookie auth or CSRF):
   - `POST /stripe` — verifies `Stripe-Signature` (`t=...,v1=...`, ±300s) before JSON parsing.

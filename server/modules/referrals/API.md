@@ -1,6 +1,6 @@
 # Referrals Module — Public Contract (`server/modules/referrals`)
 
-Owner: `siem_engineer` (Increment 04, Package G)
+Owner: SIEM maintainer (Increment 04, Package G)
 
 ## 1. Purpose & Default State
 

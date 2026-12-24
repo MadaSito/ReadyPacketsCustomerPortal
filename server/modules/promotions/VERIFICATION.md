@@ -1,6 +1,6 @@
 # Promotions Module Verification Matrix (Increment 05, Package C1)
 
-Owner: `siem_engineer` (`server/modules/promotions/**`)
+Owner: SIEM maintainer (`server/modules/promotions/**`)
 
 ## Commands Executed
 

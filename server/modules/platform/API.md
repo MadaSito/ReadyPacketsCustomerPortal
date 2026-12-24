@@ -1,6 +1,6 @@
 # Platform module API
 
-Owner: platform_engineer. Paths: `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`,
+Owner: platform maintainer. Paths: `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`,
 `client/src/features/platform/**`, `scripts/ops/keys/**`.
 
 Status markers: **[impl]** implemented + tested, **[sig]** signature published, implementation in progress.
@@ -69,7 +69,7 @@ These helpers work against the core `SettingsStore` interface, so they also work
   Reads with `tx` bypass the cache and read inside the transaction (team rule: never a second pool connection in a tx).
 
 `SETTING_GROUPS`: `general, presentation, security, identity, mail, integrations, observability, backup, jobs,
-files, orders, engagement, compliance, portable, analytics, features`. Ask platform_engineer to add a group.
+files, orders, engagement, compliance, portable, analytics, features`. Ask platform maintainer to add a group.
 
 ### 1a. Form descriptions, labels, write capability, owning page (increment 03, package A)
 
@@ -303,7 +303,7 @@ time. No user agent and no IP in clear.
   - the generic writes `platform.admin.settings.update` and `setSecret` (`assertGenericWriteAllowed`);
   - configuration export, which leaves them out;
   - configuration import, which rejects them as `NOT_EXPORTABLE` in the preview and refuses them again in apply.
-  `describe` marks them with `ownerWriteOnly: true`, and the settings page shows them read-only with a link to `managedBy`. The flag is opt-in: other `managedBy` settings keep the generic write, because the mail and consent pages use it. The first users are the three `trash.*` retention settings (recovery_ops_engineer).
+  `describe` marks them with `ownerWriteOnly: true`, and the settings page shows them read-only with a link to `managedBy`. The flag is opt-in: other `managedBy` settings keep the generic write, because the mail and consent pages use it. The first users are the three `trash.*` retention settings (recovery ops maintainer).
 
 ## Increment 24 (owner-only settings, C10)
 

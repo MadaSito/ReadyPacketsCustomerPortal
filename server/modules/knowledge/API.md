@@ -1,6 +1,6 @@
 # Knowledge Base & Help Centre — API (Package F, Increment 04)
 
-Owner: `engagement_engineer` (`server/modules/knowledge/**`, `client/src/features/knowledge/**`).
+Owner: engagement maintainer (`server/modules/knowledge/**`, `client/src/features/knowledge/**`).
 
 Decision 7 & §2.F apply:
 - **Ships disabled** (`feature.knowledge = false` by default). Enabling or disabling requires `platform.settings.manage` (administrator + fresh MFA step-up + in-transaction actor guard) and is durably audited (`knowledge.settings.updated`).

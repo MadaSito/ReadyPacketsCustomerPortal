@@ -518,23 +518,23 @@ Open notes from the build (follow-ups found during the build; owner decisions, n
 
 Owner's request in the session of 2026-12-23 ([contract](../engineering/INCREMENT_26_CONTRACT.md), [session log](../session-logs/2026-12-23-session-01.md)). PR #80, branch `feat/increment-26-workflow-cleanup`, cut from `main` at `7580adb5`, merged with `main` at `cd42b6e2` (`778ebdb6`) and `485a29a1` (`e924dd20`, migration renumbered). Migration `0022_increment_26` (additive, `order_questions`): 23 migrations (`0000`–`0022`). Increment 26 merges before increment 25; increment 25 renames its migration to `0023` when it merges (lead ruling).
 
-<!-- delivery_builder: commits from git log 485a29a1..ea765c73 on the branch; facts checked against the code and contract r2.5; verification facts to be relayed by the lead with their labels. -->
+<!-- Commits from git log 485a29a1..ea765c73 on the branch; facts checked against the code and contract r2.5; verification facts to be relayed by the lead with their labels. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| H1 | Contract r1–r2.5 with the lead's review points 1–12 and reviewer notes L-26a–L-26k, N-26a–N-26z | client_builder, observability_builder, mfa_security_reviewer, lead | done (`8861b9fd`, `c3a389a3`, `cd10dc83`, `320e79c1`, `57f43a52`, later revisions with the code) |
-| W1 | Remove a status from a draft (Remove all references or Remap), from the Statuses step, the canvas and the Phases tab; `blockingDrafts` links on **Order statuses** for `workflows.manage` | client_builder, observability_builder | landed; reported by the engineer (`1e740b6c`, `4c9c4bf5`, `c85a904e`) |
-| W2 | Larger acknowledgement box and acceptance choice; 44 px targets in the phase editor | client_builder | landed; reported by the engineer (`1e740b6c`) |
-| W3 | **Clone** on workflows and drafts, **Clone as new workflow** on every version, `copyDraftId`, plain **Restore this version** hint, source ids in `workflow.draft.changed` | client_builder, observability_builder | landed; reported by the engineer (`c85a904e`) |
-| W4 | Phase questions: designer section, validation, migration `0022`, one-time application in the order-locked transaction, **Workflow** label, `order.questions.phase_applied`; review rulings L-26i–L-26k, N-26s–N-26y | client_builder, observability_builder | landed; reported by the engineer (`c85a904e`, `c1b0c1cd`, `4bbd92b9`, `3e1ac50c`, `ea765c73`) |
-| C1 | Customer **Upload a response** from the server flag `canUploadDocument` | client_builder, observability_builder | landed; reported by the engineer (`c85a904e`) |
-| S1 | Per-phase **Create the Document/Audio folder for each order** switches, stored only when off; lazy creation, never deletes, root anchor always created | client_builder, observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c85a904e`) |
-| T | Workflow transfer format 6, only when a phase uses questions or a switched-off folder; imports validate questions with the designer rules | observability_builder | landed; reported by the engineer (`4c9c4bf5`, `c1b0c1cd`) |
-| UI | Pending toast and UI timers cleared on unmount | client_builder | landed; reported by the engineer (`65ddec7f`) |
-| QA fixes | First clicked pass D1, D2, D3, D5, D6 | observability_builder, client_builder | landed; reported by the engineer (`6cb35ff7`, `bb8c3aeb`, `4d3f9ae8`) |
-| QA fixes 2 | Retest focus defects D6a–D6f and D7 | client_builder | landed; reported by the engineer (`e5d6788d`) |
-| QA fixes 3 | Second retest: D7-r1, D6g, D6h, D7-r3, D7-r2a, D7-r2b | client_builder | landed; reported by the engineer (`5e618af3`, `d2a25c5e`) |
-| Docs | ADMIN_GUIDE, WORKFLOW_TRANSFER, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | `48e2a686`, `9cd98393` (comment-only workflow note), `c5a8b80b`, `f5b38430`, `cc0e0730`; merge record in a later docs PR |
+| H1 | Contract r1–r2.5 with the lead's review points 1–12 and reviewer notes L-26a–L-26k, N-26a–N-26z | client maintainer, observability maintainer, security reviewer, lead | done (`8861b9fd`, `c3a389a3`, `cd10dc83`, `320e79c1`, `57f43a52`, later revisions with the code) |
+| W1 | Remove a status from a draft (Remove all references or Remap), from the Statuses step, the canvas and the Phases tab; `blockingDrafts` links on **Order statuses** for `workflows.manage` | client maintainer, observability maintainer | landed; reported by the engineer (`1e740b6c`, `4c9c4bf5`, `c85a904e`) |
+| W2 | Larger acknowledgement box and acceptance choice; 44 px targets in the phase editor | client maintainer | landed; reported by the engineer (`1e740b6c`) |
+| W3 | **Clone** on workflows and drafts, **Clone as new workflow** on every version, `copyDraftId`, plain **Restore this version** hint, source ids in `workflow.draft.changed` | client maintainer, observability maintainer | landed; reported by the engineer (`c85a904e`) |
+| W4 | Phase questions: designer section, validation, migration `0022`, one-time application in the order-locked transaction, **Workflow** label, `order.questions.phase_applied`; review rulings L-26i–L-26k, N-26s–N-26y | client maintainer, observability maintainer | landed; reported by the engineer (`c85a904e`, `c1b0c1cd`, `4bbd92b9`, `3e1ac50c`, `ea765c73`) |
+| C1 | Customer **Upload a response** from the server flag `canUploadDocument` | client maintainer, observability maintainer | landed; reported by the engineer (`c85a904e`) |
+| S1 | Per-phase **Create the Document/Audio folder for each order** switches, stored only when off; lazy creation, never deletes, root anchor always created | client maintainer, observability maintainer | landed; reported by the engineer (`4c9c4bf5`, `c85a904e`) |
+| T | Workflow transfer format 6, only when a phase uses questions or a switched-off folder; imports validate questions with the designer rules | observability maintainer | landed; reported by the engineer (`4c9c4bf5`, `c1b0c1cd`) |
+| UI | Pending toast and UI timers cleared on unmount | client maintainer | landed; reported by the engineer (`65ddec7f`) |
+| QA fixes | First clicked pass D1, D2, D3, D5, D6 | observability maintainer, client maintainer | landed; reported by the engineer (`6cb35ff7`, `bb8c3aeb`, `4d3f9ae8`) |
+| QA fixes 2 | Retest focus defects D6a–D6f and D7 | client maintainer | landed; reported by the engineer (`e5d6788d`) |
+| QA fixes 3 | Second retest: D7-r1, D6g, D6h, D7-r3, D7-r2a, D7-r2b | client maintainer | landed; reported by the engineer (`5e618af3`, `d2a25c5e`) |
+| Docs | ADMIN_GUIDE, WORKFLOW_TRANSFER, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery maintainer | `48e2a686`, `9cd98393` (comment-only workflow note), `c5a8b80b`, `f5b38430`, `cc0e0730`; merge record in a later docs PR |
 
 Not changed: stored workflow definitions, their digests and v5 exports; orders stay on the workflow version they started on; `order_questions` stays out of portable export; the rule for customer answers and staff questions (only template prompts refuse bidi override and isolate characters).
 
@@ -550,14 +550,14 @@ Verification:
   a loopback address, confirmed from the saved logs `job-158719909559.log` and `job-158719909304.log`); the x64 cell
   of that baseline passed, and the lead accepted the single-cell certificate job under the L-CI3 rule. CI on the docs
   head is the result of record.
-- **Local suites** (engineer-reported by observability_builder): type-check and whole-repo lint clean; `drizzle-kit
+- **Local suites** (engineer-reported by observability maintainer): type-check and whole-repo lint clean; `drizzle-kit
   generate` reports no changes. Full server run under Node 20: 2845 passed, with 4 files (mail suites) not loaded.
   Those 4 files pass under Node 22 (22.22.0, on `ea765c73`: 4 of 4 files, 102 of 102 tests, exit 0). No single full
   local run under Node 22 was done.
-- **Code review** (mfa_security_reviewer, source reading only, no tests run): approved at `ea765c73` for what was
+- **Code review** (security reviewer, source reading only, no tests run): approved at `ea765c73` for what was
   read. Not read: `workflowTransfer.test.ts`, the increment 24 content arriving through `main`, the toast change
   `65ddec7f` and `shared/orderFolderPlan.ts`.
-- **Live QA, first pass** (tester-reported by identity_builder, not clicked by the lead; exactly `ea765c73`;
+- **Live QA, first pass** (tester-reported by identity maintainer, not clicked by the lead; exactly `ea765c73`;
   synthetic data, no real SharePoint): passed the upgrade to `0022`; W1 apart from D1; W2 apart from D5; W3 clone and
   restore; W4 questions, including right-to-left text; C1 **Upload a response**; the S1 folder plan; a format 6 round
   trip; the audit events; 0 axe violations. Defects found:
@@ -569,15 +569,15 @@ Verification:
   - Not clicked in the first pass: the administrator screens at 320 and 768 px, the whole designer by keyboard only,
     real SharePoint.
 - **CI on `4d3f9ae8`** (lead-verified): 18 success, 2 skipped, 0 failure on the first attempt.
-- **Code review of the fixes** (mfa_security_reviewer, source reading only): approved the delta
+- **Code review of the fixes** (security reviewer, source reading only): approved the delta
   `ea765c73..4d3f9ae8`.
-- **Live QA, retest on `4d3f9ae8`** (tester-reported by identity_builder, not clicked by the lead; clean synthetic data
+- **Live QA, retest on `4d3f9ae8`** (tester-reported by identity maintainer, not clicked by the lead; clean synthetic data
   after a database reset, no real SharePoint): D1, D2, D3 and D5 pass; no overflow at 320 and 768 px on 9
   administrator views; an existing order stays on its workflow version and advances. Open focus defects found:
   D6a–D6f and D7, fixed in `e5d6788d` (retest below). Not tested on this head: real SharePoint, an axe rerun, focus
   in the customer upload panel.
 - **CI on `f5b38430`** (lead-verified): 18 success, 2 skipped, 0 failure.
-- **Live QA, retest on `f5b38430`** (tester-reported by identity_builder, not clicked by the lead; synthetic data):
+- **Live QA, retest on `f5b38430`** (tester-reported by identity maintainer, not clicked by the lead; synthetic data):
   D6a–D6f and D7 pass; the customer view of the version 1 order passes; focus in the customer upload panel passes;
   the customer phase page has 0 axe violations in light and dark; D1, D2 and D5 show no regression. Found and fixed
   in the same push as this docs commit (engineer-reported until a retest):
@@ -598,11 +598,11 @@ Verification:
   (`job-158972291711.log`, line 420) and "auto-install (ubuntu-26.04, no alias)" (`job-158972291617.log`, line 428).
   The lead allowed one re-run of the failed jobs; it also re-ran the four other native-install jobs of that run, and
   all seven passed.
-- **Code review** (mfa_security_reviewer, source reading only; tests not read): approved at `cc0e0730`.
-- **Live QA, final retest on `cc0e0730`** (tester-reported by identity_builder, not clicked by the lead; synthetic
+- **Code review** (security reviewer, source reading only; tests not read): approved at `cc0e0730`.
+- **Live QA, final retest on `cc0e0730`** (tester-reported by identity maintainer, not clicked by the lead; synthetic
   data): all pass: D7-r1 (3 cases), D6g (0 axe violations), D6h, D7-r3, the markup message, the canceled start
   listed once, and D6a–D6f.
-- **Production P101 and P201 on `cc0e0730`** (tester-reported by identity_builder, up to the send): preview,
+- **Production P101 and P201 on `cc0e0730`** (tester-reported by identity maintainer, up to the send): preview,
   eligibility, the manual queue and the automatic P101 on a recorded payment work on a version 1 order, a version 3
   order (sole-start remap and questions) and a cloned order; the automatic P201 at the phase 1 lock is refused while
   P101 is not delivered; the manual P201 works after a simulated P101 delivery and needs the artifacts confirmation;
@@ -610,7 +610,7 @@ Verification:
   tested:** there is no permitted receiver and the egress allowlist was left unchanged, so every dispatch ended at the
   egress check. Redeliver and Retry not tested. SharePoint not tested.
 - **Merged** as `b43d2933` (merge commit, parents `485a29a1` and `cc0e0730`; its tree equals the tree of `cc0e0730`)
-  with "MERGE AUTHORISED cc0e0730…" from the lead. CI on `main` at `b43d2933` (read by delivery_builder): 19 success,
+  with "MERGE AUTHORISED cc0e0730…" from the lead. CI on `main` at `b43d2933` (read by delivery maintainer): 19 success,
   1 skipped (Dependency review), 0 failure, no re-run.
 - **Not tested anywhere:** live SIEM forwarding to an external destination; Safari and Firefox, physical phones,
   screen readers, the owner's server.
@@ -645,20 +645,20 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 
 Owner's request in the session of 2026-12-22 ([contract](../engineering/INCREMENT_24_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #77, branch `feat/increment-24-portable-selection-config`, cut from `main` at `565be7d2`, merged with `main` at `7580adb5` (L-CI1, L-CI2) and `cd42b6e2` (L-CI3). Migration `0021_increment_24` (additive, one enum value): 22 migrations (`0000`–`0021`).
 
-<!-- delivery_builder: commits from git log 565be7d2..48b2ebb5 on the branch; facts checked against the code and the contract's "Deviations and clarifications"; verification facts relayed by the lead with their labels. -->
+<!-- Commits from git log 565be7d2..48b2ebb5 on the branch; facts checked against the code and the contract's "Deviations and clarifications"; verification facts relayed by the lead with their labels. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| H1 | Contract r1–r3.1 with lead rulings, frozen API, and the as-built "Deviations and clarifications" D1–D11 | identity_builder, mfa_security_reviewer, lead | done (`42529c29`, `fe050f36`, `4317824d`, `ed9f519d`, `48b2ebb5`) |
-| H2 | Record selection: customer and order pickers with the same matcher as the export, token-bound "select all matching", group closure and mixed (union) selection, pre-flight limits, refusal audit; migration `0021` | identity_builder | landed; reported by the engineer (`2186e352`, `7c297070`, `c79b43d5`, `23f5f562`, `b07e2d91`) |
-| H3 | Workflow export: fresh step-up, refused while jobs drain, stricter rate limit | identity_builder | landed; reported by the engineer (`959ba5c8`) |
-| H4 | Configuration format v2: categories, encrypted-only file, owner import hooks (SMTP, Graph, Stripe, off-site backup, Files, attention alerts), access-critical confirmation, review fixes N12/N13 | identity_builder | landed; reported by the engineer (`8f215edb`, `e8b4880d`, `81a74a7f`, `204efbaa`) |
-| H5 | Settings-path defect fix (C10, below) and the version 1 import rule (L11) | identity_builder | landed; reported by the engineer (`a2ce8c12`, `8fd96fd5`, `c0243b36`) |
-| H6 | Tests added after the review gaps, and review notes N-24a–c: version 1 files through the owner hooks, the `TOO_BROAD` scan cap, roots `TOO_LARGE` when a filter grows after its preview, pre-flight record and object caps, the workflow export rate limit at the HTTP layer | identity_builder | landed; reported by the engineer (`2d183c1c`, `56a372d8`) |
-| H7 | SIEM catalogue and projection for the portable and configuration events | observability_builder | landed; reported by the engineer (`7e66c90c`) |
-| H8 | Client: three tabs on **Portable transfer** (**Business records**, **Workflows**, **Configuration**), record pickers, workflow table, configuration export and import screens; `/admin/settings/transfer` redirects; the old version 1 preview removed | client_builder | landed; reported by the engineer (`e1df6cb0`, `99a287b3`, `94b7f353`) |
-| H9 | Secret scan: the synthetic test value in `8f215edb` renamed and its reviewed fingerprint ignored (D11; carried to `main` in PR #79, L-CI2) | identity_builder, lead | done (`2fbea704`) |
-| Docs | ADMIN_GUIDE, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | this commit |
+| H1 | Contract r1–r3.1 with lead rulings, frozen API, and the as-built "Deviations and clarifications" D1–D11 | identity maintainer, security reviewer, lead | done (`42529c29`, `fe050f36`, `4317824d`, `ed9f519d`, `48b2ebb5`) |
+| H2 | Record selection: customer and order pickers with the same matcher as the export, token-bound "select all matching", group closure and mixed (union) selection, pre-flight limits, refusal audit; migration `0021` | identity maintainer | landed; reported by the engineer (`2186e352`, `7c297070`, `c79b43d5`, `23f5f562`, `b07e2d91`) |
+| H3 | Workflow export: fresh step-up, refused while jobs drain, stricter rate limit | identity maintainer | landed; reported by the engineer (`959ba5c8`) |
+| H4 | Configuration format v2: categories, encrypted-only file, owner import hooks (SMTP, Graph, Stripe, off-site backup, Files, attention alerts), access-critical confirmation, review fixes N12/N13 | identity maintainer | landed; reported by the engineer (`8f215edb`, `e8b4880d`, `81a74a7f`, `204efbaa`) |
+| H5 | Settings-path defect fix (C10, below) and the version 1 import rule (L11) | identity maintainer | landed; reported by the engineer (`a2ce8c12`, `8fd96fd5`, `c0243b36`) |
+| H6 | Tests added after the review gaps, and review notes N-24a–c: version 1 files through the owner hooks, the `TOO_BROAD` scan cap, roots `TOO_LARGE` when a filter grows after its preview, pre-flight record and object caps, the workflow export rate limit at the HTTP layer | identity maintainer | landed; reported by the engineer (`2d183c1c`, `56a372d8`) |
+| H7 | SIEM catalogue and projection for the portable and configuration events | observability maintainer | landed; reported by the engineer (`7e66c90c`) |
+| H8 | Client: three tabs on **Portable transfer** (**Business records**, **Workflows**, **Configuration**), record pickers, workflow table, configuration export and import screens; `/admin/settings/transfer` redirects; the old version 1 preview removed | client maintainer | landed; reported by the engineer (`e1df6cb0`, `99a287b3`, `94b7f353`) |
+| H9 | Secret scan: the synthetic test value in `8f215edb` renamed and its reviewed fingerprint ignored (D11; carried to `main` in PR #79, L-CI2) | identity maintainer, lead | done (`2fbea704`) |
+| Docs | ADMIN_GUIDE, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery maintainer | this commit |
 
 Not changed: the portable package format (format 3, contract 3.0), the workflow file format, and manual entry of up to 100 public IDs. Configuration files never carry secrets.
 
@@ -679,9 +679,9 @@ Contract deviations and clarifications, as built (contract section "Deviations a
 Verification:
 
 - **Final code head:** `56a372d8` (with `main` `7580adb5` and later `cd42b6e2` merged in). CI on the docs head: to be read by the lead. On the earlier docs head `cb6ce989`, every check passed except "upgrade from 89c5cb8", which stopped three times with the runner exit 75 (L-CI3).
-- **Full run** (engineer-reported by identity_builder): server suite on `48b2ebb5`: 219 files, 2932 passed, 4 todo, 0 failed; type-check and lint exit 0. On `56a372d8`: type-check and whole-repo lint exit 0; the 6 affected test files 193 passed, 0 failed. The full server suite was not re-run on `56a372d8` (it adds 2 tests). Not run by the engineer on either sha: the client suite (no client files changed after `2fbea704`) and `pnpm build`.
-- **Code review** (mfa_security_reviewer, source reading only, no tests run): part C and the review fixes were read before the click pass. The version 1 path with the owner hooks was found to leave the security posture unchanged; the import screen itself was not read. The non-test delta after `2fbea704`, up to `56a372d8`, was read with no open findings (as relayed by the lead).
-- **Live QA** (tester-reported by observability_builder, not clicked by the lead; exactly `2fbea704`, two production-profile instances, one upgraded from 21 to 22 migrations on existing rows and one clean; synthetic data): no blocking defect.
+- **Full run** (engineer-reported by identity maintainer): server suite on `48b2ebb5`: 219 files, 2932 passed, 4 todo, 0 failed; type-check and lint exit 0. On `56a372d8`: type-check and whole-repo lint exit 0; the 6 affected test files 193 passed, 0 failed. The full server suite was not re-run on `56a372d8` (it adds 2 tests). Not run by the engineer on either sha: the client suite (no client files changed after `2fbea704`) and `pnpm build`.
+- **Code review** (security reviewer, source reading only, no tests run): part C and the review fixes were read before the click pass. The version 1 path with the owner hooks was found to leave the security posture unchanged; the import screen itself was not read. The non-test delta after `2fbea704`, up to `56a372d8`, was read with no open findings (as relayed by the lead).
+- **Live QA** (tester-reported by observability maintainer, not clicked by the lead; exactly `2fbea704`, two production-profile instances, one upgraded from 21 to 22 migrations on existing rows and one clean; synthetic data): no blocking defect.
   1. Pickers: name, customer ID and e-mail search; paging; select all matching; mixed customers and orders; manual IDs.
   2. Refusals: selection changed (409), 501 IDs (400), role (403), no step-up (403), maintenance (503).
   3. Round trip A → B with exactly the selected records. The import and the order-group case were done through the API, not the browser.
@@ -734,26 +734,26 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 
 Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_23_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #75, branch `feat/increment-23-mfa-self-choice`, cut from `main` at `d6e3afa4`, merged with `main` at `76d2dd2f` (`aada1802`), with the increment 22 branch at `29f203dc` (`08067ad7`) and with `main` at `7edbc10d` (`b7f9e28e`). Migration `0020_increment_23` (additive): 21 migrations (`0000`–`0020`).
 
-<!-- delivery_builder: commits from git log d6e3afa4..b7f9e28e on the branch; facts checked against the code; verification facts relayed by the lead with their labels. -->
+<!-- Commits from git log d6e3afa4..b7f9e28e on the branch; facts checked against the code; verification facts relayed by the lead with their labels. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| G1 | Contract r1–r4: security design review, lead rulings LA1–LA4, frozen API, as-built and review-fix notes | assurance_builder, mfa_security_reviewer, lead | done (`8cebd240`, `3b95e5d2`, `0d910f01`, `b5caa769`, `6cbb88f8`, `12363512`) |
-| G2 | Server, first sign-in: migration `0020`, settings S1 (`choose`) / S2 (methods customers may choose) / S3 (self-change) with notices and waiting count, `choose_mfa_method` step, session-aware method rule, method recorded only with the first successful proof, cooling stamps | assurance_builder | landed; reported by the engineer (`0d9e4a95`, `a10e6d73`, `c769c946`, `c9fb7bf1`, `50a3c139`) |
-| G3 | Server, self-service change: begin/cancel/commit, step-up with the current method, proof of the new method, shared write with the administrator path, other sessions signed out and the current one rotated, 3 changes per 24 h, 24 h waiting period, mandatory security mail and in-app notice | assurance_builder | landed; reported by the engineer (`1e84bc20`, `52a9cf36`, `ca5c2f18`) |
-| G4 | Review fixes F1–F5, D6 refusal tests, catalogue key checks | assurance_builder | landed; reported by the engineer (`25fdea7d`, `18bc10c4`, `2ecf6886`, `fb9a51fa`, `481289a5`, `276ee336`, `000213fa`) |
-| G5 | SIEM catalogue for the ten new audit events | observability_builder | landed; reported by the engineer (`eb28d3cc`) |
-| G6 | Client: **Sign-in verification** settings page, **Choose how to verify your sign-in** (`/mfa/choose`), **Choose a different method**, **Sign-in verification** card on Security, Credentials tab **Last changed**; fresh session refresh after sign-in steps | client_builder | landed; reported by the engineer (`ff139fe8`, `7ff059f3`, `43a75695`, `2be10d6a`, `16de4c71`, `50bf5940`, `9314c120`, `e23d5cd5`) |
-| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery_builder | this commit |
+| G1 | Contract r1–r4: security design review, lead rulings LA1–LA4, frozen API, as-built and review-fix notes | assurance maintainer, security reviewer, lead | done (`8cebd240`, `3b95e5d2`, `0d910f01`, `b5caa769`, `6cbb88f8`, `12363512`) |
+| G2 | Server, first sign-in: migration `0020`, settings S1 (`choose`) / S2 (methods customers may choose) / S3 (self-change) with notices and waiting count, `choose_mfa_method` step, session-aware method rule, method recorded only with the first successful proof, cooling stamps | assurance maintainer | landed; reported by the engineer (`0d9e4a95`, `a10e6d73`, `c769c946`, `c9fb7bf1`, `50a3c139`) |
+| G3 | Server, self-service change: begin/cancel/commit, step-up with the current method, proof of the new method, shared write with the administrator path, other sessions signed out and the current one rotated, 3 changes per 24 h, 24 h waiting period, mandatory security mail and in-app notice | assurance maintainer | landed; reported by the engineer (`1e84bc20`, `52a9cf36`, `ca5c2f18`) |
+| G4 | Review fixes F1–F5, D6 refusal tests, catalogue key checks | assurance maintainer | landed; reported by the engineer (`25fdea7d`, `18bc10c4`, `2ecf6886`, `fb9a51fa`, `481289a5`, `276ee336`, `000213fa`) |
+| G5 | SIEM catalogue for the ten new audit events | observability maintainer | landed; reported by the engineer (`eb28d3cc`) |
+| G6 | Client: **Sign-in verification** settings page, **Choose how to verify your sign-in** (`/mfa/choose`), **Choose a different method**, **Sign-in verification** card on Security, Credentials tab **Last changed**; fresh session refresh after sign-in steps | client maintainer | landed; reported by the engineer (`ff139fe8`, `7ff059f3`, `43a75695`, `2be10d6a`, `16de4c71`, `50bf5940`, `9314c120`, `e23d5cd5`) |
+| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, UPGRADE, this file, APPLICATION_CONTEXT, session log | delivery maintainer | this commit |
 
 Not changed: staff and administrators stay administrator-set and administrators never use e-mail codes; an account ever set to an e-mail method still cannot be promoted to administrator; the administrator's **Change** signs the user out of every session, as before. Nothing changes on upgrade until an administrator saves the new settings.
 
 Verification:
 
 - **Final code head:** `b7f9e28e` (merge of `main` `7edbc10d`; it adds only main's docs to `000213fa`). Merge conflicts with increment 22 were in `server/modules/siem/catalogue.ts` (increment union line) and `server/modules/siem/rfc5424.test.ts` (both tests kept); the catalogue owner read the resolution. CI on the docs head `fc19bc89` (lead-verified): 16 success, 2 skipped, 0 failure, after one re-run of the known runner exit 75 in the "upgrade from f251a10" job.
-- **Full run** (engineer-reported by assurance_builder, on `000213fa`, the same code as the head): frozen install ok; server 214 files, 2787 passed, 4 todo; client 134 files, 1938 passed; build ok. On `b7f9e28e`: type-check, whole-repo lint and `pnpm audit` all exit 0.
-- **Code review** (mfa_security_reviewer, source reading only, no tests run): approved `aada1802` (server), `12363512` (review fixes F1–F5, SIEM catalogue, client wiring) and `9314c120` (session-refresh failure handling and tests). He also approved `b7f9e28e`, the merge resolution, before the docs push (lead-relayed). Corrected after merge: the docs commit still called this read pending.
-- **Live QA A** (tester-reported by observability_builder, not clicked by the lead; production-profile preview, head `b7f9e28e`, database migrated from 20 to 21 migrations, `mysql2` `3.25.0`, synthetic data): items 1–11 passed.
+- **Full run** (engineer-reported by assurance maintainer, on `000213fa`, the same code as the head): frozen install ok; server 214 files, 2787 passed, 4 todo; client 134 files, 1938 passed; build ok. On `b7f9e28e`: type-check, whole-repo lint and `pnpm audit` all exit 0.
+- **Code review** (security reviewer, source reading only, no tests run): approved `aada1802` (server), `12363512` (review fixes F1–F5, SIEM catalogue, client wiring) and `9314c120` (session-refresh failure handling and tests). He also approved `b7f9e28e`, the merge resolution, before the docs push (lead-relayed). Corrected after merge: the docs commit still called this read pending.
+- **Live QA A** (tester-reported by observability maintainer, not clicked by the lead; production-profile preview, head `b7f9e28e`, database migrated from 20 to 21 migrations, `mysql2` `3.25.0`, synthetic data): items 1–11 passed.
   1. After the upgrade the settings keep their earlier values.
   2. **Sign-in verification** settings: step-up, warnings, waiting count, 3 audit events.
   3. First sign-in, authenticator path: a session still at the choice step is blocked (redirect, and the API answers 403 `ACCOUNT_STEP_PENDING`); the security mail is queued.
@@ -765,7 +765,7 @@ Verification:
   9. Layout at 320, 768 and 1280 px, keyboard only, 0 axe violations.
   10. Audit Centre events contain no code or e-mail address.
   11. Increment 22 regression.
-- **Live QA B** (tester-reported by observability_builder, not clicked by the lead; development profile, loopback mail sink; same head `b7f9e28e`, a separate throwaway database, no product code edited and no check disabled; the production profile refuses loopback mail by design, so these could not be clicked there):
+- **Live QA B** (tester-reported by observability maintainer, not clicked by the lead; development profile, loopback mail sink; same head `b7f9e28e`, a separate throwaway database, no product code edited and no check disabled; the production profile refuses loopback mail by design, so these could not be clicked there):
   1. First sign-in choosing **E-mail code**: the code arrived and the customer was signed in; the `auth.mfa_method_chosen` security mail arrived.
   2. All five switches end to end (e-mail → both, both → e-mail, e-mail → authenticator, authenticator → both, authenticator → e-mail with the removal warning): proof asked each time, the other session went from 200 to 401, the `auth.mfa_method_changed` security mail arrived each time.
   3. A wrong code and a reused sign-in code were refused; codes were refused across purposes both ways (a sign-in code on the method-change screen, a method-change code on the sign-in screen).
@@ -785,16 +785,16 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 
 Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_22_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). PR #74, branch `feat/increment-22-bulk-reconcile`, from `main` at `d6e3afa4`, later merged with `main` at `76d2dd2f`. No migration: 20 migrations (`0000`–`0019`).
 
-<!-- delivery_builder: commits from git log d6e3afa4..29f203dc on the branch; facts checked against the code. -->
+<!-- Commits from git log d6e3afa4..29f203dc on the branch; facts checked against the code. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| F1 | Contract, lead decisions Q1–Q4 | identity_builder, lead | done (`6df3ddd5`) |
-| F2 | Server: `jobs.admin.reconcileMany` (at most 100 ids, typed word, external-systems attestation, step-up, one transaction per item through the single-job rule), `jobs.admin.awaitingReconciliation`, `unreconciledOnly` list filter, failed-item warning without message text, request id returned as the audit reference | identity_builder | landed; reported by the engineer (`5f286d87`, `3d6955a9`, `94e87482`, `1cab60a0`, `3161126b`) |
-| F3 | SIEM catalogue for `job.unknown.acknowledged` and `job.unknown.batch_reconciled` (`batch_id` local only) | observability_builder | landed; reported by the engineer (`a33194ec`) |
-| F4 | Client: **Awaiting reconciliation** filter and selection, bulk dialog, result with audit reference, Maintenance link, reconciliation state inside the **Status** cell (fits 768 px) | client_builder | landed; reported by the engineer (`bb7d8b92`, `40f6ca5f`, `7a8771d9`, `970ea4fa`, `a7a87733`, `e1f0d27e`) |
-| F5 | Tests: awkward values round-trip on real MySQL (L-D3); six-digit checks mask id-shaped tokens (L-T1) | identity_builder | landed (`5562cef1`, `29f203dc`; `224dfbbd`) |
-| Docs | UPGRADE, ADMIN_GUIDE, this file, APPLICATION_CONTEXT, session log, contract cross-link | delivery_builder | this commit |
+| F1 | Contract, lead decisions Q1–Q4 | identity maintainer, lead | done (`6df3ddd5`) |
+| F2 | Server: `jobs.admin.reconcileMany` (at most 100 ids, typed word, external-systems attestation, step-up, one transaction per item through the single-job rule), `jobs.admin.awaitingReconciliation`, `unreconciledOnly` list filter, failed-item warning without message text, request id returned as the audit reference | identity maintainer | landed; reported by the engineer (`5f286d87`, `3d6955a9`, `94e87482`, `1cab60a0`, `3161126b`) |
+| F3 | SIEM catalogue for `job.unknown.acknowledged` and `job.unknown.batch_reconciled` (`batch_id` local only) | observability maintainer | landed; reported by the engineer (`a33194ec`) |
+| F4 | Client: **Awaiting reconciliation** filter and selection, bulk dialog, result with audit reference, Maintenance link, reconciliation state inside the **Status** cell (fits 768 px) | client maintainer | landed; reported by the engineer (`bb7d8b92`, `40f6ca5f`, `7a8771d9`, `970ea4fa`, `a7a87733`, `e1f0d27e`) |
+| F5 | Tests: awkward values round-trip on real MySQL (L-D3); six-digit checks mask id-shaped tokens (L-T1) | identity maintainer | landed (`5562cef1`, `29f203dc`; `224dfbbd`) |
+| Docs | UPGRADE, ADMIN_GUIDE, this file, APPLICATION_CONTEXT, session log, contract cross-link | delivery maintainer | this commit |
 
 Not changed: `deploy/upgrade.sh` and its unknown-jobs check (no bypass); the single **Record reconciliation** on **Job details** (same input, codes and audit event). Nothing is re-run, retried or resent.
 
@@ -803,9 +803,9 @@ Verification:
 - **Final code head:** `29f203dc` (adds one test file after `224dfbbd`). CI on the docs head `f2b4efda` (lead-verified): 16 success, 2 skipped, 0 failure. On `29f203dc` the job "auto-install (public certificate path, ACME test authority)" stopped with the known runner exit 75 in "Make the runner look like a new server"; it was not re-run, because the docs commit starts a fresh run.
 - **Merged** as `7edbc10d` (merge commit, parents `76d2dd2f` and `f2b4efda`, tree `0696a616`) with the lead's authorisation. CI on `main` (lead-verified): the compose stack job hit the known port-443 runner fault and passed on one re-run; final 17 success, 1 skipped, 0 failure.
 - **CI on `224dfbbd`** (lead-verified): 16 success, 2 skipped, 0 failure.
-- **Code review** (mfa_security_reviewer, source reading only, no tests run): approved `7a8771d9…224dfbbd` (lead-relayed).
-- **Layout fixes** (tester-measured by observability_builder): the Jobs table fits at tablet width (768 px) with the reconciliation state inside the **Status** cell (`e1f0d27e`); the Audit Centre reason column and the job type wrap at desktop width through the shared code-identifier wrapping (`a7a87733`).
-- **Live QA** (tester-reported by observability_builder, on head `224dfbbd`, a build with `mysql2` `3.25.0`, preview with synthetic data): all 6 items passed. The clicked pass did not run on `29f203dc`; that head adds one test file only (`tests/sqlEscaping.test.ts`, +63/−6, lead-verified).
+- **Code review** (security reviewer, source reading only, no tests run): approved `7a8771d9…224dfbbd` (lead-relayed).
+- **Layout fixes** (tester-measured by observability maintainer): the Jobs table fits at tablet width (768 px) with the reconciliation state inside the **Status** cell (`e1f0d27e`); the Audit Centre reason column and the job type wrap at desktop width through the shared code-identifier wrapping (`a7a87733`).
+- **Live QA** (tester-reported by observability maintainer, on head `224dfbbd`, a build with `mysql2` `3.25.0`, preview with synthetic data): all 6 items passed. The clicked pass did not run on `29f203dc`; that head adds one test file only (`tests/sqlEscaping.test.ts`, +63/−6, lead-verified).
   1. Bulk reconciliation end to end: 3 unknown jobs of 2 types, the external-systems tick, the typed word and step-up; the result showed the counts, the audit reference and the link.
   2. The link showed exactly 4 events for the request (1 summary and 3 per-job); reason codes wrap at underscores.
   3. Refusals: a wrong word keeps the button disabled and the API answers 400; sending the same jobs again reports 3 skipped as already reconciled and 0 reconciled; a staff user without the maintenance permission does not see the action and gets 403 on both procedures.
@@ -840,9 +840,9 @@ Open notes (Low unless stated; owner decisions, no change made unless stated):
 
 ## Mobile design documents (PR #68)
 
-Design proposal only, nothing built: [docs/mobile/](../mobile/README.md) holds the architecture and the phased master prompt for future native iOS and Android customer apps, written by the lead, edited and fact-checked by delivery_builder against `main` at `a18a052d` (fact-check record F1–F11 at the end of the architecture).
+Design proposal only, nothing built: [docs/mobile/](../mobile/README.md) holds the architecture and the phased master prompt for future native iOS and Android customer apps, written by the lead, edited and fact-checked by delivery maintainer against `main` at `a18a052d` (fact-check record F1–F11 at the end of the architecture).
 
-- **Security review** (mfa_security_reviewer, source reading only, no tests run): 4 Medium, 6 Low and 3 Note findings on `5fa77b9c` (design gaps, no factual errors), all accepted and written into both documents in `6122ccb4` and closed on re-read; follow-ups L7, N4, N5 and N6 applied in `2ac7b301`.
+- **Security review** (security reviewer, source reading only, no tests run): 4 Medium, 6 Low and 3 Note findings on `5fa77b9c` (design gaps, no factual errors), all accepted and written into both documents in `6122ccb4` and closed on re-read; follow-ups L7, N4, N5 and N6 applied in `2ac7b301`.
 - **PR CI on `2ac7b301`:** 18 runs, 16 success, 2 skipped, 0 failure, no re-runs.
 - **Merged:** PR #68 as `1db2cd3b` (merge commit, parents `a18a052d` and `2ac7b301`) with "MERGE AUTHORISED 2ac7b301…" from the lead; the merge tree `3f5c3c4b` equals the tree of `2ac7b301`. CI on `main` at `1db2cd3b`: 18 runs; the job "upgrade from f251a10" stopped with the known runner exit 75 in "Make the runner look like a new server" and was re-run once (`gh run rerun --failed`, which also re-ran the four other native-install jobs of that run); final result 17 success, 1 skipped, 0 failure.
 - Not verified: nothing in the documents was built or run; Apple and Google store rules were not re-checked.
@@ -851,31 +851,31 @@ Design proposal only, nothing built: [docs/mobile/](../mobile/README.md) holds t
 
 Owner's requests in the session of 2026-12-20 ([contract](../engineering/INCREMENT_21_CONTRACT.md), [session log](../session-logs/2026-12-20-session-01.md)). Draft PR #66, branch `feat/increment-21-policies-order-flow`, from `main` at `a853de0f`. Migrations `0017`–`0019`.
 
-<!-- delivery_builder: commits from git log a853de0f..1334df96 on the branch; facts checked against the code. -->
+<!-- Commits from git log a853de0f..1334df96 on the branch; facts checked against the code. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| F1 | Contract, lead rulings LA1–LA4, Q2, Q3, Q5, copy-sequence ruling; design review | assurance_builder, mfa_security_reviewer | done (`430ee3c4`, `eec928fd`, `19f6705b`, `43ab51d9`, `c652cc25`; corrections in the docs commit) |
-| F2 | Orders and workflows: customer phases, exit guard (R12a), order button and `orders.start`, single-forward wording, restore | assurance_builder | landed; reported by the engineer (`b2d181ea`, `db450e3d`, `377bab37`, `5ff6c819`, `cf12fc76`) |
-| F3 | Files: customer version pointer, shared customer filter, staff choice | identity_builder | landed; reported by the engineer (`58c7a34c`, `e3489748`, `d5367764`, `13545617`) |
-| F4 | Policies: bulk add, `/terms`, stamped copies with sequence and history, integrity alert | identity_builder | landed; reported by the engineer (`43940eb1`, `1b162dfc`, `f3e0dbe3`, `850630d5`, `2ec52029`) |
-| F5 | Settings, audit and SIEM: customer menu, business time zone, new events, `compliance` alert source | observability_builder | landed; reported by the engineer (`fba7f2d8`, `47c14e39`, `c903c6b8`, `a5456368`, `eaa7282f`, `01d53255`) |
-| F6 | Client: order buttons, phase editor, restore, file version UI, policy UI, customer menu, print | client_builder | landed; reported by the engineer (`22dce5e3`, `71c5e956`, `9a621985`, `8ace7a32`, `71b31895`, `48a976d6`, `1c2e8a5d`, `6eb30379`, `1334df96`) |
-| F7 | Migrations `0017`–`0019`, integration journeys, CI client step, docs | delivery_builder | done (`cbff82c4`, `3bfe5b80`, `1df104b2`, `29da81dd`, `839e954f`, `77ab29ae`, `98d5dea0`, `a52f31e1`; docs `6ecab943`); merge record in a follow-up pull request |
-| F8 | Isolation probes for `orders.start` and `myAcceptedCopy` | assurance_builder, identity_builder | landed (`3e5ca8fc`) |
-| F9 | Fixes from the click-through pass: orders (`cdef1701`, `19330ecd`, `a9a97aa3`, `ec6f5ab3`, `86418850`), files (`1ea1dedd`, `50ff5bed`, `87e32d7d`), client (`b6bd9129`, `721953be`, `0f24cb87`, `1f754df9`, `ccb042e4`, `2ab56fb9`, `76405340`, `435aadbd`); orders case 8 (`4302201d`); **Messages** hidden by default (`2f03a3de`) | assurance_builder, identity_builder, client_builder | landed; reported by the engineers |
+| F1 | Contract, lead rulings LA1–LA4, Q2, Q3, Q5, copy-sequence ruling; design review | assurance maintainer, security reviewer | done (`430ee3c4`, `eec928fd`, `19f6705b`, `43ab51d9`, `c652cc25`; corrections in the docs commit) |
+| F2 | Orders and workflows: customer phases, exit guard (R12a), order button and `orders.start`, single-forward wording, restore | assurance maintainer | landed; reported by the engineer (`b2d181ea`, `db450e3d`, `377bab37`, `5ff6c819`, `cf12fc76`) |
+| F3 | Files: customer version pointer, shared customer filter, staff choice | identity maintainer | landed; reported by the engineer (`58c7a34c`, `e3489748`, `d5367764`, `13545617`) |
+| F4 | Policies: bulk add, `/terms`, stamped copies with sequence and history, integrity alert | identity maintainer | landed; reported by the engineer (`43940eb1`, `1b162dfc`, `f3e0dbe3`, `850630d5`, `2ec52029`) |
+| F5 | Settings, audit and SIEM: customer menu, business time zone, new events, `compliance` alert source | observability maintainer | landed; reported by the engineer (`fba7f2d8`, `47c14e39`, `c903c6b8`, `a5456368`, `eaa7282f`, `01d53255`) |
+| F6 | Client: order buttons, phase editor, restore, file version UI, policy UI, customer menu, print | client maintainer | landed; reported by the engineer (`22dce5e3`, `71c5e956`, `9a621985`, `8ace7a32`, `71b31895`, `48a976d6`, `1c2e8a5d`, `6eb30379`, `1334df96`) |
+| F7 | Migrations `0017`–`0019`, integration journeys, CI client step, docs | delivery maintainer | done (`cbff82c4`, `3bfe5b80`, `1df104b2`, `29da81dd`, `839e954f`, `77ab29ae`, `98d5dea0`, `a52f31e1`; docs `6ecab943`); merge record in a follow-up pull request |
+| F8 | Isolation probes for `orders.start` and `myAcceptedCopy` | assurance maintainer, identity maintainer | landed (`3e5ca8fc`) |
+| F9 | Fixes from the click-through pass: orders (`cdef1701`, `19330ecd`, `a9a97aa3`, `ec6f5ab3`, `86418850`), files (`1ea1dedd`, `50ff5bed`, `87e32d7d`), client (`b6bd9129`, `721953be`, `0f24cb87`, `1f754df9`, `ccb042e4`, `2ab56fb9`, `76405340`, `435aadbd`); orders case 8 (`4302201d`); **Messages** hidden by default (`2f03a3de`) | assurance maintainer, identity maintainer, client maintainer | landed; reported by the engineers |
 
 Verification:
 
-- **Live QA** by observability_builder at `1334df96`: 13 of 13 cases passed (engineer-reported); record and NOT TESTED list in [INCREMENT_21_LIVE_QA.md](../verification/INCREMENT_21_LIVE_QA.md).
-- **Migration check** (observability_builder): `0016` → `0019` with existing rows passed; drizzle's original `0019` order (drop the old unique index first) failed with MySQL error 1553, so the committed file adds before it drops.
-- **CI on `a52f31e1`** (read by delivery_builder): 18 runs, 16 success, 2 skipped, 0 failure; server step 208 files, 2687 tests passed + 4 todo; client step 133 files, 1890 tests passed. This was the first run on the branch where the client step completed.
-- **CI on `6eb30379`** (read by delivery_builder): the same counts; one native-install job stopped with the runner's exit 75 in the prepare step (job 156176192540) and passed on re-run (156180287896). The single-job re-run re-ran all five jobs of that run; all passed in both attempts.
+- **Live QA** By observability maintainer at `1334df96`: 13 of 13 cases passed (engineer-reported); record and NOT TESTED list in [INCREMENT_21_LIVE_QA.md](../verification/INCREMENT_21_LIVE_QA.md).
+- **Migration check** (observability maintainer): `0016` → `0019` with existing rows passed; drizzle's original `0019` order (drop the old unique index first) failed with MySQL error 1553, so the committed file adds before it drops.
+- **CI on `a52f31e1`** (read by delivery maintainer): 18 runs, 16 success, 2 skipped, 0 failure; server step 208 files, 2687 tests passed + 4 todo; client step 133 files, 1890 tests passed. This was the first run on the branch where the client step completed.
+- **CI on `6eb30379`** (read by delivery maintainer): the same counts; one native-install job stopped with the runner's exit 75 in the prepare step (job 156176192540) and passed on re-run (156180287896). The single-job re-run re-ran all five jobs of that run; all passed in both attempts.
 - **Earlier CI failure on `98d5dea0`** (job 156153283415): two server tests (missing isolation probes, public bootstrap keys), fixed in `3e5ca8fc` and `01d53255`. The four client failures found locally at the same head had not been reported by CI because the client step was skipped; fixed in `1c2e8a5d` (tests) and `a52f31e1` (CI).
 - Not tested: Safari and Firefox, physical phones, screen readers, a live summer-time stamp, outbound e-mail and webhooks. Not verified: the owner's installation and its labels.
-- **Click-through pass** (observability_builder, engineer-reported): per-tree results in the [live QA record](../verification/INCREMENT_21_LIVE_QA.md#click-through-pass); the final clicked pass on tree `baecb62d` passed every case.
-- **CI on `435aadbd`** (final code head, read by delivery_builder): 16 success, 2 skipped (Dependency review, SBOM), 0 failure, no re-runs; server 210 files, 2734 tests passed + 4 todo; client 133 files, 1916 tests passed.
-- **Code review** (mfa_security_reviewer, source reading only, no tests run): no open findings on the eighteen commits after `3d314197`; the case 8 commits `4302201d` (server) and `435aadbd` (client) were read on the exact patch bytes and are clean. Merge: see below.
+- **Click-through pass** (observability maintainer, engineer-reported): per-tree results in the [live QA record](../verification/INCREMENT_21_LIVE_QA.md#click-through-pass); the final clicked pass on tree `baecb62d` passed every case.
+- **CI on `435aadbd`** (final code head, read by delivery maintainer): 16 success, 2 skipped (Dependency review, SBOM), 0 failure, no re-runs; server 210 files, 2734 tests passed + 4 todo; client 133 files, 1916 tests passed.
+- **Code review** (security reviewer, source reading only, no tests run): no open findings on the eighteen commits after `3d314197`; the case 8 commits `4302201d` (server) and `435aadbd` (client) were read on the exact patch bytes and are clean. Merge: see below.
 - **Merged:** PR #66 as `964e31d5` (merge commit) from head `6ecab943`, with "MERGE AUTHORISED 6ecab943…" from the lead. PR CI on `6ecab943`: 18 runs, 16 success, 2 skipped, 0 failure (lead-verified). CI on `main` at `964e31d5`: 18 runs; the job "upgrade from f251a10" stopped with the known runner exit 75 in "Make the runner look like a new server" and was re-run once (`gh run rerun --failed`, which also re-ran the four other native-install jobs of that run, all passed); final 17 success, 1 skipped (Dependency review), 0 failure.
 - **Follow-ups (later clean-up):** the code comment above `customerAcknowledgementsPending` in `server/modules/orders/stages.ts` still calls the field optional ("absent = 0"); phased orders have no **Waive** button for an outstanding customer item (the way out is **Phases** tab → current phase → **Accept submission**); a customer upload or document requirement on the review status of a locked phase is not shown to the customer; refresh [REQUIREMENTS_REGISTER.md](../verification/REQUIREMENTS_REGISTER.md), whose rows on the SAML, SharePoint and Stripe scaffolds, PI-13 (no GitHub remote), MP-11.6 (scans never run) and MP-11.7 (CI never run) and its summary lists predate the GitHub push and later increments; the runner's exit 75 ("outbound-proxy" on 127.0.0.2:443) keeps recurring on the native-install and upgrade jobs.
 - **Follow-up (jobs worker):** the test "refuses to confirm shutdown and marks still-unsettled work unknown" (`server/modules/jobs/jobs.test.ts`) failed once on `main` at `fe804930` (state still "running" when read just after `stop()` rejected) and now waits up to 2 seconds for the marking (test-only change). L-J1 (Low, open, owner decision): when stop times out, the in-flight interrupt is not awaited, so on process exit the unknown marking can fall back to lease expiry (up to 30 s plus the next start's reap) — `server/modules/jobs/worker.ts` stopOnce.
@@ -886,24 +886,24 @@ Verification:
 
 Owner's upgrade of 2026-12-11, about 3:49 AM EST, stopped at the unknown-jobs check ([session log](../session-logs/2026-12-11-session-01.md)). PR #61, branch `feat/increment-20-job-interruptions`, from `main` at `03d72307`; contract [INCREMENT_20_CONTRACT](../engineering/INCREMENT_20_CONTRACT.md). No migration.
 
-<!-- delivery_builder: commits from git log 03d72307..HEAD on the branch; facts checked against the code. -->
+<!-- Commits from git log 03d72307..HEAD on the branch; facts checked against the code. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| F1 | Contract, UI strings, deploy review points, amendment 1, amendment 2 (R9b), MemoryMax deviation | assurance_builder, mfa_security_reviewer | done (`e26b3d60`, `b5d6ef92`, `fa1fc5b6`, `1ea181ae`) |
-| F2 | Superseded settlement for ten scheduled housekeeping types; schedule attention (`jobs.admin.scheduleAttention`); engine-abort rule; vocabulary equality test | assurance_builder | landed; reported by the engineer (`e135a327`, `3ca15c86`, `0e3a6e5a`) |
-| F3 | Four `job` audit events and their SIEM closed vocabularies | observability_builder | landed; reported by the engineer (`58bca9e1`) |
-| F4 | Client: reason line, "A scheduled job is not completing" callouts on Jobs and Maintenance | client_builder | landed; reported by the engineer (`5ddb7add`, `e6bd2180`) |
-| F5 | Upgrade script: unknown-jobs check before and after the build (per-type lines), build priority with preflight fallback, swap line, low-memory warning; CI build-unit probe and synthetic-row cases | delivery_builder | landed; reported by the engineer (`d07f5efb`, `8a4e2347`) |
-| Docs | UPGRADE, BACKUP_AND_RESTORE, Docker README, ADMIN_GUIDE, LOGGING_AND_AUDIT, CHANGELOG, this file, APPLICATION_CONTEXT, session log | delivery_builder | done (`d90c14a0`); merge record in a follow-up pull request |
+| F1 | Contract, UI strings, deploy review points, amendment 1, amendment 2 (R9b), MemoryMax deviation | assurance maintainer, security reviewer | done (`e26b3d60`, `b5d6ef92`, `fa1fc5b6`, `1ea181ae`) |
+| F2 | Superseded settlement for ten scheduled housekeeping types; schedule attention (`jobs.admin.scheduleAttention`); engine-abort rule; vocabulary equality test | assurance maintainer | landed; reported by the engineer (`e135a327`, `3ca15c86`, `0e3a6e5a`) |
+| F3 | Four `job` audit events and their SIEM closed vocabularies | observability maintainer | landed; reported by the engineer (`58bca9e1`) |
+| F4 | Client: reason line, "A scheduled job is not completing" callouts on Jobs and Maintenance | client maintainer | landed; reported by the engineer (`5ddb7add`, `e6bd2180`) |
+| F5 | Upgrade script: unknown-jobs check before and after the build (per-type lines), build priority with preflight fallback, swap line, low-memory warning; CI build-unit probe and synthetic-row cases | delivery maintainer | landed; reported by the engineer (`d07f5efb`, `8a4e2347`) |
+| Docs | UPGRADE, BACKUP_AND_RESTORE, Docker README, ADMIN_GUIDE, LOGGING_AND_AUDIT, CHANGELOG, this file, APPLICATION_CONTEXT, session log | delivery maintainer | done (`d90c14a0`); merge record in a follow-up pull request |
 
 Verification:
 
 - Code review by the lead at `0e3a6e5a` (contract, server, deploy, SIEM, client): no open High, Medium or Low; one optional nit kept as a known limit (the audit centre's external export does not type-check the new numeric keys).
-- **Live QA** by observability_builder at `0e3a6e5a`: cases 1–7 passed. Case 8 (the engine-abort rule, R9b) passed in part: the worker-stop abort window was shown live (in case 2), while the heartbeat failure with a live lease and the thrown abort-reason path are covered by unit tests only. Environment: an isolated sandbox installation upgraded from `03d72307`, a local SIEM collector, headless Chromium at 1440 and 320 px. Case 4 used seeded slot rows with expired leases; case 3 used a worker started with a mismatched audit chain key. The deploy script changes were exercised only in CI (the native install and upgrade jobs), not by QA.
-- **CI on `0e3a6e5a`** (read by delivery_builder): 18 runs, 16 success, 2 skipped (SBOM, Dependency review), 0 failure, no re-runs. Both upgrade jobs passed the unknown-jobs cases before and after the build; both auto-install jobs passed the build-unit probe.
+- **Live QA** By observability maintainer at `0e3a6e5a`: cases 1–7 passed. Case 8 (the engine-abort rule, R9b) passed in part: the worker-stop abort window was shown live (in case 2), while the heartbeat failure with a live lease and the thrown abort-reason path are covered by unit tests only. Environment: an isolated sandbox installation upgraded from `03d72307`, a local SIEM collector, headless Chromium at 1440 and 320 px. Case 4 used seeded slot rows with expired leases; case 3 used a worker started with a mismatched audit chain key. The deploy script changes were exercised only in CI (the native install and upgrade jobs), not by QA.
+- **CI on `0e3a6e5a`** (read by delivery maintainer): 18 runs, 16 success, 2 skipped (SBOM, Dependency review), 0 failure, no re-runs. Both upgrade jobs passed the unknown-jobs cases before and after the build; both auto-install jobs passed the build-unit probe.
 - Reviews (lead code review, security design review) were source reading only. Not tested: the owner's server, a real low-memory server, a real SIEM, Safari, phones, screen readers.
-- **Merged:** PR #61 as `b4d7b86c` (merge commit) from head `d90c14a0`, with "MERGE AUTHORISED d90c14a0…" from the lead. PR CI on `d90c14a0`: 18 runs, 16 success, 2 skipped, 0 failure (lead-verified). CI on `main` at `b4d7b86c`: 18 runs, 17 success, 1 skipped (Dependency review), 0 failure, no re-runs (read by delivery_builder).
+- **Merged:** PR #61 as `b4d7b86c` (merge commit) from head `d90c14a0`, with "MERGE AUTHORISED d90c14a0…" from the lead. PR CI on `d90c14a0`: 18 runs, 16 success, 2 skipped, 0 failure (lead-verified). CI on `main` at `b4d7b86c`: 18 runs, 17 success, 1 skipped (Dependency review), 0 failure, no re-runs (read by delivery maintainer).
 - **Runner `outbound-proxy`:** decision (iii) unchanged: a job that stops with exit 75 in the prepare step is re-run once by hand on the current head, and the lead is told both job ids.
 - Not verified: the owner's server (memory, swap, disk scheduler, whether the lower build priority prevents the interruptions there); the I/O priority settings (best effort); the Docker update path (no gate there, known limit).
 
@@ -911,26 +911,26 @@ Verification:
 
 Owner's prompt of 2026-12-10, 8:05 PM EST ([session log](../session-logs/2026-12-10-session-01.md#increment-19)). PR #58, branch `feat/increment-19-sharepoint-folder-link`, from `main` at `8b922a92`; contract [INCREMENT_19_CONTRACT](../engineering/INCREMENT_19_CONTRACT.md). No migration; 17 migrations stay applied ([UPGRADE](../operations/UPGRADE.md#increment-19-no-migration)). Merged as `aada543c80b90d9e1e64262ac2944afaf1c353af` (merge commit) from head `e391694365a7c70e7333fd562d5cfa2c5e1953b3`. Code head `e3916943`: the docs commit `fbc2d676` sits on `c640293d`, and the SX1 fix `e3916943` came after it.
 
-<!-- delivery_builder: commits from git log 8b922a92..HEAD on the branch; facts checked against the code. -->
+<!-- Commits from git log 8b922a92..HEAD on the branch; facts checked against the code. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| F1 | Contract, lead decisions H1–H5, security design review DL1–DL4 | identity_builder, mfa_security_reviewer | done (`3ae9f34f`, `39ae1f74`, `af55cf1a`) |
-| F2 | `storage.orderFolders.links` (query) and `storage.orderFolders.openLink` (mutation): orders.read_all + files.manage, live session, readable order; one read-only Graph lookup; address check; per-user and per-connection budgets; cool-down on Graph 429/503 (R4–R16) | identity_builder | landed; reported by the engineer (`0e69d808`, review fixes SL1/SL2 `cb60aca4`) |
-| F3 | Client: Find SharePoint folder / Open SharePoint folder in the order header and on the SharePoint sync tab (R17–R21) | client_builder | landed; reported by the engineer (`1265db9c`, `107f2bd9`) |
-| F4 | Audit `storage.order_folder.link_issued` and SIEM catalogue (R14–R15) | observability_builder | landed; reported by the engineer (`cb29621a`, review fix SX1 `e3916943`) |
-| F5 | Older-format workflows: steps in flow order; next phase never a closing status | assurance_builder | landed; reported by the engineer (`d30b4f7d`, `0aa96fb3`) |
-| Tests | Unit (`orderFolderLinks.test.ts`), integration journey over HTTP (`journey-folder-link.test.ts`, 9 tests), client tests | identity_builder, delivery_builder, client_builder | landed; reported by the engineer (`0e69d808`, `550063a2`, `c640293d`, `1265db9c`) |
-| Docs | ADMIN_GUIDE, storage API.md (`c95d2c60`); CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, session log | identity_builder, delivery_builder | done (`fbc2d676`); merge record in a follow-up pull request |
+| F1 | Contract, lead decisions H1–H5, security design review DL1–DL4 | identity maintainer, security reviewer | done (`3ae9f34f`, `39ae1f74`, `af55cf1a`) |
+| F2 | `storage.orderFolders.links` (query) and `storage.orderFolders.openLink` (mutation): orders.read_all + files.manage, live session, readable order; one read-only Graph lookup; address check; per-user and per-connection budgets; cool-down on Graph 429/503 (R4–R16) | identity maintainer | landed; reported by the engineer (`0e69d808`, review fixes SL1/SL2 `cb60aca4`) |
+| F3 | Client: Find SharePoint folder / Open SharePoint folder in the order header and on the SharePoint sync tab (R17–R21) | client maintainer | landed; reported by the engineer (`1265db9c`, `107f2bd9`) |
+| F4 | Audit `storage.order_folder.link_issued` and SIEM catalogue (R14–R15) | observability maintainer | landed; reported by the engineer (`cb29621a`, review fix SX1 `e3916943`) |
+| F5 | Older-format workflows: steps in flow order; next phase never a closing status | assurance maintainer | landed; reported by the engineer (`d30b4f7d`, `0aa96fb3`) |
+| Tests | Unit (`orderFolderLinks.test.ts`), integration journey over HTTP (`journey-folder-link.test.ts`, 9 tests), client tests | identity maintainer, delivery maintainer, client maintainer | landed; reported by the engineer (`0e69d808`, `550063a2`, `c640293d`, `1265db9c`) |
+| Docs | ADMIN_GUIDE, storage API.md (`c95d2c60`); CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, session log | identity maintainer, delivery maintainer | done (`fbc2d676`); merge record in a follow-up pull request |
 
 Verification:
 
-- Live QA by observability_builder at `cb29621a` (`c640293d` adds tests only): 8 cases passed, no defects, on a fresh local database with a production-profile build behind local HTTPS, a fake Microsoft Graph and headless Chromium with axe; upgrade from `main` `8b922a92` with 5 seeded orders passed (reported by the engineer, not independently verified).
-- Integration journey `journey-folder-link.test.ts` 9/9 at `c640293d`, lint 0 findings, type-check clean (delivery_builder); the drive-lookup 503 test fails at `107f2bd9` and passes from `cb60aca4`. assurance_builder reported `shared/workflowStages` and orders tests 403/403 at `0aa96fb3` (reported by the engineers, not independently verified).
-- CI on `c640293d` as read by delivery_builder: 18 runs, 16 success, 2 skipped (SBOM, Dependency review), 0 failure, no re-runs. CI on `fbc2d676`: 18 runs, 16 success, 2 skipped, 0 failure.
+- Live QA by observability maintainer at `cb29621a` (`c640293d` adds tests only): 8 cases passed, no defects, on a fresh local database with a production-profile build behind local HTTPS, a fake Microsoft Graph and headless Chromium with axe; upgrade from `main` `8b922a92` with 5 seeded orders passed (reported by the engineer, not independently verified).
+- Integration journey `journey-folder-link.test.ts` 9/9 at `c640293d`, lint 0 findings, type-check clean (delivery maintainer); the drive-lookup 503 test fails at `107f2bd9` and passes from `cb60aca4`. Assurance maintainer reported `shared/workflowStages` and orders tests 403/403 at `0aa96fb3` (reported by the engineers, not independently verified).
+- CI on `c640293d` as read by delivery maintainer: 18 runs, 16 success, 2 skipped (SBOM, Dependency review), 0 failure, no re-runs. CI on `fbc2d676`: 18 runs, 16 success, 2 skipped, 0 failure.
 - Not tested by QA: real Microsoft 365; an order with both phase files and order files folders in the browser (unit tests and integration test 3 only); the real 5-minute lifetime on the wall clock (the clock was moved forward).
-- **SX1** (observability_builder, `e3916943`, after live QA): the SIEM projection forwards `route` and `library_kind` only when they hold one of the closed values (`order_files`, `phase_files`, `order_folders`; `sharepoint`, `onedrive`), so `api.request.*` route templates stay withheld as on `main`. observability_builder reported `formats.test.ts` 21/21, `rfc5424.test.ts` 24/24, eslint and tsc clean (reported by the engineer, not independently verified). Code review by mfa_security_reviewer: no open High, Medium or Low at `e3916943` (lead-reported).
-- **Lead-verified:** GitHub check runs for PR #58 head `e391694365a7c70e7333fd562d5cfa2c5e1953b3`, read by the lead: 18 runs, 16 success, 2 skipped, 0 failure; 15 commits, 35 files. The lead ran no tests locally; lead-verified items are GitHub reads only. CI on the merge commit `aada543c` is reported to the lead separately by delivery_builder.
+- **SX1** (observability maintainer, `e3916943`, after live QA): the SIEM projection forwards `route` and `library_kind` only when they hold one of the closed values (`order_files`, `phase_files`, `order_folders`; `sharepoint`, `onedrive`), so `api.request.*` route templates stay withheld as on `main`. Observability maintainer reported `formats.test.ts` 21/21, `rfc5424.test.ts` 24/24, eslint and tsc clean (reported by the engineer, not independently verified). Code review by security reviewer: no open High, Medium or Low at `e3916943` (lead-reported).
+- **Lead-verified:** GitHub check runs for PR #58 head `e391694365a7c70e7333fd562d5cfa2c5e1953b3`, read by the lead: 18 runs, 16 success, 2 skipped, 0 failure; 15 commits, 35 files. The lead ran no tests locally; lead-verified items are GitHub reads only. CI on the merge commit `aada543c` is reported to the lead separately by delivery maintainer.
 - **Runner `outbound-proxy`:** decision (iii) stands: a job that stops with exit 75 is re-run by hand once and the lead is told. No re-run was needed on PR #58.
 - **Open items:** on older-format (format 2) workflows the stepper lists **Canceled** as a trailing step (pre-existing, not caused by this increment); stored progress that was over-counted on older-format workflows was not recalculated (lead ruling: no one-off recalculation; it stays until real progress passes it); an order with both phase files and order files folders, and real Microsoft 365, were not tested in a browser.
 - **Not verified:** real Microsoft 365, SharePoint and OneDrive, including the real folder address format, sovereign clouds (refused), `Sites.Selected` access and real throttling (contract section I); what a person with or without library access sees on opening the link; Safari, iOS, Android and screen readers; the owner's server; the rollback notes.
@@ -939,24 +939,24 @@ Verification:
 
 Owner's message 56 of 2026-12-10 ([session log](../session-logs/2026-12-10-session-01.md)). Merged: PR #54, merge commit `1632e97` on `main` (`1632e978d81103dde69395eb30fa30d0d78a4b7d`), final head `9a8e2d7d`; code final at `b85c1702`. Migration `0016_increment_18`: additive columns on `storage_managed_order_roots` and one table, `order_file_customer_removals`; 17 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-18-and-migration-0016)). Code head at the docs commit: `b85c1702` (after the storage lint fix `17c09f54` and the QA fixes `6b2fe73d`, `b85c1702`).
 
-<!-- delivery_builder: commits from git log at 438cd069; facts checked against the code. -->
+<!-- Commits from git log at 438cd069; facts checked against the code. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| O1 | Sign-in page: New to ReadyPackets panel, Create an account button (R1) | client_builder | landed; reported by the engineer (`ba11b102`) |
-| O2 | Phase step order, last step Review and accept / Review and submit, phase overview (R2–R4) | client_builder | landed; reported by the engineer (`711e9d48`) |
-| O3 | Customer removal of own documents and audio, format 3 only: `files.customerRemove`, `canRemove`, dialog, limits, removal records purge (R5–R7, R27–R29) | assurance_builder, client_builder | landed; reported by the engineer (`e65acf88`, `083356eb`, `daba7a3b`, `28413c7d`, `5aa2372f`, `438cd069`; client `407d17e8`, `6a2f8cac`) |
-| O4 | Button wording from the workspace field `next` (R8–R11) | assurance_builder, client_builder | landed; reported by the engineer (`ea82a514`, `711e9d48`, `89271f35`) |
-| O5 | Files for each phase: overview, decision notice, Order details → Files (R12–R14) | client_builder | landed; reported by the engineer (`7914dfa0`) |
-| O6 | Custom decision message per phase; workflow transfer format 5 (R15–R16, R30) | assurance_builder, client_builder | landed; reported by the engineer (`71eecfd5`, `7914dfa0`) |
-| O7 | SharePoint and OneDrive order folders by customer ID; migration 0016; reserved IDs refused; switch action and earlier paths (R17–R23, R26, R31) | storage_sync_builder | landed; reported by the engineer (`20986433`, `46ce7578`, `319e3c1d`, `d83907e0`, `ec7edf9c`, `a506b512`, `29f1279d`, `ee8d2644`, `2940e6c6`, `e690755e`, `3ec1c84e`, `321fd4fa`) |
-| O9 | QA fixes: `REQUIREMENTS_UNMET` alert with missing items, "Still needed before you continue", lock sentence once; disabled upload box contrast | client_builder | landed (`b85c1702`, `6b2fe73d`); live re-test pass reported by the QA engineer |
-| O8 | Audit and SIEM mapping (R24) | observability_builder | landed; reported by the engineer (`75bc3a77`, `85bb836f`) |
-| Tests | Integration journeys, isolation probe, R19 ruling; no-store on tRPC | delivery_builder, others | landed; reported by the engineer (`f1267489`, `7a429d13`, `9803851e`, `60e1ef28`, `2f8edf73`) |
-| Docs | CHANGELOG, this file, REQUIREMENTS_REGISTER, UPGRADE, ADMIN_GUIDE, ORDER_PHASES_HELP, CUSTOMER_GUIDE, WORKFLOW_TRANSFER, go-live OFL rows, session log | delivery_builder | done (`9a8e2d7d`); merge record in a follow-up pull request (dialog sentence in ORDER_PHASES_HELP, portable API.md coverage) |
+| O1 | Sign-in page: New to ReadyPackets panel, Create an account button (R1) | client maintainer | landed; reported by the engineer (`ba11b102`) |
+| O2 | Phase step order, last step Review and accept / Review and submit, phase overview (R2–R4) | client maintainer | landed; reported by the engineer (`711e9d48`) |
+| O3 | Customer removal of own documents and audio, format 3 only: `files.customerRemove`, `canRemove`, dialog, limits, removal records purge (R5–R7, R27–R29) | assurance maintainer, client maintainer | landed; reported by the engineer (`e65acf88`, `083356eb`, `daba7a3b`, `28413c7d`, `5aa2372f`, `438cd069`; client `407d17e8`, `6a2f8cac`) |
+| O4 | Button wording from the workspace field `next` (R8–R11) | assurance maintainer, client maintainer | landed; reported by the engineer (`ea82a514`, `711e9d48`, `89271f35`) |
+| O5 | Files for each phase: overview, decision notice, Order details → Files (R12–R14) | client maintainer | landed; reported by the engineer (`7914dfa0`) |
+| O6 | Custom decision message per phase; workflow transfer format 5 (R15–R16, R30) | assurance maintainer, client maintainer | landed; reported by the engineer (`71eecfd5`, `7914dfa0`) |
+| O7 | SharePoint and OneDrive order folders by customer ID; migration 0016; reserved IDs refused; switch action and earlier paths (R17–R23, R26, R31) | storage sync maintainer | landed; reported by the engineer (`20986433`, `46ce7578`, `319e3c1d`, `d83907e0`, `ec7edf9c`, `a506b512`, `29f1279d`, `ee8d2644`, `2940e6c6`, `e690755e`, `3ec1c84e`, `321fd4fa`) |
+| O9 | QA fixes: `REQUIREMENTS_UNMET` alert with missing items, "Still needed before you continue", lock sentence once; disabled upload box contrast | client maintainer | landed (`b85c1702`, `6b2fe73d`); live re-test pass reported by the QA engineer |
+| O8 | Audit and SIEM mapping (R24) | observability maintainer | landed; reported by the engineer (`75bc3a77`, `85bb836f`) |
+| Tests | Integration journeys, isolation probe, R19 ruling; no-store on tRPC | delivery maintainer, others | landed; reported by the engineer (`f1267489`, `7a429d13`, `9803851e`, `60e1ef28`, `2f8edf73`) |
+| Docs | CHANGELOG, this file, REQUIREMENTS_REGISTER, UPGRADE, ADMIN_GUIDE, ORDER_PHASES_HELP, CUSTOMER_GUIDE, WORKFLOW_TRANSFER, go-live OFL rows, session log | delivery maintainer | done (`9a8e2d7d`); merge record in a follow-up pull request (dialog sentence in ORDER_PHASES_HELP, portable API.md coverage) |
 
 Verification:
-- **Lead-verified:** GitHub check runs for `9a8e2d7def47377f5c303e96b2ac8f5df8a7ebe8`, read by the lead: 18 runs, 16 success, 2 skipped (Dependency review, SBOM), 0 failure. This is after two runner-caused failures of "upgrade from 89c5cb8 (pre-existing admin, customer and order)" (job `149447823004`, first run; job `149463814180`, re-run): both stopped in the CI preparation step because the runner's own `outbound-proxy` process listened on `127.0.0.2:443`, before any portal code ran. The third attempt (job `149465012841`) passed every step. CI on the merge commit `1632e978`: 18 runs, 17 success, 1 skipped (Dependency review), 0 failure, as read by delivery_builder (the lead reads it again before this merge record is merged). The lead ran no tests locally; lead-verified items are GitHub reads only.
+- **Lead-verified:** GitHub check runs for `9a8e2d7def47377f5c303e96b2ac8f5df8a7ebe8`, read by the lead: 18 runs, 16 success, 2 skipped (Dependency review, SBOM), 0 failure. This is after two runner-caused failures of "upgrade from 89c5cb8 (pre-existing admin, customer and order)" (job `149447823004`, first run; job `149463814180`, re-run): both stopped in the CI preparation step because the runner's own `outbound-proxy` process listened on `127.0.0.2:443`, before any portal code ran. The third attempt (job `149465012841`) passed every step. CI on the merge commit `1632e978`: 18 runs, 17 success, 1 skipped (Dependency review), 0 failure, as read by delivery maintainer (the lead reads it again before this merge record is merged). The lead ran no tests locally; lead-verified items are GitHub reads only.
 - **Engineer-reported:** live browser QA through `b85c1702` (pass after two fixes for defects that predate increment 18); security source reviews, no open High or Medium issue at `b85c1702` and `9a8e2d7d`; integration tests at `438cd069` (24 files, 101 passed, 4 todo). Details in the [session log](../session-logs/2026-12-10-session-01.md#verification).
 - **Not verified:** real Microsoft 365, SharePoint and OneDrive; the owner's server; Safari, iOS, Android, screen readers; real mail; a live SIEM receiver; the rollback and side-by-side notes.
 - **Known issue (CI):** some GitHub-hosted runners have their own `outbound-proxy` process listening on `127.0.0.2:443`. The native-install preparation step (`scripts/ci/native-install-prepare.sh`) then stops with "a port the portal needs is still in use"; seen on the ARM install job at `438cd069` and twice on "upgrade from 89c5cb8" at `9a8e2d7d`. It is intermittent and not tied to an image version or region; a re-run on another runner passes. A CI-only follow-up gives this case its own message. The owner's installer check in `deploy/auto-install.sh` is unchanged.
@@ -965,26 +965,26 @@ Verification:
 
 Owner's message 52 of 2026-12-09 ([session log](../session-logs/2026-12-09-session-01.md)). Migration `0015_increment_17`: additive columns, one table and a one-time marking of already-verified sessions; 16 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-17-and-migration-0015)). Merged: PR #51, merge commit `4be7480` on `main` (final head `b305605d`; code and tests final at `460639df`).
 
-<!-- delivery_builder: commits from git log; verification as recorded by the lead on 2026-12-09. Code final: 460639df. -->
+<!-- Commits from git log; verification as recorded by the lead on 2026-12-09. Code final: 460639df. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| E1 | Method per user (`authenticator`, `email`, `both`), default `authenticator`; migration 0015 | identity_builder, assurance_builder | landed (`de3bc424`, `9aff7bab`, `c18168b9`, `b4df11db`, `7c9cb03b`); reported by the engineer |
-| E2 | E-mail code issue and check, limits, step-up, admin method change, promotion and R21 rules | assurance_builder | landed (`c3b73fd4`, `f0abbc9b`, `91b41550`); reported by the engineer |
-| E3 | Guarded mail hand-off; SMTP and Graph pre-hand-off expiry guard; locked template | delivery_builder (jobs from `b97f3df4`) | landed (`b97f3df4`, `831eb202`, `f02e2da4`, `f86a1b15`); reported by the engineer |
-| E4 | Console and portal: code panel, method card and dialog, settings page, wizard information step | client_builder, delivery_builder | landed (`60059d2a`, `cbb6a806`, `dc4bedc0`, `7032f342`, `2f63cc6f`, `80da311b`, `b3b5802a`, `bc373bee`); reported by the engineer; live QA pass at `69a791c7` |
-| E5 | Audit catalogue, SIEM mapping, code redaction | observability_builder | landed (`dffed7a5`, `deac1e6d`, `91da06e8`); reported by the engineer |
+| E1 | Method per user (`authenticator`, `email`, `both`), default `authenticator`; migration 0015 | identity maintainer, assurance maintainer | landed (`de3bc424`, `9aff7bab`, `c18168b9`, `b4df11db`, `7c9cb03b`); reported by the engineer |
+| E2 | E-mail code issue and check, limits, step-up, admin method change, promotion and R21 rules | assurance maintainer | landed (`c3b73fd4`, `f0abbc9b`, `91b41550`); reported by the engineer |
+| E3 | Guarded mail hand-off; SMTP and Graph pre-hand-off expiry guard; locked template | delivery maintainer (jobs from `b97f3df4`) | landed (`b97f3df4`, `831eb202`, `f02e2da4`, `f86a1b15`); reported by the engineer |
+| E4 | Console and portal: code panel, method card and dialog, settings page, wizard information step | client maintainer, delivery maintainer | landed (`60059d2a`, `cbb6a806`, `dc4bedc0`, `7032f342`, `2f63cc6f`, `80da311b`, `b3b5802a`, `bc373bee`); reported by the engineer; live QA pass at `69a791c7` |
+| E5 | Audit catalogue, SIEM mapping, code redaction | observability maintainer | landed (`dffed7a5`, `deac1e6d`, `91da06e8`); reported by the engineer |
 | E6 | Portable transfer of the method | portable owner | landed (`792b1ec6`); reported by the engineer |
-| Tests | Fixture and catalogue fixes after CI (`eb3e4b0f`, `dff5e235`, `69a791c7`, `460639df`) | delivery_builder, identity_builder, observability_builder | landed; CI green at `460639df` |
-| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, UPGRADE, guides, go-live `MFA` rows, THREAT_MODEL 10c, LOGGING_AND_AUDIT, session log | delivery_builder | done; merge record in a follow-up pull request |
+| Tests | Fixture and catalogue fixes after CI (`eb3e4b0f`, `dff5e235`, `69a791c7`, `460639df`) | delivery maintainer, identity maintainer, observability maintainer | landed; CI green at `460639df` |
+| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, UPGRADE, guides, go-live `MFA` rows, THREAT_MODEL 10c, LOGGING_AND_AUDIT, session log | delivery maintainer | done; merge record in a follow-up pull request |
 
 Verification:
 - **Lead-verified:** the commits are present on GitHub; code and tests last changed at `460639df`; the lead read the GitHub check runs for `460639df` through the public API (16 success, 2 skipped: Dependency review, SBOM); later commits on the branch are documentation only; the merge record PR states the final head and its CI. The lead compared `69a791c7...460639df`: only two documentation files and `server/modules/trash/trash.test.ts` changed. Earlier failures (`bc373bee` typecheck + lint; `278de6e5` tests, including one real defect, `sessions_revoked` dropped from the audit counts; `69a791c7` tests in `trash.test.ts`) were fixed before merge. The lead could not run local clean-export checks or a browser pass in this increment because the lead's build machine stopped responding; this is a gap compared with earlier increments.
 - **Final head:** the lead read the check runs for `b305605d` before authorising the merge: 16 success, 2 skipped (Dependency review, SBOM); the lead compared `460639df...b305605d`: 6 documentation files only.
-- **Engineer-reported, not re-run by the lead:** live browser QA by observability_builder at `69a791c7` (scenarios a–n all pass, 0 defects, 0 clear-text codes across logs, audit, job and mail tables, 0 axe violations and 0 px overflow at 1280 and 320 px on every new screen; details in the session log); delivery_builder's full server run on `460639df` (187 files, 2,466 passed, 4 todo); the security review, source inspection only with no tests run, verdict as reported: no open High or Medium implementation issue at `69a791c7`.
+- **Engineer-reported, not re-run by the lead:** live browser QA by observability maintainer at `69a791c7` (scenarios a–n all pass, 0 defects, 0 clear-text codes across logs, audit, job and mail tables, 0 axe violations and 0 px overflow at 1280 and 320 px on every new screen; details in the session log); delivery maintainer's full server run on `460639df` (187 files, 2,466 passed, 4 todo); the security review, source inspection only with no tests run, verdict as reported: no open High or Medium implementation issue at `69a791c7`.
 - **Not verified:** Real Microsoft 365 or other real mail providers, real inbox arrival times, the owner's server, Safari, iOS, Android, screen readers, a live external SIEM receiver, a live Entra or SAML identity provider, the rollback note in UPGRADE. The hosted preview was not rebuilt for this increment. The lead's own local clean-export checks and browser pass were not possible in this increment.
 - **Fixed (pre-existing known issue, closed):** the step-up "Verification required" gate screen (seen before step-up on `/admin/email-templates/auth.mfa_email_code`) had 1 moderate axe finding, `page-has-heading-one`. PR #53 (`fix(a11y): page heading on early-return gate, loading and error states`, branch `fix/step-up-gate-heading`), merged to `main` as `b431f817` (`b431f8172a65a54419772f6871ecc4d7802a65d9`), head `28718e66`, 6 client files. Lead-verified: check runs at `28718e66` (16 success, 2 skipped: Dependency review, SBOM) and the 6 changed files. Engineer-reported (not independently verified): live re-check at `28718e66`, 12 of 12 screen states pass at 1280 and 320 px (exactly one h1, 0 axe violations, 0 px overflow), including the step-up gate on `/admin/email-templates/auth.mfa_email_code` before and after step-up; client suite 122 files, 1,810 tests.
-- **MFA-02 live check:** PASS at `69a791c7`, reported by observability_builder (not independently verified). Caution: the default for new customers can be set to e-mail codes while mail is not ready (contract R14); optional follow-up: readiness warning on that settings page.
+- **MFA-02 live check:** PASS at `69a791c7`, reported by observability maintainer (not independently verified). Caution: the default for new customers can be set to e-mail codes while mail is not ready (contract R14); optional follow-up: readiness warning on that settings page.
 - **Follow-ups:** intermittent focus-timing failure at `promoCode.test.tsx:132` (pre-existing on `main`); optional mail-readiness warning on the **Sign-in verification** settings page.
 
 **Honest limits.** E-mail codes are weaker than an authenticator app. "Authenticator app or e-mail code" is as weak as e-mail against someone who controls the mailbox. If outgoing mail is down, users set to e-mail codes only cannot sign in. A working mail route is required before anyone is set to e-mail codes.
@@ -993,28 +993,28 @@ Verification:
 
 Owner's messages 50 and 51 of 2026-12-08 ([session log](../session-logs/2026-12-08-session-01.md)). Migration `0014_increment_16` (`d3c587f`): one additive column, `orders.owner_ref_history_id`; 15 migrations after the upgrade ([UPGRADE](../operations/UPGRADE.md#increment-16-and-migration-0014)). Work is on `feat/increment-16-customer-id-format`.
 
-<!-- platform_engineer: commits from git log; verification as recorded by the lead. Final code: 068e324. -->
+<!-- Commits from git log; verification as recorded by the lead. Final code: 068e324. -->
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| C1 | New customers get `RPCUS-` + 3 + 4 name characters + `-` + 8 random characters (for example `RPCUS-JOHSMIT-F8DU0JR2`); frozen once assigned | identity_engineer | landed (`7f0c9f9`, `b2496b4`); lead-verified in Chromium |
-| C2 | `identity.admin.customers.suggestReference`: candidate ID from the current name, nothing reserved or changed; saved through the existing change of customer ID | identity_engineer | landed (`7f0c9f9`, `8581033`) |
-| C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | ui_foundation_engineer | landed (`9349c52`, `675c2c8`) |
-| C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform_engineer | landed (`310d136`, `e48c4a4`, which also checks migration 0014 and the new column); passed in CI on PR #49 (both native upgrade jobs) |
-| C5 | Convert all customers to the standard ID format (`standardiseReferences.preview` and `.run`, batches, step-up, `CONVERT`; owner's message 51) | identity_engineer, ui_foundation_engineer | landed (`e708de4`, `8581033`, `c77710c`, `5a70d35`); lead-verified in Chromium |
-| C6 | Each order records its customer ID (`orders.owner_ref_history_id`, migration 0014) and storage/files resolve through it; erased or unconfirmed → no folder path, copies refused | orders_engineer, identity_engineer, integrations_engineer | landed (`d3c587f`, `a790b7e`, `31a7a28`, `d9180f8`; earlier `df0cfa4`, `e5521b0`); `d9180f8` not yet reviewed |
-| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform_engineer | done; merge record in a follow-up pull request |
+| C1 | New customers get `RPCUS-` + 3 + 4 name characters + `-` + 8 random characters (for example `RPCUS-JOHSMIT-F8DU0JR2`); frozen once assigned | identity maintainer | landed (`7f0c9f9`, `b2496b4`); lead-verified in Chromium |
+| C2 | `identity.admin.customers.suggestReference`: candidate ID from the current name, nothing reserved or changed; saved through the existing change of customer ID | identity maintainer | landed (`7f0c9f9`, `8581033`) |
+| C3 | Console: generate from name in the change of customer ID; wording says "customer ID" | UI foundation maintainer | landed (`9349c52`, `675c2c8`) |
+| C4 | CI native upgrade check expects `RPCUS-POSCUST-` + 8 for "Post-Upgrade Customer" | platform maintainer | landed (`310d136`, `e48c4a4`, which also checks migration 0014 and the new column); passed in CI on PR #49 (both native upgrade jobs) |
+| C5 | Convert all customers to the standard ID format (`standardiseReferences.preview` and `.run`, batches, step-up, `CONVERT`; owner's message 51) | identity maintainer, UI foundation maintainer | landed (`e708de4`, `8581033`, `c77710c`, `5a70d35`); lead-verified in Chromium |
+| C6 | Each order records its customer ID (`orders.owner_ref_history_id`, migration 0014) and storage/files resolve through it; erased or unconfirmed → no folder path, copies refused | orders maintainer, identity maintainer, integrations maintainer | landed (`d3c587f`, `a790b7e`, `31a7a28`, `d9180f8`; earlier `df0cfa4`, `e5521b0`); `d9180f8` not yet reviewed |
+| Docs | CHANGELOG, this file, APPLICATION_CONTEXT, REQUIREMENTS_REGISTER, PRODUCTION_WEBHOOKS, UPGRADE, guides, go-live `CID` rows, session log | platform maintainer | done; merge record in a follow-up pull request |
 
 Existing customers keep their IDs; their order numbers and storage folders do not change. The ID now contains part of the customer's name and is treated as personal data.
 
-| C7 | Permanent deletion: customer ID replaced by a keyed one-way token and never reissued; dialog says the customer ID is removed | identity_engineer, recovery_ops_engineer, audit_engineer | landed (`2d132bf`, `77242bc`, `46792a9`, `ef2f85e`, `068e324`) |
-| C8 | Logs, audit and SIEM hide the name part of a standard customer ID | siem_engineer | landed (`b403d33`, `4a51812`, `e22dfff`, `cac7a66`) |
+| C7 | Permanent deletion: customer ID replaced by a keyed one-way token and never reissued; dialog says the customer ID is removed | identity maintainer, recovery ops maintainer, audit maintainer | landed (`2d132bf`, `77242bc`, `46792a9`, `ef2f85e`, `068e324`) |
+| C8 | Logs, audit and SIEM hide the name part of a standard customer ID | SIEM maintainer | landed (`b403d33`, `4a51812`, `e22dfff`, `cac7a66`) |
 
 Merged: PR #49, merge commit `345a412` on `main` (code final `068e324`, docs `bfc8d4d`). The first CI run failed Secret scanning on 15 synthetic test fixtures; the lead added the reviewed gitleaks baseline `9d4a193`, and the second run had 16 passed, 2 skipped. After the merge, the lead rebuilt the preview from `345a412` with migration 0014 applied ("15 applied") and refreshed the project files.
 
 Verification:
 - **Lead-verified** (clean exports, sandbox, synthetic data, Chromium): typecheck, eslint and build at `d9180f8` and the final `068e324`; whole suite at `d9180f8` 4,143 passed, 1 failed (`mailTemplates.test.tsx`, not touched, passed 3 of 3 alone; treated as a timing flake), 4 todo; migration 0014 on a QA database with 25 orders; new customer, **Convert all**, planned folder paths before and after an ID change, permanent deletion of a customer with no orders; axe 0 violations at 1440 and 320 px. Details in the [session log](../session-logs/2026-12-08-session-01.md#verification).
-- **Peer-reported:** each module's tests, mutation checks by orders_engineer, shellcheck on the CI script, and http_security_engineer's review (no open High or Medium; source inspection only).
+- **Peer-reported:** each module's tests, mutation checks by orders maintainer, shellcheck on the CI script, and HTTP security maintainer's review (no open High or Medium; source inspection only).
 - **Not verified:** a real Microsoft 365 tenant, the staff webhook preview in a browser, permanent deletion of a customer with orders in a browser, two server processes at once, Safari, iOS, Android, screen readers, the owner's server, the rollback note.
 
 ## Increment 15: order files visible through the flow
@@ -1023,13 +1023,13 @@ Owner's message 49 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 
 | Item | What | Owner | State |
 | --- | --- | --- | --- |
-| F1 | Word files over about 32 KB refused (DOCX check read past the 32,768-byte storage limit) | files_engineer | landed (`aa7730e`); 85 tests passed in five files (peer-reported); lead-verified in Chromium, see below |
-| F2 | Customer steps, Review and **Your files** list uploads across phases | orders_engineer, recovery_ops_engineer | landed (`0efde75`, `112f850`, `dab768f`); 21 + 51 tests passed (peer-reported); lead-verified in Chromium, see below |
-| F3 | Upload starts on choosing files; refused and unconfirmed files not counted as pending | recovery_ops_engineer | landed (`94d68b0`); 34 + 53 tests passed (peer-reported); lead-verified in Chromium, see below |
-| F4 | Staff uploads in the console File library and the customer's order files, with Download | recovery_ops_engineer | landed (`94d68b0`); lead-verified in Chromium, see below |
-| F5 | SharePoint copies routed to the phase folder from the folder plan, skipped files backfilled | integrations_engineer | landed (`619ce76`, `c863f52`, `cd45507`, `a55e968`, `7b81151`); 90 storage tests passed (peer-reported), whole suite by the lead; Graph fake only |
-| F6 | Console **SharePoint sync** tab shows uncopied files with reason and retry | integrations_engineer, recovery_ops_engineer | merged, PR #45 `38ecc3d` (code final at `2fb4a15`); second pull request: server `2f1c2ad`, `1697362`, `59e7280`, `f2e4f30`, `a909584`, `e2960f3`, `2fb4a15` (103 tests passed at `2fb4a15`, peer-reported; Graph stand-in only; security reviews: no open High or Medium at `2fb4a15`); console tab `136a040`, `635a608`, `89f6bd5`, `80a61da` (111 tests passed at `80a61da`, peer-reported; plain-language review closed at `635a608`); code final at `2fb4a15`; no migration (14 applied, `0000` to `0013`); lead-verified at `2fb4a15`: typecheck, eslint on the changed files, whole suite 296 files / 4076 passed / 4 todo, build, and Chromium runs with synthetic data (see the session log); no successful copy to a real Microsoft 365 tenant was seen |
-| Docs | CHANGELOG, this file, UPGRADE, go-live rows `FIL-07` onward, session log | platform_engineer, lead | done for both pull requests (PR #43, PR #45) |
+| F1 | Word files over about 32 KB refused (DOCX check read past the 32,768-byte storage limit) | files maintainer | landed (`aa7730e`); 85 tests passed in five files (peer-reported); lead-verified in Chromium, see below |
+| F2 | Customer steps, Review and **Your files** list uploads across phases | orders maintainer, recovery ops maintainer | landed (`0efde75`, `112f850`, `dab768f`); 21 + 51 tests passed (peer-reported); lead-verified in Chromium, see below |
+| F3 | Upload starts on choosing files; refused and unconfirmed files not counted as pending | recovery ops maintainer | landed (`94d68b0`); 34 + 53 tests passed (peer-reported); lead-verified in Chromium, see below |
+| F4 | Staff uploads in the console File library and the customer's order files, with Download | recovery ops maintainer | landed (`94d68b0`); lead-verified in Chromium, see below |
+| F5 | SharePoint copies routed to the phase folder from the folder plan, skipped files backfilled | integrations maintainer | landed (`619ce76`, `c863f52`, `cd45507`, `a55e968`, `7b81151`); 90 storage tests passed (peer-reported), whole suite by the lead; Graph fake only |
+| F6 | Console **SharePoint sync** tab shows uncopied files with reason and retry | integrations maintainer, recovery ops maintainer | merged, PR #45 `38ecc3d` (code final at `2fb4a15`); second pull request: server `2f1c2ad`, `1697362`, `59e7280`, `f2e4f30`, `a909584`, `e2960f3`, `2fb4a15` (103 tests passed at `2fb4a15`, peer-reported; Graph stand-in only; security reviews: no open High or Medium at `2fb4a15`); console tab `136a040`, `635a608`, `89f6bd5`, `80a61da` (111 tests passed at `80a61da`, peer-reported; plain-language review closed at `635a608`); code final at `2fb4a15`; no migration (14 applied, `0000` to `0013`); lead-verified at `2fb4a15`: typecheck, eslint on the changed files, whole suite 296 files / 4076 passed / 4 todo, build, and Chromium runs with synthetic data (see the session log); no successful copy to a real Microsoft 365 tenant was seen |
+| Docs | CHANGELOG, this file, UPGRADE, go-live rows `FIL-07` onward, session log | platform maintainer, lead | done for both pull requests (PR #43, PR #45) |
 
 Staff uploads are told apart by `uploadedByTeam` on each listed file (`edbc4ab`, `15df650`, `22843e8`), so they appear under **Files from our team**.
 
@@ -1042,17 +1042,17 @@ Owner's message 46 of 2026-12-05 ([session log](../session-logs/2026-12-05-sessi
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
 | D1 | One branded layout at the single delivery point | lead | contract `b575867` |
-| D2 | Setting `jobs.mail.branding` (`shared/mailBranding.ts`) | jobs_engineer | landed (`9fd1e37`); verification pending the lead |
-| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | ui_foundation_engineer | landed (`fa99049`, origin fix `d40f22f`; sample script `bb77737`); verification pending the lead |
-| D4 | Engine integration, fail open; preview and send-test procedures | jobs_engineer | landed (`897e4e3` inline image port and capture contract, `72c46c5` branding, preview and test delivery); follow-up in progress; verification pending the lead |
-| D5 | SMTP and Graph inline logo; branded connection tests | integrations_engineer | landed (`3a25edc`, cid scope fix `9b3df68`); not verified against a real Microsoft 365 tenant or a real mail server; verification pending the lead |
-| D6 | Admin page **E-mail branding**; template editor helper text | recovery_ops_engineer | landed (`27d2390` preview frame, `8938525` page, `1f67536` template editor); verification pending the lead |
-| D7 | Template centre preview in the branded layout | engagement_engineer | landed (`adff841` envelope helpers, `6bbdb3d`, `2f7d003`); verification pending the lead |
-| D8 | Font and brand image caching and CORS; logo startup check; preview behind a proxy | portable_ops_engineer | landed (`cdf5eed` asset headers, `b908073` packaged asset check and startup warning, `483bd8e`, `78d6fdd` preview IDs out of proxy logs); live CI pending; verification pending the lead |
-| D9 | Audit, logging, SIEM catalogue | audit_engineer | landed (`ae39969`); verification pending the lead |
-| D10 | Security review | http_security_engineer | in progress |
-| D11 | Assurance tests | assurance_engineer | landed (`8203aeb` delivery and preview journeys, `229ef22` isolation probes); results pending the lead |
-| D12 | Docs: ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, go-live rows `EML-*`, session log | platform_engineer | updated to the owners' labels |
+| D2 | Setting `jobs.mail.branding` (`shared/mailBranding.ts`) | jobs maintainer | landed (`9fd1e37`); verification pending the lead |
+| D3 | Renderer `renderBrandedMail` (`server/modules/mailTemplates/brandLayout.ts`) | UI foundation maintainer | landed (`fa99049`, origin fix `d40f22f`; sample script `bb77737`); verification pending the lead |
+| D4 | Engine integration, fail open; preview and send-test procedures | jobs maintainer | landed (`897e4e3` inline image port and capture contract, `72c46c5` branding, preview and test delivery); follow-up in progress; verification pending the lead |
+| D5 | SMTP and Graph inline logo; branded connection tests | integrations maintainer | landed (`3a25edc`, cid scope fix `9b3df68`); not verified against a real Microsoft 365 tenant or a real mail server; verification pending the lead |
+| D6 | Admin page **E-mail branding**; template editor helper text | recovery ops maintainer | landed (`27d2390` preview frame, `8938525` page, `1f67536` template editor); verification pending the lead |
+| D7 | Template centre preview in the branded layout | engagement maintainer | landed (`adff841` envelope helpers, `6bbdb3d`, `2f7d003`); verification pending the lead |
+| D8 | Font and brand image caching and CORS; logo startup check; preview behind a proxy | portable ops maintainer | landed (`cdf5eed` asset headers, `b908073` packaged asset check and startup warning, `483bd8e`, `78d6fdd` preview IDs out of proxy logs); live CI pending; verification pending the lead |
+| D9 | Audit, logging, SIEM catalogue | audit maintainer | landed (`ae39969`); verification pending the lead |
+| D10 | Security review | HTTP security maintainer | in progress |
+| D11 | Assurance tests | assurance maintainer | landed (`8203aeb` delivery and preview journeys, `229ef22` isolation probes); results pending the lead |
+| D12 | Docs: ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, go-live rows `EML-*`, session log | platform maintainer | updated to the owners' labels |
 
 Contract amended: A1 (development capture keeps the HTML in the same encrypted envelope), A2 (only the versioned Inter files get CORS and CORP; the two mail logos get CORP only), A3 (exact delivery-envelope unwrap; the sanitizer is not relaxed), A4 (dedicated inert preview response with its own CSP, short-lived and bound to the session) A5 (security first pass: independent branding and fallback for the redacted copy, preview as a POST, fixed inline image, origin checks, no footer text or support address in audit or SIEM) A6 (the portal page allows exactly one frame source, `<canonical origin>/api/mail/preview/`; the hosted demo shows the plain-text preview only) and A7 (`501a4a1`: the outgoing audit copy may carry the same inline logo; inline bytes never stored).
 
@@ -1068,14 +1068,14 @@ Owner's message 44 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders_engineer | landed (`03564a1`); see verification below |
-| D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders_engineer | landed (`38201dc`, with the order ports; scope check `af5eb57`); see verification below |
-| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable_ops_engineer | landed (`d7c9de9` migration, `cafd7ed`, `3eefbc9` security, `16c45c1` fence, `257f3e7` destination preview for re-approval; 58 targeted tests, no real tenant); see verification below |
-| D4 | Folder creation for existing orders (bulk run, paced) | portable_ops_engineer, orders_engineer | landed (`cafd7ed`, `3eefbc9`, `16c45c1`; order ports `38201dc`); see verification below |
-| D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery_ops_engineer, ui_foundation_engineer | admin page landed (`72bdc34`, configured location `42e95ae`, reload recovery `05f6845` and `bc9263b`); order page landed (`6d82ba0`); see verification below |
-| D6 | Read-only list of the folders workflows create | orders_engineer, recovery_ops_engineer | landed (`38201dc`; page `72bdc34`); see verification below |
+| D1 | Folder template rules and outline parser (`shared/orderFolderTemplate.ts`) | orders maintainer | landed (`03564a1`); see verification below |
+| D2 | Folder plan includes the template; route A order folder from the workflow storage folder | orders maintainer | landed (`38201dc`, with the order ports; scope check `af5eb57`); see verification below |
+| D3 | Template store, approved extra destinations, planned folders per destination, audit; migration 0013 | portable ops maintainer | landed (`d7c9de9` migration, `cafd7ed`, `3eefbc9` security, `16c45c1` fence, `257f3e7` destination preview for re-approval; 58 targeted tests, no real tenant); see verification below |
+| D4 | Folder creation for existing orders (bulk run, paced) | portable ops maintainer, orders maintainer | landed (`cafd7ed`, `3eefbc9`, `16c45c1`; order ports `38201dc`); see verification below |
+| D5 | Admin page `/admin/storage/order-folders`; order page **Planned folders** | recovery ops maintainer, UI foundation maintainer | admin page landed (`72bdc34`, configured location `42e95ae`, reload recovery `05f6845` and `bc9263b`); order page landed (`6d82ba0`); see verification below |
+| D6 | Read-only list of the folders workflows create | orders maintainer, recovery ops maintainer | landed (`38201dc`; page `72bdc34`); see verification below |
 | D7 | Not in scope: per-workflow templates, tokens in names, moving files, deleting or renaming in Microsoft 365, Dropbox and Google Drive, restoring an earlier template from the page | — | not planned |
-| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform_engineer | updated to the owners' labels and codes |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FTP-*`, session log | platform maintainer | updated to the owners' labels and codes |
 
 Contract amended: A1 (`5893999`, storage rulings), A2 (`e43cb6e`, security design review) and A3 (`a432c17`, clarifications): `{order_ref}` is required for default folders; extra destinations are approvals that need re-approval after a connection is moved; a run ends when the default folders are saved during it; **Cancel** leaves queued folders to finish and needs no step-up; runs pause while Microsoft 365 is busy (at most 12 orders a minute); **Planned folders** is shown to `storage.manage` only; a top-level `Forms` folder is skipped. Go-live rows `FTP-01` to `FTP-16`.
 
@@ -1095,15 +1095,15 @@ Owner's message 42 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessi
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | Wizard definition, draft, publish, versions; module `onboarding`; migration 0012 | integrations_engineer, compliance_engineer | landed; checked by the lead as recorded in the session log (`0b006d5`, `7f5eb3f`, `2c0fbc4`, `a89791f`) |
-| D2 | Transition step `complete_onboarding`, `/welcome` hosting MFA, fail-closed port | identity_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`1f2e539`, `582cfa5`, `0239d9f`, `2acbdc1`; amendment for slides before MFA `65915ff`) |
-| D3 | Accept and decline (one decline ends the initiating session), custom acceptance | compliance_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`2649b64`, `cc94238`, `72f5ed7`, `2acbdc1`) |
-| D4 | Embedded automation actions, four triggers, main switch | engagement_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`7db6081`, `8c67be0`, `d3aec7f`, `2c0fbc4`) |
-| D5 | Lock-out protections: retire guard, blocked screen and alert, inert preview | compliance_engineer, integrations_engineer | landed; checked by the lead as recorded in the session log (`cc94238`, `fc9068f`, `2acbdc1`) |
-| D6 | Admin builder `/admin/onboarding` | recovery_ops_engineer | landed; checked by the lead as recorded in the session log (`a954756`, `29e1a4b`) |
-| D7 | Customer runner `/welcome` and `/signed-out` | ui_foundation_engineer | landed; checked by the lead as recorded in the session log (`db4b4a8`, `d6b8058`, `eb80049`, `73b1458`, `e14b395`) |
-| D8 | Audit and SIEM mapping | audit_engineer | landed; checked by the lead as recorded in the session log (`89be19d`, `d3aa369`, `a699376`) |
-| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `WEL-*`, session log | platform_engineer | updated to the owners' labels and codes; end-to-end tests by assurance_engineer (`cfd8a73`) |
+| D1 | Wizard definition, draft, publish, versions; module `onboarding`; migration 0012 | integrations maintainer, compliance maintainer | landed; checked by the lead as recorded in the session log (`0b006d5`, `7f5eb3f`, `2c0fbc4`, `a89791f`) |
+| D2 | Transition step `complete_onboarding`, `/welcome` hosting MFA, fail-closed port | identity maintainer, integrations maintainer | landed; checked by the lead as recorded in the session log (`1f2e539`, `582cfa5`, `0239d9f`, `2acbdc1`; amendment for slides before MFA `65915ff`) |
+| D3 | Accept and decline (one decline ends the initiating session), custom acceptance | compliance maintainer, integrations maintainer | landed; checked by the lead as recorded in the session log (`2649b64`, `cc94238`, `72f5ed7`, `2acbdc1`) |
+| D4 | Embedded automation actions, four triggers, main switch | engagement maintainer, integrations maintainer | landed; checked by the lead as recorded in the session log (`7db6081`, `8c67be0`, `d3aec7f`, `2c0fbc4`) |
+| D5 | Lock-out protections: retire guard, blocked screen and alert, inert preview | compliance maintainer, integrations maintainer | landed; checked by the lead as recorded in the session log (`cc94238`, `fc9068f`, `2acbdc1`) |
+| D6 | Admin builder `/admin/onboarding` | recovery ops maintainer | landed; checked by the lead as recorded in the session log (`a954756`, `29e1a4b`) |
+| D7 | Customer runner `/welcome` and `/signed-out` | UI foundation maintainer | landed; checked by the lead as recorded in the session log (`db4b4a8`, `d6b8058`, `eb80049`, `73b1458`, `e14b395`) |
+| D8 | Audit and SIEM mapping | audit maintainer | landed; checked by the lead as recorded in the session log (`89be19d`, `d3aa369`, `a699376`) |
+| Docs | ADMIN_GUIDE, CUSTOMER_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `WEL-*`, session log | platform maintainer | updated to the owners' labels and codes; end-to-end tests by assurance maintainer (`cfd8a73`) |
 
 Contract amended after the lead's live walkthrough (`5efdbb7`): slides before the MFA step are shown after sign-in to customers who already have MFA; the Versions "Declined" count is customers currently declined. Go-live row `WEL-18` covers the first.
 
@@ -1126,12 +1126,12 @@ Owner's prompt 41 of 2026-12-04 ([session log](../session-logs/2026-12-04-sessio
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders_engineer | landed on `feat/increment-11` (9bd24b0, 36c24ef); verified by the lead (see the session log) |
-| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders_engineer, portable_ops_engineer | landed (9bd24b0, bcfd4ec); verified by the lead (see the session log) |
-| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable_ops_engineer | landed (migration 744eb1c, storage bcfd4ec); verified by the lead (see the session log) |
-| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable_ops_engineer, ui_foundation_engineer | landed (bcfd4ec; UI 0a434d5, fb2a689); verified by the lead (see the session log) |
+| D1 | One folder plan per order from its pinned workflow version (`shared/orderFolderPlan.ts`, `orders.getOrderFolderPlan`); designer issue `WORKFLOW_FOLDER_INVALID` | orders maintainer | landed on `feat/increment-11` (9bd24b0, 36c24ef); verified by the lead (see the session log) |
+| D2 | Order-file copies use the phase folder instead of `unphased` when the status has a phase | orders maintainer, portable ops maintainer | landed (9bd24b0, bcfd4ec); verified by the lead (see the session log) |
+| D3 | Job `storage.ensure_order_folders`, ledger, alerts, audit, trash hooks | portable ops maintainer | landed (migration 744eb1c, storage bcfd4ec); verified by the lead (see the session log) |
+| D4 | "Folders in Microsoft 365" on the order page, **Create folders now**, designer and phase hints | portable ops maintainer, UI foundation maintainer | landed (bcfd4ec; UI 0a434d5, fb2a689); verified by the lead (see the session log) |
 | D5 | Not in scope: bulk creation for existing orders, moving files out of `unphased`, Dropbox and Google Drive | — | not planned |
-| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FLD-*`, session log | platform_engineer | 7a15e3e and corrections through this update; corrected against what landed; session log results left for the lead |
+| Docs | ADMIN_GUIDE, CHANGELOG, this file, APPLICATION_CONTEXT, UPGRADE, go-live rows `FLD-*`, session log | platform maintainer | 7a15e3e and corrections through this update; corrected against what landed; session log results left for the lead |
 
 Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant.
 
@@ -1160,7 +1160,7 @@ Owner's prompt 40 of 2026-11-29. Install kit only (`deploy/lib.sh`, `deploy/upgr
 
 **Run by CI** (GitHub Actions, PR #29, merged as `143fb0a`): all four workflows succeeded on `e22f992`. Details are in the session log, including the upgrade from baseline `f251a10` run on a terminal with every confirmation answered wrongly first.
 
-**Review.** A source review by http_security_engineer ended CLEAR at `4e79ca3` after four low findings were fixed: shell options could have loosened the comparison; the `DRAINED` and `REOPEN` stop notes overstated the state; the test driver could wait without limit. Two points were accepted and not changed: bash `read` drops NUL bytes, and the answer length is not bounded. Both need deliberate input by root at the terminal.
+**Review.** A source review by HTTP security maintainer ended CLEAR at `4e79ca3` after four low findings were fixed: shell options could have loosened the comparison; the `DRAINED` and `REOPEN` stop notes overstated the state; the test driver could wait without limit. Two points were accepted and not changed: bash `read` drops NUL bytes, and the answer length is not bounded. Both need deliberate input by root at the terminal.
 
 **Not verified:** the owner's server. A real upgrade answered by a person. Terminals other than the Linux pseudo-terminal used here (for example a serial console).
 
@@ -1170,9 +1170,9 @@ Owner's prompt 38 of 2026-11-28 ([contract](../engineering/INCREMENT_10_CONTRACT
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | Order status colours: 12 named colours on top of the tone; the shared status colour reaches every workflow format | recovery_ops_engineer, orders_engineer, ui_foundation_engineer, files_engineer, integrations_engineer, portable_contract_engineer, portable_ops_engineer | landed on `feat/increment-10` (status page e6e376f, 2edbe16; UI 10c29e8, 3d5e4f3; migration c638093); verified by the lead on QA at `c8c0456` and `76a447f` |
-| D2 | Policy acknowledgement on a phase: a note, a policy from the policy centre, or both; recorded as policy acceptance evidence | orders_engineer, identity_engineer, engagement_engineer, audit_engineer, compliance_engineer, ui_foundation_engineer, jobs_engineer (migration) | landed on `feat/increment-10` (identity 4530aba; customer UI 4496e6a; console c4259c7, 86b0939, 2619e21, 9453719; policy centre c6b6bca); verified by the lead on QA at `c8c0456` and `76a447f` |
-| D3 | Documents and go-live checklist rows `STC` and `PAK` | platform_engineer | c172d9a, 5a10c1b, d51ea9f, 42a435b, c8c0456 and this update; corrected against what landed |
+| D1 | Order status colours: 12 named colours on top of the tone; the shared status colour reaches every workflow format | recovery ops maintainer, orders maintainer, UI foundation maintainer, files maintainer, integrations maintainer, portable contract maintainer, portable ops maintainer | landed on `feat/increment-10` (status page e6e376f, 2edbe16; UI 10c29e8, 3d5e4f3; migration c638093); verified by the lead on QA at `c8c0456` and `76a447f` |
+| D2 | Policy acknowledgement on a phase: a note, a policy from the policy centre, or both; recorded as policy acceptance evidence | orders maintainer, identity maintainer, engagement maintainer, audit maintainer, compliance maintainer, UI foundation maintainer, jobs maintainer (migration) | landed on `feat/increment-10` (identity 4530aba; customer UI 4496e6a; console c4259c7, 86b0939, 2619e21, 9453719; policy centre c6b6bca); verified by the lead on QA at `c8c0456` and `76a447f` |
+| D3 | Documents and go-live checklist rows `STC` and `PAK` | platform maintainer | c172d9a, 5a10c1b, d51ea9f, 42a435b, c8c0456 and this update; corrected against what landed |
 
 ### Verification for increment 10
 
@@ -1205,10 +1205,10 @@ PR #27, "Increment 10: status colours across every workflow, policy acknowledgem
 - **Accessibility and layout.** axe-core with the WCAG 2.0, 2.1 and 2.2 A and AA rules reported 0 violations, in light and dark, on 11 pages: the Workflows page, the status page, a draft in the designer, the console order list, an order's Phases tab, the policy acceptance log, a policy page, the customer's order list, two customer order pages (one with the acknowledgement step open) and a receipt. None scrolled sideways at 240, 320, 390, 768, 1024 or 1440 px. The pages are designed and tested against WCAG 2.2 AA.
 - **One defect fixed by the lead.** `76a447f`: the customer wizard removes stored ticks and a typed name whenever the presented note or policy changes, becomes unavailable or cannot be read. Regression tests fail on the earlier source and pass now (the phase wizard suite: 91 passed).
 
-**Security review.** A source review by http_security_engineer ended CLEAR at `76a447f` ([record](../verification/INCREMENT_10_SECURITY_REVIEW.md)).
+**Security review.** A source review by HTTP security maintainer ended CLEAR at `76a447f` ([record](../verification/INCREMENT_10_SECURITY_REVIEW.md)).
 
 **Reported by peers** (run inside the lead's full test run, not checked individually in the browser by the lead):
-- the assembled D1 and D2 journeys (assurance_engineer);
+- the assembled D1 and D2 journeys (assurance maintainer);
 - a workflow's own colour set in the designer, and the colour on the pipeline, search results and history badges;
 - workflow export and import in format 4, and portable transfer;
 - API v1 `status.tone` and `status.color`, automation triggers, SIEM mapping and audit events;
@@ -1224,10 +1224,10 @@ Owner's prompt 37 of 2026-11-27 ([session log](../session-logs/2026-11-27-sessio
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | Clickable links in e-mail; e-mail addresses in the console as `mailto` links | jobs_engineer, ui_foundation_engineer, page owners | implemented; the UI `mailto` links were verified by the lead on QA. Mail anchors are checked by tests only (eeee72e, 69378d7, cd822d3, bfca43a, eb57918; CodeQL test fix 9ecb572) |
-| D2 | Trash centre: move to trash, restore, permanent deletion, retention clean-up, legal hold | recovery_ops_engineer, audit_engineer, identity_engineer, orders_engineer, every data-owning module | implemented; verified by the lead on QA at `cf02944` and `6f54429` (3ed7b75, 1acae2c, a764b69, 851cf45, 9d9a0ba, fc4562b, 700ff9c, 0413d5a, 164b9c4, 33d8ac5, 6d93d94, e3b9e92, d7497b5, 8837890, 13f2a1d, 5c94588, 21b4149, 980f4ec, bcd27cc, cf02944, f57c510, 6f54429) |
-| D3 | New square logo and brand files, package 2026.10.15.2 | ui_foundation_engineer, compliance_engineer | implemented; verified by the lead on QA (da419de, 14dcade, 8bfdf73, aad7083, 6ed8d1c, 884213d, cf02944) |
-| D4 | Documents; go-live checklist; security review record | platform_engineer, assurance_engineer | documents a22e302, acd4ab4, 465427a, 980f4ec, 5aa212a, ee46c7c, c97c86f and this update; checklist 8f4155a (to be run on the owner's server); [security review record](../verification/INCREMENT_09_SECURITY_REVIEW.md) |
+| D1 | Clickable links in e-mail; e-mail addresses in the console as `mailto` links | jobs maintainer, UI foundation maintainer, page owners | implemented; the UI `mailto` links were verified by the lead on QA. Mail anchors are checked by tests only (eeee72e, 69378d7, cd822d3, bfca43a, eb57918; CodeQL test fix 9ecb572) |
+| D2 | Trash centre: move to trash, restore, permanent deletion, retention clean-up, legal hold | recovery ops maintainer, audit maintainer, identity maintainer, orders maintainer, every data-owning module | implemented; verified by the lead on QA at `cf02944` and `6f54429` (3ed7b75, 1acae2c, a764b69, 851cf45, 9d9a0ba, fc4562b, 700ff9c, 0413d5a, 164b9c4, 33d8ac5, 6d93d94, e3b9e92, d7497b5, 8837890, 13f2a1d, 5c94588, 21b4149, 980f4ec, bcd27cc, cf02944, f57c510, 6f54429) |
+| D3 | New square logo and brand files, package 2026.10.15.2 | UI foundation maintainer, compliance maintainer | implemented; verified by the lead on QA (da419de, 14dcade, 8bfdf73, aad7083, 6ed8d1c, 884213d, cf02944) |
+| D4 | Documents; go-live checklist; security review record | platform maintainer, assurance maintainer | documents a22e302, acd4ab4, 465427a, 980f4ec, 5aa212a, ee46c7c, c97c86f and this update; checklist 8f4155a (to be run on the owner's server); [security review record](../verification/INCREMENT_09_SECURITY_REVIEW.md) |
 
 ### Verification for increment 09
 
@@ -1287,7 +1287,7 @@ PR #25, "Increment 09: clickable mail links, trash with restore and permanent de
 - **Accessibility and widths.** The pages are designed and tested against WCAG 2.2 AA.
   - The axe-core WCAG 2.0, 2.1 and 2.2 A and AA rules found 0 violations in light and dark themes on `/admin/trash`, `/admin/customers`, the customer page, `/admin/orders`, the order page and the permanent-deletion dialog (390 px light, 240 px dark).
   - No sideways scrolling at 240, 320, 390, 768, 1024 or 1440 px on those routes.
-- **Security review.** http_security_engineer gave D1, D2 and D3 CLEAR after several rounds. It was a source review, not a penetration test. See the [security review record](../verification/INCREMENT_09_SECURITY_REVIEW.md).
+- **Security review.** HTTP security maintainer gave D1, D2 and D3 CLEAR after several rounds. It was a source review, not a penetration test. See the [security review record](../verification/INCREMENT_09_SECURITY_REVIEW.md).
 
 **Verified by the lead on 2026-11-28** on the QA build at `6f54429`, in Chromium, with synthetic data. The earlier checks above ran on the `cf02944` build.
 - **Automatic clean-up.**
@@ -1319,12 +1319,12 @@ PR #25, "Increment 09: clickable mail links, trash with restore and permanent de
 **Reported by owners, not re-run individually by the lead.** These test files are part of the lead's full vitest run above, but the lead did not exercise them one by one.
 - **Cross-module journey.** `tests/integration/journey-trash.test.ts` (ede33a1, 14c63ab) covers Trash isolation, the lifecycle and scheduled retention across modules. Every Trash capability is probed against a customer and a staff member who completed the two-step check.
 - **Participants.** Each module that owns data registers a trash participant and tests its own purge. Since 700ff9c this includes a test that a lost purge fence (`PURGE_FENCE_LOST`) leaves data unchanged. The modules are: identity, orders, files and storage, compliance, billing profile, payments, integrations, SharePoint, engagement, community, knowledge, public API, promotions, referrals, automations, cart, portable, assurance and platform.
-- **Platform** (platform_engineer's own runs):
+- **Platform** (platform maintainer's own runs):
   - `consent.test.ts` 14/14, including the fence case;
   - `settingFields.test.ts` 8/8, `router.example.test.ts` 7/7 and `configTransfer.example.test.ts` 9/9, which cover owner-managed settings: the generic write and configuration import refuse the trash retention keys;
   - `module.example.test.ts` 10/10.
-- **QA scaffold.** `QA_SUITE=increment-09` (7774033, e5fe15e, 5fb8c3b, 2457541; portable_ops_engineer) holds the Trash and contact-link routes and fixtures for named-state checks at narrow and wide widths.
-- **Go-live checklist.** 47 new rows, 210 IDs in total (8f4155a; assurance_engineer), to be run on the owner's server.
+- **QA scaffold.** `QA_SUITE=increment-09` (7774033, e5fe15e, 5fb8c3b, 2457541; portable ops maintainer) holds the Trash and contact-link routes and fixtures for named-state checks at narrow and wide widths.
+- **Go-live checklist.** 47 new rows, 210 IDs in total (8f4155a; assurance maintainer), to be run on the owner's server.
 
 **Not verified by anyone:**
 - real mail clients (Outlook, Gmail, Apple Mail), and therefore clickable anchors in a delivered message;
@@ -1353,14 +1353,14 @@ Owner's prompt 34 of 2026-11-26 ([session log](../session-logs/2026-11-26-sessio
 
 | Decision | What | Owner | State |
 | --- | --- | --- | --- |
-| D1 | First, last and preferred name | identity_engineer | implemented; verified by the lead on QA (8d73893, a6cc951, 1f96d68) |
-| D2 | Order numbers `RP-<C4>-<F3><L3>-<P6>-<NNN>` | orders_engineer | implemented; verified by the lead on QA (acdd2ac) |
-| D3 | Add packets to an earlier order (order group) | orders_engineer, recovery_ops_engineer | implemented; verified by the lead on QA (acdd2ac, 35df3ed, 88a3e90, b332d1b, 331a3e4, 3f8bcf3, 76e767f) |
-| D4 | Saved billing profile; choice at checkout | compliance_engineer, recovery_ops_engineer, identity_engineer | implemented; verified by the lead on QA (faab6fe, dfcc89a, 8d73893, 35df3ed, 331a3e4, 56b222a, b7ae064, 472ca21) |
-| D5 | Payment booked by webhook or provider lookup; missing-webhook alert | integrations_engineer | implemented; settings and admin check seen on QA, paid path covered by tests only (4331010, b4962ee, 07883a2, 62e0ddc, 4c5a1a3, 868cab4, 0630885) |
-| D6 | Customer order wizard | audit_engineer | implemented; verified by the lead on QA (f12afdc, a2450b9, 4d0914f, 80cc19d) |
-| D7 | Workflow **Publish** button; tier expansion | ui_foundation_engineer | implemented; verified by the lead on QA (09654b4, b332d1b) |
-| D8 | Go-live checklist; documents | assurance_engineer, platform_engineer | checklist written, to be run on the owner's server (8b5e70c, c0349d6, 48d1ead, 531db76, bc6ee9b; QA scenarios f9c95cd); documents fc2654d–df0c0d7 and this update |
+| D1 | First, last and preferred name | identity maintainer | implemented; verified by the lead on QA (8d73893, a6cc951, 1f96d68) |
+| D2 | Order numbers `RP-<C4>-<F3><L3>-<P6>-<NNN>` | orders maintainer | implemented; verified by the lead on QA (acdd2ac) |
+| D3 | Add packets to an earlier order (order group) | orders maintainer, recovery ops maintainer | implemented; verified by the lead on QA (acdd2ac, 35df3ed, 88a3e90, b332d1b, 331a3e4, 3f8bcf3, 76e767f) |
+| D4 | Saved billing profile; choice at checkout | compliance maintainer, recovery ops maintainer, identity maintainer | implemented; verified by the lead on QA (faab6fe, dfcc89a, 8d73893, 35df3ed, 331a3e4, 56b222a, b7ae064, 472ca21) |
+| D5 | Payment booked by webhook or provider lookup; missing-webhook alert | integrations maintainer | implemented; settings and admin check seen on QA, paid path covered by tests only (4331010, b4962ee, 07883a2, 62e0ddc, 4c5a1a3, 868cab4, 0630885) |
+| D6 | Customer order wizard | audit maintainer | implemented; verified by the lead on QA (f12afdc, a2450b9, 4d0914f, 80cc19d) |
+| D7 | Workflow **Publish** button; tier expansion | UI foundation maintainer | implemented; verified by the lead on QA (09654b4, b332d1b) |
+| D8 | Go-live checklist; documents | assurance maintainer, platform maintainer | checklist written, to be run on the owner's server (8b5e70c, c0349d6, 48d1ead, 531db76, bc6ee9b; QA scenarios f9c95cd); documents fc2654d–df0c0d7 and this update |
 
 ### Verification for increment 08
 
@@ -1403,7 +1403,7 @@ Branch HEAD `76e767f`. PR #23, merge commit `1587d11` on `main`, 2026-11-26; the
   - cartIncrement08 6/6 (with a forced InnoDB REPEATABLE READ overlap), cart 8/8, CheckoutPages 34/34;
   - billingProfile server 6/6 and client 10/10, receiptsAndSmallTotals 7/7, complianceAdmin 20/20;
   - customerWizard 14/14, wizard 36/36.
-- **Security review.** http_security_engineer cleared the D4 and D5 findings at 0630885 by source review.
+- **Security review.** HTTP security maintainer cleared the D4 and D5 findings at 0630885 by source review.
 
 **Not verified:**
 - a real Stripe payment. QA keys are synthetic, so the paid path, return-page confirmation, reconciliation job and admin check are covered only by tests against a fake Stripe;
@@ -1730,8 +1730,8 @@ The lead checked these live in a real Chromium browser, against a QA build with 
 Defects found in lead QA and fixed before merge:
 
 - **Receipts deep link:** fixed to `/invoices?tab=receipts` (`36a486e`).
-- **Checkout dead end:** checkout stopped when the gate policy used a typed name (recovery_ops_engineer, `8243000`; rechecked live by the lead: one inline typed-name field, mismatch message beside it, order placed).
-- **Tick box shown for a typed-name gate:** `/accept-policy` and the policy prompt showed only a tick box when the gate required a typed name, so the customer could not accept (compliance_engineer, `672e900`; UI feedback `7a39164` and `4810201`; rechecked live by the lead).
+- **Checkout dead end:** checkout stopped when the gate policy used a typed name (recovery ops maintainer, `8243000`; rechecked live by the lead: one inline typed-name field, mismatch message beside it, order placed).
+- **Tick box shown for a typed-name gate:** `/accept-policy` and the policy prompt showed only a tick box when the gate required a typed name, so the customer could not accept (compliance maintainer, `672e900`; UI feedback `7a39164` and `4810201`; rechecked live by the lead).
 - **Prompt re-opening:** the policy prompt re-opened on every navigation after "Later" (`39fb16e`).
 - **Notice copy:** singular and plural in the notice dialog (`7a39164`).
 - **CodeQL on PR #13:** two findings at or above the gate were fixed before merge: table-cell escaping in the document importer and a check-then-read race on the brand logo file (`a10cc50`, with an escape-aware table reader shared by the policy renderer and the Markdown importer). Policy links now also refuse backslash-prefixed paths (`d14a34c`). All four workflows (ci, security, container, native-install) passed at `d14a34c`.

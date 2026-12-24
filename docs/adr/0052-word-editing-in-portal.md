@@ -33,7 +33,7 @@ The owner asked that customers can edit Word documents in the portal. Running do
   - customers, on their own orders, for files they may read, where the order or phase allows uploads (a `respond_document` task with `edit_in_portal`, or an order that accepts customer documents);
   - staff and administrators, on files they may manage.
 - **Setting.** `files.document_editing` `{ enabled: true, maxBytes }`.
-- **Files port** (files_engineer):
+- **Files port** (files maintainer):
   - read-as-blob for the editor;
   - `saveEditedVersion`, which checks ownership, phase rules, the order agreement gate ([ADR 0053](0053-policy-notices-and-enforcement.md)), type and size, and records the audit event `file.edited_version_created`;
   - version listing.

@@ -15,7 +15,7 @@ Owner request (2026-11-21, prompt 19, with eight screenshots of the previous sys
 audit, safe errors, step-up, idempotency, WCAG 2.2 AA in both themes, 320 px, no new dependencies without
 asking `/root`). This file adds only what part B needs. Same branch (`feat/increment-04`), same shared
 working tree: commit only your own paths with `scripts/dev/commit.sh`, never build or start servers
-(only `/root` and ui_foundation_engineer do), verify with the FULL `pnpm typecheck` (not `tc.sh <filter>`).
+(only `/root` and UI foundation maintainer do), verify with the FULL `pnpm typecheck` (not `tc.sh <filter>`).
 
 ## 1. Decisions
 
@@ -124,16 +124,16 @@ B9. **Capabilities** (already in `shared/capabilities.ts`): `orders.rename` (sta
 
 | Package | Owner | Partner |
 |---|---|---|
-| S1. Console order page shell: header actions, tab order and overflow, rename (server and client); workflow designer fields for the acceptance gate and the folder template; gate port `orders.gates` used by other modules | orders_engineer | ui_foundation_engineer (tab strip component) |
-| S2. Order history tab and the order-scoped audit port | audit_engineer | orders_engineer |
-| T1. Automation tab: disabled reasons, pipeline history, retry, redeliver, Phase III / IV | integrations_engineer (server) | siem_engineer (client) |
-| T2. Workflow stage actions ("Run actions") | engagement_engineer (server) | audit_engineer (client panel inside the Automation tab) |
-| U. Refunds | compliance_engineer (server, Stripe) | files_engineer (Square refund adapter; Refund tab, header button, dialog); jobs_engineer (reconcile job, notice template) |
-| V. Policy acceptance gateway | identity_engineer (server in `server/modules/compliance/acceptance*`, customer gate UI, console Acceptances tab, receipt) | compliance_engineer (policy port), orders_engineer (gate port) |
-| W. Order file sync and folder routing | portable_ops_engineer (path template, copy attempts, per-order query, retry) | portable_contract_engineer (Graph drive nested folders, SharePoint limits); files_engineer (confirm triggers for upload, recording, conversion); recovery_ops_engineer (client tab) |
-| X. Documents: CHANGELOG, application context, requirements register, administrator guide, upgrade guide; ADR 0038–0041 text from the decisions above | platform_engineer | portable_ops_engineer (installer / CI: migration 0004 in the upgrade job) |
-| Y. Review | http_security_engineer (U, T1, W: money movement, redelivery, path handling, SSRF) | assurance_engineer (V, S, isolation probes for every new procedure, accessibility of every new page) |
-| Z. Browser QA of the new pages at 1440, 390, 320 px, both themes | ui_foundation_engineer | — |
+| S1. Console order page shell: header actions, tab order and overflow, rename (server and client); workflow designer fields for the acceptance gate and the folder template; gate port `orders.gates` used by other modules | orders maintainer | UI foundation maintainer (tab strip component) |
+| S2. Order history tab and the order-scoped audit port | audit maintainer | orders maintainer |
+| T1. Automation tab: disabled reasons, pipeline history, retry, redeliver, Phase III / IV | integrations maintainer (server) | SIEM maintainer (client) |
+| T2. Workflow stage actions ("Run actions") | engagement maintainer (server) | audit maintainer (client panel inside the Automation tab) |
+| U. Refunds | compliance maintainer (server, Stripe) | files maintainer (Square refund adapter; Refund tab, header button, dialog); jobs maintainer (reconcile job, notice template) |
+| V. Policy acceptance gateway | identity maintainer (server in `server/modules/compliance/acceptance*`, customer gate UI, console Acceptances tab, receipt) | compliance maintainer (policy port), orders maintainer (gate port) |
+| W. Order file sync and folder routing | portable ops maintainer (path template, copy attempts, per-order query, retry) | portable contract maintainer (Graph drive nested folders, SharePoint limits); files maintainer (confirm triggers for upload, recording, conversion); recovery ops maintainer (client tab) |
+| X. Documents: CHANGELOG, application context, requirements register, administrator guide, upgrade guide; ADR 0038–0041 text from the decisions above | platform maintainer | portable ops maintainer (installer / CI: migration 0004 in the upgrade job) |
+| Y. Review | HTTP security maintainer (U, T1, W: money movement, redelivery, path handling, SSRF) | assurance maintainer (V, S, isolation probes for every new procedure, accessibility of every new page) |
+| Z. Browser QA of the new pages at 1440, 390, 320 px, both themes | UI foundation maintainer | — |
 
 ## 3. Definition of done (per package)
 
@@ -144,5 +144,5 @@ B9. **Capabilities** (already in `shared/capabilities.ts`): `orders.rename` (sta
 - client: one `h1`, labelled controls, focus management in dialogs, no colour-only state, 320 px without
   horizontal overflow, axe scan in light and dark through `client/src/test/a11y.tsx`;
 - `API.md` and `VERIFICATION.md` of the module updated; an administrator-guide paragraph sent to
-  platform_engineer;
+  platform maintainer;
 - report to `/root`: commit hashes, exact test counts, what was NOT verified.

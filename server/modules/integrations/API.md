@@ -1,6 +1,6 @@
 # `server/modules/integrations` — Public API & Contract
 
-Owner: `integrations_engineer` (`server/modules/integrations/**`, `client/src/features/integrations/**`, `docs/integrations/**`).
+Owner: integrations maintainer (`server/modules/integrations/**`, `client/src/features/integrations/**`, `docs/integrations/**`).
 
 ---
 
@@ -387,7 +387,7 @@ export interface WebhooksService {
   - Outbound headers: `Content-Type: application/json; charset=utf-8`, `User-Agent: ReadyPackets-Webhooks/1.0`, `X-ReadyPackets-Event`, `X-ReadyPackets-Delivery`, `X-ReadyPackets-Timestamp`, `X-ReadyPackets-Signature`, `X-Correlation-Id`, plus `X-ReadyPackets-Replay: 1` on redeliveries.
   - Sustained consecutive terminal failures reaching `autoDisableThreshold` (default `10`) transition the subscription to `disabled_failing` and emit durable `integration.webhook.subscription_auto_disabled`.
 - **Inbound endpoints & automation trigger**:
-  - Mounted by `http_security_engineer` at `/api/webhooks/inbound` via `createInboundWebhooksHttpRouter(services)` (`POST /:endpointPublicId`).
+  - Mounted by HTTP security maintainer at `/api/webhooks/inbound` via `createInboundWebhooksHttpRouter(services)` (`POST /:endpointPublicId`).
   - Verifies constant-time HMAC-SHA256 (`timingSafeEqual`) over `<unixSec>.<rawBody>` from `X-ReadyPackets-Signature: t=<unixSec>,v1=<hex>` (accepting primary secret or unexpired overlap secret) and enforces `|now - t| <= toleranceSeconds` (max `300` seconds = ±5 minutes) **before** `JSON.parse`.
   - Deduplicates by `(inboundEndpointId, externalEventId)` (`X-ReadyPackets-Event-Id` or top-level JSON `id`).
   - Verified inbound events **can only start automations**: registers `webhook.inbound_received` (`eventName: "integration.webhook.inbound_received"`, `owner: "integrations"`, `resourceType: "webhook_inbound_endpoint"`, fields `endpoint_public_id`, `endpoint_key`, `event_type`, `external_event_id`, `is_replay`) via `automations.registerAutomationTrigger(...)`.
@@ -432,7 +432,7 @@ All `admin.*` queries require `adminProcedure`. Step-up mutations re-validate se
 
 - `server/modules/integrations/http.ts` (`registerSignedIntegrationWebhooks`, unchanged):
   - `POST /api/integrations/webhooks/stripe` — legacy inert diagnostic receiver (`STRIPE_INERT_DIAGNOSTIC_RECEIVER`; active Stripe payment webhooks are handled by `server/modules/payments`).
-- `server/modules/integrations/webhooks/http.ts` (mounted by `http_security_engineer` at `/api/webhooks/inbound`):
+- `server/modules/integrations/webhooks/http.ts` (mounted by HTTP security maintainer at `/api/webhooks/inbound`):
   - `export function createInboundWebhooksHttpRouter(services: Services): Router` (`Router({ caseSensitive: true, strict: true })`).
   - `POST /:endpointPublicId` — expects raw `Buffer` on `req.body` (max 256 KiB, no decompression, no session/CSRF/CORS), verifies HMAC-SHA256 signature and ±5m timestamp before JSON parse, deduplicates event ID, logs redacted encrypted envelope, and triggers automations only.
 
@@ -494,7 +494,7 @@ All `admin.*` queries require `adminProcedure`. Step-up mutations re-validate se
 
 ### 3. Client Slot & UI Ownership (`client/src/features/integrations/**`)
 
-- `export function PhaseWebhookSlot(props: PhaseSlotProps<string | null>): JSX.Element` (`client/src/features/integrations/phaseSlots.tsx`) — renders labelled `"Webhook trigger"` selector backed by `trpc.integrations.workflowWebhooks.listOptions` without URLs or secrets (Increment 07 client Step B owned by `siem_engineer`).
+- `export function PhaseWebhookSlot(props: PhaseSlotProps<string | null>): JSX.Element` (`client/src/features/integrations/phaseSlots.tsx`) — renders labelled `"Webhook trigger"` selector backed by `trpc.integrations.workflowWebhooks.listOptions` without URLs or secrets (Increment 07 client Step B owned by SIEM maintainer).
 
 ### 4. Additive Increment 07 Schema & Audit Events
 

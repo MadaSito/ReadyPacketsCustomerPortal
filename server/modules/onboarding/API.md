@@ -1,6 +1,6 @@
 # Onboarding Module API (`server/modules/onboarding`)
 
-Owner: `integrations_engineer` (Increment 12).
+Owner: integrations maintainer (Increment 12).
 
 Mounted at `services.onboarding` (`OnboardingModule`) and `appRouter.onboarding` (`onboardingRouter`).
 Shared definitions, validation helpers, and DTO types live in `shared/onboardingWizard.ts`.

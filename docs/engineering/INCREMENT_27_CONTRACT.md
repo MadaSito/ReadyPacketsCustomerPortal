@@ -4,7 +4,7 @@
 - **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9` + Increment 26 (PR #80 head `ea765c73`: `questions`, `createFolders`, transfer format `6`)
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; Lead Rulings `R1`–`R17`, 2026-12-23)
 - **Review findings addressed:** `C1`–`C10`, `D1`–`D6`, `R11`–`R17`, `H-27a`, `L-27b`–`L-27f`, `L-27k`–`L-27l`, `L-27p`, and `N-27g`–`N-27q`
-- **Owner:** `client_builder` (with server review by orders/security reviewers before implementation)
+- **Owner:** Client maintainer (with server review by orders/security reviewers before implementation)
 
 ---
 

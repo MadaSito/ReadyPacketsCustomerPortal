@@ -52,7 +52,7 @@ Not changed: copies already recorded keep their encrypted target path (retries g
 - tRPC `storage.orderFolders.ensureNow` (staff/admin with `files.manage`, `expensive` rate limit): re-stages the job for one order ("Create folders now"), also the way to repair a folder someone deleted. Audited `storage.order_folders.requested`.
 - Order page → file sync tab: a "Folders in Microsoft 365" section with state per destination, plain-language reason for failures, and the button. Phase form and workflow designer hints say when folders are created and what `{phase}` expands to. WCAG 2.2 AA as usual (status not by colour alone, `role="status"` updates, 44 px targets, keyboard).
 
-### Security review outcomes (http_security_engineer, 87acf80 and follow-ups)
+### Security review outcomes (HTTP security maintainer, 87acf80 and follow-ups)
 - Fixed: coherent assignment/connection snapshot in the route A fence; 80-folder cap counts every distinct folder level; `ensureNow` takes the order lock before session checks (same lock order as order mutations); ledger staging uses exact-key reservations; provisioning requires the connection's configured root folder to exist; UI polling bounded to a 120 s window and stops on error.
 - Accepted with a warning: a custom route A template without `{order_ref}` lets orders share folders (true before this increment for any such template; file names carry the immutable file ID and writes never overwrite). The designer shows `WORKFLOW_FOLDER_SHARED` (warning, does not block publishing).
 - Accepted: after a terminal failure an unchanged order is not retried automatically; staff use "Create folders now". An HTTP request already in flight to the provider cannot be revoked.
@@ -64,12 +64,12 @@ Bulk creation for all existing orders (existing orders get folders on their next
 
 | Part | Owner |
 | --- | --- |
-| D1 plan (shared + Orders port), D2 Orders side, workflow save issue, tests, `orders/API.md` | orders_engineer |
-| D2 copy worker, D3 migration/ledger/job/listener/alerts/audit, D4 tRPC, trash hooks, tests against `graphDriveFake`, `storage/API.md` | portable_ops_engineer |
-| D4 UI + hints + component and a11y tests | ui_foundation_engineer |
-| Docs: ADMIN_GUIDE, CHANGELOG, STATUS, APPLICATION_CONTEXT, UPGRADE.md (migration 0011), go-live rows, session log 2026-12-04 | platform_engineer |
-| Independent tests of the whole path (order created → folders exist on the fake drive; idempotence; trash; failure/alert) | assurance_engineer |
-| Security review (authz, fences, path safety, no secrets/PII in logs, rate limits) | http_security_engineer |
+| D1 plan (shared + Orders port), D2 Orders side, workflow save issue, tests, `orders/API.md` | orders maintainer |
+| D2 copy worker, D3 migration/ledger/job/listener/alerts/audit, D4 tRPC, trash hooks, tests against `graphDriveFake`, `storage/API.md` | portable ops maintainer |
+| D4 UI + hints + component and a11y tests | UI foundation maintainer |
+| Docs: ADMIN_GUIDE, CHANGELOG, STATUS, APPLICATION_CONTEXT, UPGRADE.md (migration 0011), go-live rows, session log 2026-12-04 | platform maintainer |
+| Independent tests of the whole path (order created → folders exist on the fake drive; idempotence; trash; failure/alert) | assurance maintainer |
+| Security review (authz, fences, path safety, no secrets/PII in logs, rate limits) | HTTP security maintainer |
 | Contract, integration, lint/typecheck/tests/build, live QA, PR, merge, preview | lead |
 
 ## Rules for everyone

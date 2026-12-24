@@ -1,6 +1,6 @@
 # Orders, catalog, workflow, locks, sharing — API
 
-Owner: orders_engineer. Status: v2. Server implementation committed; see VERIFICATION.md for what is tested.
+Owner: orders maintainer. Status: v2. Server implementation committed; see VERIFICATION.md for what is tested.
 
 Import types from `server/modules/orders/index.ts`; reach the instance as `deps.services.orders` **at call time**.
 
@@ -77,7 +77,7 @@ Rules (all re-evaluated on every call, no caching):
 ## 2. Hooks other modules call
 
 ```ts
-// Portable (portable_ops_engineer)
+// Portable (portable ops maintainer)
 portableOrders(tx: DbOrTx, sel: { after?: number; limit: number /* ≤ 200 */; customerIds?: number[]; orderIds?: number[] }):
   Promise<{ items: PortableOrder[]; nextAfter: number | null }>
 // PortableOrder = { id, publicId, reference, retiredReferences: string[], ownerUserId, projectName, statusKey,
@@ -109,11 +109,11 @@ checkCatalogViability(items: { productPublicId?: string; name: string; currency:
 //   ImportOrderInput accepts the same fields as OPTIONAL (absent ⇒ subtotal = total + discount, discount 0, label null, no packet).
 //   Preflight: subtotal − discount = total, 0 ≤ discount ≤ subtotal, Σ lines = subtotal, packetNumber/tier both set or both null.
 
-// Production webhooks (integrations_engineer): trusted — the caller authorises first. Runs in the caller's tx, no locks.
+// Production webhooks (integrations maintainer): trusted — the caller authorises first. Runs in the caller's tx, no locks.
 getProductionScope(orderId: number, opts?: { tx?: DbOrTx }): Promise<{ orderId; orderPublicId; reference; ownerUserId; statusKey; statusCanceled: boolean;
   lockState; origin; packets: { packetNumber: number; tier: "Basic" | "Standard" | "Premium" }[] /* ascending */; otherItemCount: number } | null>
 
-// Offerings import (scripts/ops/catalog-import.ts, portable_contract_engineer)
+// Offerings import (scripts/ops/catalog-import.ts, portable contract maintainer)
 catalog.upsertFromOfferings(actor: SessionPrincipal | { system: "ops.catalog_import" }, doc: OfferingsImportInput, opts?: { dryRun?: boolean }):
   Promise<{ dryRun; groups: { created; updated; unchanged }; products: { created; versioned; unchanged }; bundleRule: "created" | "updated" | "unchanged" | "skipped" }>
 // One transaction. A session actor is re-validated in-tx (catalog.manage); the system actor is in-process only (never routed) and is
@@ -394,7 +394,7 @@ The result is `{ importPublicId, replayed, results: { key, action, workflowKey, 
 - `workflow.import_previewed` (outcome `denied` plus reason_code when blocked);
 - `workflow.imported` (digest, source_label, outcome, gates_removed; counts created / drafted / skipped; import id).
 
-**Body size:** `packageText` is capped at 2 MiB by zod. The per-path HTTP body cap (about 6 MiB for preview and applyImport) is owned by http_security_engineer.
+**Body size:** `packageText` is capped at 2 MiB by zod. The per-path HTTP body cap (about 6 MiB for preview and applyImport) is owned by HTTP security maintainer.
 
 ## Increment 06 — D8 customer tasks, D10 transfer default, D14 order agreement gate
 
@@ -532,7 +532,7 @@ payments.onPaymentEventInTx(input: { orderPublicId: string; kind: "pending_async
 
 Attention = stage state first (`submitted` / `in_review` ⇒ `staff_review`; open required question ⇒ `customer_response`), else the status's catalogue attention; written in the same transaction as every status or stage change; `attention_since` changes only when the value changes.
 
-### Audit events (names agreed with audit_engineer)
+### Audit events (names agreed with audit maintainer)
 
 `order.stage.advanced`, `order.stage.submitted`, `order.stage.reviewed`, `order.stage.reopened`, `order.stage.status_overridden`, `order.progress.lowered`, `order.progress.completion_applied`, `order.payment_state.changed`; system events `workflow.changed` (reason `STANDARD_V3_INSTALLED`) and `workflow.draft.changed` (reason `PHASES_UPGRADE_DRAFT`) from the start-up job.
 

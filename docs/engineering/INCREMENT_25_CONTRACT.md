@@ -1,6 +1,6 @@
 # Increment 25 contract — factory reset (DESIGN, r2.1: revision 2 with addenda A and B)
 
-Status: revision 2, design only. No product code until mfa_security_reviewer says the design is ready to build and
+Status: revision 2, design only. No product code until security reviewer says the design is ready to build and
 the lead confirms. r2 writes in the lead's rulings (two messages, 10:18 and 10:19) and the reviewer's r1 findings
 M1–M5, L1–L5 and N1–N7, and adds a frozen API (section "Frozen API"). Addendum A (lead's rulings on r2, 10:25)
 is at the end, before the appendix. Addendum B (r2.1: the reviewer's r2 re-read and the lead's ruling, 10:28)
@@ -8,9 +8,9 @@ follows it. Where they differ, B wins over A and both win over the body. The Fro
 
 Branch `feat/increment-25-factory-reset`, cut from `main` `565be7d2`. Owners:
 - Server, contract, central gate, files sweep and owner manifest, strong-actor port, backup interleaving, and the
-  jobs, identity and trash hooks: assurance_builder. The identity-side diff goes to identity_builder for a read.
-- SIEM `spoolNow` / `transmitNow` port, on-demand sealing use, catalogue entries and projection: observability_builder.
-- Screen: client_builder, after the API is frozen and the lead gives the word.
+  jobs, identity and trash hooks: assurance maintainer. The identity-side diff goes to identity maintainer for a read.
+- SIEM `spoolNow` / `transmitNow` port, on-demand sealing use, catalogue entries and projection: observability maintainer.
+- Screen: client maintainer, after the API is frozen and the lead gives the word.
 
 Owner's need, summarised: an administrator can return the portal to an empty state. Every customer and everything
 customers created goes. Administrators stay so the portal stays usable. This is the most destructive operation
@@ -44,7 +44,7 @@ All names, hosts and identifiers in this file are synthetic (for example `portal
 | Classification manifest of all 223 tables and 5 namespaces; test fails on unclassified | lead | D5, appendix |
 | Last verified backup time on the preview, recommended not required | lead | D3 |
 | After-reset checks: consistency, chain, new customer and order, upgrade | lead | D14 |
-| SIEM attribute `run_public_id` withheld (in `SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS`); correlation uses the resource ref | observability_builder | D8.2 |
+| SIEM attribute `run_public_id` withheld (in `SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS`); correlation uses the resource ref | observability maintainer | D8.2 |
 
 ## Where the code contradicts the brief (r1, kept for the record)
 
@@ -266,7 +266,7 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
 ### D8 — Audit and evidence
 
 1. The audit log is always kept. There is no option to clear it (Q5, N1).
-2. Catalogue (observability_builder owns the entries). Resource `{ type: "factory_reset_run", publicId }`;
+2. Catalogue (observability maintainer owns the entries). Resource `{ type: "factory_reset_run", publicId }`;
    external correlation uses the envelope's keyed resource reference and `correlation_id`. `run_public_id` is not an
    attribute (it is in `SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS`, `server/modules/siem/catalogue.ts`).
    - category `admin`: `platform.factory_reset.previewed`, `.confirmed`, `.refused`, `.cancelled`, `.started`,
@@ -383,7 +383,7 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
      reason `FACTORY_RESET_IN_PROGRESS`; nothing is recorded by the modules (L4);
    - every non-GET/HEAD request to module raw routes (`/api/<module>/…`);
    - every tRPC mutation except the exact allowlist in addendum A1.
-3. Identity (hook, read by identity_builder) refuses to issue a session to any non-administrator while the gate is
+3. Identity (hook, read by identity maintainer) refuses to issue a session to any non-administrator while the gate is
    held, inside the session-issuing transaction. Administrators may sign in, and only `factoryReset.*` mutations
    work for them.
 4. Defence in depth inside the modules:
@@ -402,7 +402,7 @@ D5.5; `platform_reencrypt_checkpoints`; backup records except as option ii state
 
 1. Objects are deleted through their owner rows, child-first, with `storage.delete(key)`. `delete` validates the key
    itself; `INVALID_OBJECT_KEY` is caught and counted as `not_removed.invalid_key`. No path from data is resolved.
-2. New files-module method `sweepNamespace(name, isReferenced, { signal, limit })` (assurance_builder builds it in
+2. New files-module method `sweepNamespace(name, isReferenced, { signal, limit })` (assurance maintainer builds it in
    `server/modules/files/storage.ts`). It walks one namespace with the same root-relative, no-follow directory handles
    as `sweepStaging`, never follows a link, deletes only regular, process-owned 0600 single-link files whose key is
    not referenced, and returns counts.
@@ -560,7 +560,7 @@ Ports (server-internal):
 - `factoryReset.gate.isHeld(tx?)`.
 - `backup.factoryReset.deleteLocalArchives(run)`.
 - `files` `sweepNamespace(...)`.
-- `siem.spoolNow({ upToSeq, signal? })` and `siem.transmitNow({ eventIds, timeoutMs })` (observability_builder);
+- `siem.spoolNow({ upToSeq, signal? })` and `siem.transmitNow({ eventIds, timeoutMs })` (observability maintainer);
   `transmitNow` returns `reasonCode: "UNSEALED"` with `status: "failed"` for an unsealed event (B3).
 
 Migration: one additive file creating `factory_reset_runs` (with the r2.1 columns `evidence_state`,
@@ -601,7 +601,7 @@ Server unless marked.
 20. Backup interleaving in both orders.
 21. Classification manifest test, frozen foreign-key order test.
 22. Upgrade afterwards (CI step or equivalent test).
-23. Client (client_builder): renders server fields only; axe-clean; every `RunState`.
+23. Client (client maintainer): renders server fields only; axe-clean; every `RunState`.
 
 ## Out of scope
 
@@ -801,7 +801,7 @@ Conditions (lead):
 2. Tombstones with `status_reason_code = 'FACTORY_RESET'` are excluded from every list, count, search, picker,
    export and portable package, the trash and "include trashed" views included. Existing tombstone handling
    (Increment 09) already hides tombstones from live reads. The identity-side change makes every
-   `includeTrashed` and export path also skip `FACTORY_RESET` rows. That diff goes to identity_builder.
+   `includeTrashed` and export path also skip `FACTORY_RESET` rows. That diff goes to identity maintainer.
 3. They cannot sign in: `deactivated`, no password, no factor, no SSO identity, and the placeholder address is in the
    reserved `tombstone.invalid` domain.
 4. They cannot be restored: no trash record or batch remains (`trash_records` is `REMOVE`), and the restore and
@@ -842,7 +842,7 @@ backlog during maintenance. The evidence step and every spool point (D8.4):
    continued.
 
 `siem.transmitNow` refuses an event that is not sealed and returns `status: "failed", reasonCode: "UNSEALED"` for
-that destination. A refusal counts as a failed SIEM channel (observability_builder's port; interface in B8).
+that destination. A refusal counts as a failed SIEM channel (observability maintainer's port; interface in B8).
 
 ### B4 — Evidence must reach someone other than the actor (L-E)
 
@@ -855,7 +855,7 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
 3. Preview check: if a SIEM destination was disabled, deleted or changed, or the mail transport settings were
    changed, in the 24 hours before the preview, the preview lists the number of changes and requires the new
    acknowledgement `evidence_channels_changed`. The check reads the kept audit log for the configuration-change
-   events of those two areas. observability_builder supplies the closed list of event names.
+   events of those two areas. Observability maintainer supplies the closed list of event names.
 
 ### B5 — The gate classifies by effect, not by HTTP method (L-C)
 
@@ -1119,7 +1119,7 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     - Restore from trash: `identity/trash.ts` restores customers only (`restoreCustomerInTx`). There is no
       administrator restore path today, so no case is needed. If one is added, it must set `status_changed_at`.
     - `confirm` records `evidence_independent: true | false` on `platform.factory_reset.confirmed`.
-      observability_builder forwards it (envelope allowlist, `EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS` and the catalogue's
+      observability maintainer forwards it (envelope allowlist, `EXTERNAL_BOOLEAN_ATTRIBUTE_KEYS` and the catalogue's
       `forwardedAttributes`, commit e1fbf1b6).
 
 ### B12 — Checkpoint 2 build notes (engineer, for the reviewer's read)
@@ -1169,8 +1169,8 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       `factory_reset.abandoned` mails in one transaction.
     - It does not change maintenance.
     - Adding it to `scripts/build-server.mjs` (one line) is proposed to that file's owner and not done here.
-13. Routed to their owners by the lead (2:20 PM): A3 (`create-admin` refuses while a run is open) to identity_builder,
-    and A4 (`deploy/upgrade.sh` refuses while a run is open, plus the build entry) to delivery_builder. The
+13. Routed to their owners by the lead (2:20 PM): A3 (`create-admin` refuses while a run is open) to identity maintainer,
+    and A4 (`deploy/upgrade.sh` refuses while a run is open, plus the build entry) to delivery maintainer. The
     `upgrade.sh` change only adds a refusal. It reads `HELD_SQL_DB_CLOCK`, fails closed on a read error, and its CI
     step is the A5.7 test.
 
@@ -1272,7 +1272,7 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
     before the ticket is read), the orders console list by a tombstone public id, and mail to a tombstone `userId`
     (never captured or sent) return or address no tombstone. The policy-notice audience count is checked at the
     `audienceUserFilter` predicate that `audienceCounts` uses, for all three audiences, not through a published
-    policy notice. Identity-side reads are identity_builder's file.
+    policy notice. Identity-side reads are identity maintainer's file.
 
 11. The reviewer's read of b7725a50 and the lead's 3:12 PM rulings:
     - L-25m: `ensureEvidence` reads the enabled destinations itself, after the spool call. Any enabled destination

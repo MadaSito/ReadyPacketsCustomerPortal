@@ -40,7 +40,7 @@ their owners report done.
 
 Rows list mutation → event(s) → durability. "Denials" lists how refusals are recorded.
 
-### identity (owner: identity_engineer)
+### identity (owner: identity maintainer)
 
 | Mutation | Event(s) | Dur. | Verified |
 |---|---|---|---|
@@ -61,7 +61,7 @@ Rows list mutation → event(s) → durability. "Denials" lists how refusals are
 
 Gaps: I-1 to I-5 below.
 
-### assurance (owner: assurance_engineer)
+### assurance (owner: assurance maintainer)
 
 All 15 mutations are covered through `factors.ts record()` (security category, same transaction):
 - TOTP: `auth.totp.enrollment_started|enrollment_superseded|enrollment_denied|enrolled|replaced|disabled|replay_denied`
@@ -76,7 +76,7 @@ the temporary password is returned, never audited.
 
 Gap: A-1 (throttle refusals are not recorded).
 
-### orders (owner: orders_engineer)
+### orders (owner: orders maintainer)
 
 | Mutation | Event(s) | Dur. | Verified |
 |---|---|---|---|
@@ -89,7 +89,7 @@ Gap: A-1 (throttle refusals are not recorded).
 
 Gap: O-1 (camelCase keys; now normalised, but should be fixed at the source).
 
-### files (owner: files_engineer)
+### files (owner: files maintainer)
 
 | Mutation / route | Event(s) | Dur. | Verified |
 |---|---|---|---|
@@ -103,7 +103,7 @@ Gap: O-1 (camelCase keys; now normalised, but should be fixed at the source).
 
 Gaps: F-1, F-2.
 
-### jobs (owner: jobs_engineer)
+### jobs (owner: jobs maintainer)
 
 The admin actions cancel/retry/acknowledgeUnknown/resend/capture/setMaintenance record `job.*` through
 `jobAudit`, `job.mail.resend.queued`, `job.mail.capture.viewed`, `job.maintenance.changed` and `job.admin.denied`
@@ -121,7 +121,7 @@ actions and every non-scheduled job (for example mail) are still audited as desc
 the steady stream of scheduler rows that dominated the audit trail on an idle system and carried no
 security meaning.
 
-### platform (owner: platform_engineer)
+### platform (owner: platform maintainer)
 
 | Mutation | Event(s) | Dur. | Verified |
 |---|---|---|---|
@@ -134,7 +134,7 @@ security meaning.
 
 No gaps. Note: `old_value`/`new_value` of settings stay local. They are not on the external allowlist; `setting_key` is.
 
-### siem (owner: siem_engineer)
+### siem (owner: SIEM maintainer)
 
 The destination lifecycle create/update/setEnabled/delete/test records `siem.destination.created|updated|enabled|disabled|deleted|test`.
 Dead-letter replay/purge records `siem.dead_letter.replayed|purged`. These are D (index.ts:598,790,882,943,978,1239,1282).
@@ -143,7 +143,7 @@ Denials go to `authz.access.denied` (index.ts:284).
 
 Gap: S-1 (consume the new `pruned`/`missing` counts).
 
-### portable (owners: portable_contract_engineer / portable_ops_engineer)
+### portable (owners: portable contract maintainer / portable ops maintainer)
 
 - startExport records `portable.export.requested|prepared` (D).
 - download, publish and expiry record `portable.export.download|published|expired` (D).
@@ -154,7 +154,7 @@ Gap: S-1 (consume the new `pruned`/`missing` counts).
 
 No gaps found.
 
-### backup (owner: recovery_ops_engineer)
+### backup (owner: recovery ops maintainer)
 
 - trigger records `backup.archive.requested|refused`. The job records `backup.archive.completed|failed`.
 - verify records `backup.verify.completed|failed` from the direct path with actorUserId.
@@ -165,7 +165,7 @@ No gaps found.
 
 All are D (index.ts:517–2164). Gap: B-1 (needs owner confirmation).
 
-### integrations (owner: integrations_engineer)
+### integrations (owner: integrations maintainer)
 
 - smtp update/test records `integration.smtp.updated|tested`. The test outcome maps accepted → completed, rejected → failed, else unknown, with reasonCode (smtp.ts:518–526).
 - analytics/stripe update records `integration.analytics.updated` and `integration.stripe.updated`.
@@ -176,7 +176,7 @@ All are D. The `secret_key_updated` and `password_updated` flags are now kept. E
 `integration.egress.denied` (N, egress.ts:546). This is acceptable as a high-volume runtime signal; the configured
 rule changes themselves are D.
 
-### engagement (owner: engagement_engineer, working tree)
+### engagement (owner: engagement maintainer, working tree)
 
 Messages:
 - send records `engagement.message.sent` (D).
@@ -195,7 +195,7 @@ Search records `engagement.search.executed`. Imports record `engagement.{message
 
 Gap: E-1.
 
-### compliance (owner: compliance_engineer, working tree)
+### compliance (owner: compliance maintainer, working tree)
 
 - Policies record `policy.accepted` and `policy.document.created|updated`.
 - Policy versions record `policy.version.draft_saved|draft_deleted|published`.
@@ -207,7 +207,7 @@ All are D. The categories that would have been invalid (`portable`, `webhook`) a
 
 Gaps: C-1, C-2.
 
-### http / trpc (owner: http_security_engineer)
+### http / trpc (owner: HTTP security maintainer)
 
 | Path | Event | Dur. | Verified |
 |---|---|---|---|

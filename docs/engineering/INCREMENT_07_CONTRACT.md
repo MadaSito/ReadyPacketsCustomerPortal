@@ -22,7 +22,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
 
 - Branch `feat/increment-07` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>`.
-- Never build or start servers (only `/root` and ui_foundation_engineer do). Verify with the FULL type check
+- Never build or start servers (only `/root` and UI foundation maintainer do). Verify with the FULL type check
   (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests one file at a time
   (`scripts/dev/test.sh <file>`).
 - `/root` generates `migrations/0007_increment_07.sql` once. **Additive only**: new tables, new nullable
@@ -34,7 +34,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   `orders.questions.manage` (staff + admin), `orders.statuses.manage` (admin, step-up), `ops.alerts.read` and
   `ops.alerts.manage` (staff + admin), `files.archive.order` (admin, step-up).
 - Further capabilities, dependencies, module mounts (`server/trpc/root.ts`, `server/container.ts`,
-  `client/src/app/registry.ts`) and raw HTTP routes are added by `/root` (routes with http_security_engineer).
+  `client/src/app/registry.ts`) and raw HTTP routes are added by `/root` (routes with HTTP security maintainer).
   Ask with the exact names.
 - **Words.** The customer and the administrator read **"Phase"**. In code the new model is `stages` (the
   word `phases` is already taken by the status groupings of definition formats 1 and 2). One stage = one
@@ -53,7 +53,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
 
 ## 1. Decisions
 
-### D1. Phases-first model (definition format 3) — orders_engineer
+### D1. Phases-first model (definition format 3) — orders maintainer
 
 - A workflow version may carry `stages[]` (≤ 20). Each stage: `key` (stable), `customerLabel`, `staffLabel`,
   `statusKeys[]` (≥ 1, from the catalogue, D2), `actions { uploadDocuments, answerQuestions, recordAudio,
@@ -77,7 +77,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   existing workflow is untouched; a format-3 **draft** of the standard workflow is prepared and
   `/admin/workflows` says so ("Phases version ready to review and publish").
 
-### D2. Status catalogue — recovery_ops_engineer (in `server/modules/orders/statusCatalog*.ts` + admin page)
+### D2. Status catalogue — recovery ops maintainer (in `server/modules/orders/statusCatalog*.ts` + admin page)
 
 - Table `order_status_catalog`: `key` (immutable), `staffLabel`, `customerLabel`, `tone`, `category`
   (`start | working | waiting | done | canceled`), `attention` (`none | staff_review | customer_response`),
@@ -89,11 +89,11 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   `cancel` must have category `canceled` and the reverse (integrations relies on it).
 - Format-3 versions take labels and attention from the catalogue (a rename shows everywhere); formats 1 and
   2 keep their snapshot labels.
-- Attention on orders (`orders.attention`, `attention_since`; orders_engineer writes them in the same
+- Attention on orders (`orders.attention`, `attention_since`; orders maintainer writes them in the same
   transaction as every status or stage change): `/admin/orders` gets "Awaiting staff review" and "Awaiting
   customer response" filter chips with counts, and the pipeline widget shows both.
 
-### D3. Progress — orders_engineer (calculation), ui_foundation_engineer (bar)
+### D3. Progress — orders maintainer (calculation), UI foundation maintainer (bar)
 
 - Derived (lead ruling after live QA; replaces "actionable stages"): **every** phase counts by its weight
   (1–100, default 1, editable per phase). A phase is complete when it is accepted or the order has passed
@@ -109,7 +109,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   labels, smooth fill and count-up, **no animation with reduced motion**, never colour alone, both themes,
   320 px. Used on the customer order page, the order list, the dashboard and the console.
 
-### D4. Customer phase workspace — audit_engineer (client), assurance_engineer (questions, tasks, review)
+### D4. Customer phase workspace — audit maintainer (client), assurance maintainer (questions, tasks, review)
 
 - Customer order page becomes a guided wizard: progress, stepper, the current phase with its instructions
   (safe Markdown renderer only), the enabled actions (documents, questions, record, upload audio, team
@@ -120,7 +120,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
 - Console order page: a per-phase panel with submission, review (accept / changes requested + note),
   reopen, questions with answer history, the checklist, and "Run phase actions" with history (D5).
 
-### D5. Phase actions, completion, rules — engagement_engineer (server), siem_engineer (client)
+### D5. Phase actions, completion, rules — engagement maintainer (server), SIEM maintainer (client)
 
 - `stageActions { emailTemplateKey?, setStatusKey?, completion?, webhookTargetKey?, dashboardAlert? }`,
   `completion = { kind: fixed, percent } | { kind: range, min, max }` plus `delayMinutes` 0–43 200 (30 days).
@@ -139,7 +139,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
 - `automations.stageBundlesEnabled` (default on) lets administrators run bundles while unattended rules stay
   off. Customers never see ranges, pending jobs, deliveries or alerts.
 
-### D6. Operational alerts — jobs_engineer (new module `server/modules/opsAlerts`)
+### D6. Operational alerts — jobs maintainer (new module `server/modules/opsAlerts`)
 
 - Table `operational_alerts` (severity `warning | error | critical`, source, order / run references, dedup
   key, safe title and text, state `open | acknowledged | resolved`). Port `opsAlerts.emit(...)` /
@@ -150,7 +150,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   built-in `orders.phase_update` template. Optional reminder when an order waits on staff or customer longer
   than `orders.attention_alert_hours` (default 48, off).
 
-### D7. Outbound integrations — integrations_engineer
+### D7. Outbound integrations — integrations maintainer
 
 - Ports for the editor and the runner: `workflowWebhooks.listOptions` (P101–P401 and named subscriptions; no
   URLs or secrets), `validateTargetKey`, `enqueueStageWebhook(input, tx)` (P201 still requires a delivered
@@ -165,7 +165,7 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   check for `Sites.Selected`, `Retry-After` honoured, token evicted on 401, copyable Entra instructions.
 - Egress presets (Stripe, Graph, Graph upload) get visible one-click switches on `/admin/integrations/egress`.
 
-### D8. Documents, audio, deliverables — files_engineer; ZIP archives — portable_contract_engineer
+### D8. Documents, audio, deliverables — files maintainer; ZIP archives — portable contract maintainer
 
 - Uploads are bound to a phase (`stage_key` stored on the file, never derived from the current status
   later). Separate intents: document, recording, prerecorded audio.
@@ -180,8 +180,8 @@ ids only across the wire, no secrets or personal data in logs). This file adds o
   250 files / 500 MiB, expires after 30 minutes, safe entry names). Placeholders, removed rows and
   superseded versions are never included. Every access is logged.
 
-### D9. Stripe completion — compliance_engineer (server and payments pages), recovery_ops_engineer (cart),
-orders_engineer (order side), http_security_engineer (route protection)
+### D9. Stripe completion — compliance maintainer (server and payments pages), recovery ops maintainer (cart),
+orders maintainer (order side), HTTP security maintainer (route protection)
 
 - Blockers found and fixed: Stripe egress preset has no switch (D7 adds it, the payments page links it and
   shows the truth); `/invoices/:id` gets a working "Pay online" button and a return banner; `completed`
@@ -201,7 +201,7 @@ orders_engineer (order side), http_security_engineer (route protection)
 - The signed webhook route is exempt from the country allow-list only (IP deny, rate limit and the 256 KiB
   cap stay). A browser return never marks anything paid.
 
-### D10. SAML 2.0 for Microsoft Entra ID — identity_engineer (ADR 0062)
+### D10. SAML 2.0 for Microsoft Entra ID — identity maintainer (ADR 0062)
 
 - One tenant, one active protocol (`oidc | saml`); both resolve to the same identity (tenant id, object id),
   so links survive a switch. `@node-saml/node-saml` used directly, with overrides to patched `xml-crypto`
@@ -229,7 +229,7 @@ orders_engineer (order side), http_security_engineer (route protection)
   metadata URL or XML upload, certificates with expiry, MFA mode, allowed roles, mappings, "Test sign-in"
   (shows claim names and yes / no facts, never values). Certificate expiry alerts through D6.
 
-### D11. Deploy and ingress — http_security_engineer
+### D11. Deploy and ingress — HTTP security maintainer
 
 - Installer, upgrader, Compose and CI know migration 0007 (hash checked once; seeded pre-0007 upgrade case).
 - Nginx and Caddy: the SAML ACS and metadata paths (exact, no redirects on HTTP or alias hosts, no body or
@@ -237,7 +237,7 @@ orders_engineer (order side), http_security_engineer (route protection)
 - Security review of the increment (ACS, XML, webhook exemption, range requests, ZIP, stage runs, IDOR on
   every `orders.stages.*` procedure) with abuse tests in the owners' folders by agreement.
 
-### D12. Microsoft 365 file sync — portable_ops_engineer (with integrations_engineer for Graph)
+### D12. Microsoft 365 file sync — portable ops maintainer (with integrations maintainer for Graph)
 
 - **One-way**: the portal stays authoritative; nothing done in SharePoint changes the portal.
 - Per phase in the editor: document folder and audio folder (defaults `{phase_key}/Docs`, `{phase_key}/Audio`)
@@ -251,11 +251,11 @@ orders_engineer (order side), http_security_engineer (route protection)
   destination and state.
 - Uploads never fail because Graph is offline. Unknown outcomes are reconciled, never blindly replayed.
 
-### D13. Documents — platform_engineer
+### D13. Documents — platform maintainer
 
 ADRs 0055–0062, administrator guide ("Phases", "Statuses", "Progress", "Phase actions", "Alerts", "Stripe
 setup", "SAML with Entra", "Microsoft 365 file sync"), customer help, CHANGELOG, STATUS, APPLICATION_CONTEXT,
-UPGRADE (with http_security_engineer), session log `docs/session-logs/2026-11-24-session-01.md`.
+UPGRADE (with HTTP security maintainer), session log `docs/session-logs/2026-11-24-session-01.md`.
 
 ## 2. Not built in this increment (and why)
 
@@ -272,22 +272,22 @@ UPGRADE (with http_security_engineer), session log `docs/session-logs/2026-11-24
 
 | Package | Owner | Scope |
 | --- | --- | --- |
-| A | ui_foundation_engineer | Phase editor (`Edit order workflow`: phase cards canvas + guided designer, one shared phase form; slots for D7 webhook selector, D12 file sync, D5 actions); `OrderProgress` + stepper; browser QA of the increment |
-| B | orders_engineer | D1 server, D3 calculation, attention + payment-state writes, ports for C–M, seeded format-3 workflow and upgrade draft |
-| C | recovery_ops_engineer | D2 server + `/admin/workflows/statuses`; attention chips on `/admin/orders` + pipeline widget; cart side of D9 |
-| D | assurance_engineer | D4 questions / answers / admin tasks (server + panels); console per-phase panel (submission, review, reopen); accessibility review |
-| E | audit_engineer | D4 customer wizard client; audit event names and trigger catalogue entries for every new event |
-| F | engagement_engineer | D5 server (bundle runner, completion jobs, rule order / actions / triggers) |
-| G | siem_engineer | D5 client (Automation tab panel, rule editor pickers, ordering); SIEM catalogue |
-| H | jobs_engineer | D6 module, widget and page; mail selector + template; reminder job; certificate / metadata job slot |
-| I | files_engineer | D8 phase binding, governance, prerecorded intent, playback grants + range, grouped views |
-| J | portable_contract_engineer | D8 ZIP archives; portable export / import and backup coverage of every new table |
-| K | integrations_engineer | D7 |
-| L | portable_ops_engineer | D12 |
-| M | compliance_engineer | D9 server + `/admin/payments/setup` + invoice "Pay online" |
-| N | identity_engineer | D10 |
-| O | http_security_engineer | D11; ACS and webhook route work; security review |
-| P | platform_engineer | D13 |
+| A | UI foundation maintainer | Phase editor (`Edit order workflow`: phase cards canvas + guided designer, one shared phase form; slots for D7 webhook selector, D12 file sync, D5 actions); `OrderProgress` + stepper; browser QA of the increment |
+| B | orders maintainer | D1 server, D3 calculation, attention + payment-state writes, ports for C–M, seeded format-3 workflow and upgrade draft |
+| C | recovery ops maintainer | D2 server + `/admin/workflows/statuses`; attention chips on `/admin/orders` + pipeline widget; cart side of D9 |
+| D | assurance maintainer | D4 questions / answers / admin tasks (server + panels); console per-phase panel (submission, review, reopen); accessibility review |
+| E | audit maintainer | D4 customer wizard client; audit event names and trigger catalogue entries for every new event |
+| F | engagement maintainer | D5 server (bundle runner, completion jobs, rule order / actions / triggers) |
+| G | SIEM maintainer | D5 client (Automation tab panel, rule editor pickers, ordering); SIEM catalogue |
+| H | jobs maintainer | D6 module, widget and page; mail selector + template; reminder job; certificate / metadata job slot |
+| I | files maintainer | D8 phase binding, governance, prerecorded intent, playback grants + range, grouped views |
+| J | portable contract maintainer | D8 ZIP archives; portable export / import and backup coverage of every new table |
+| K | integrations maintainer | D7 |
+| L | portable ops maintainer | D12 |
+| M | compliance maintainer | D9 server + `/admin/payments/setup` + invoice "Pay online" |
+| N | identity maintainer | D10 |
+| O | HTTP security maintainer | D11; ACS and webhook route work; security review |
+| P | platform maintainer | D13 |
 
 ## 4. Interfaces to settle first (owners publish in `API.md` within the first hour)
 
@@ -314,5 +314,5 @@ UPGRADE (with http_security_engineer), session log `docs/session-logs/2026-11-24
   announced, 320 px reflow, both themes, target size ≥ 24 px (44 px for primary touch targets), reduced
   motion respected, no information by colour alone.
 - `API.md` and `VERIFICATION.md` of the module updated; an administrator guide section for each
-  administrator-facing feature (platform_engineer collects them).
+  administrator-facing feature (platform maintainer collects them).
 - Report honestly what was run and what was not.

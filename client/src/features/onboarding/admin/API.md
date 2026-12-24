@@ -1,6 +1,6 @@
 # Welcome Wizard Admin Builder (`client/src/features/onboarding/admin`)
 
-Owner: `recovery_ops_engineer` (Increment 12 — D6).
+Owner: recovery ops maintainer (Increment 12 — D6).
 
 ## Registered Route & Navigation (`./index.ts`)
 

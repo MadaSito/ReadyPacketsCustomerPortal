@@ -6,7 +6,7 @@ r3 writes in the lead's ruling on the reviewer's design read of r2 (M1–M3, L1�
 Parts A and B are in build on this branch. Part C (configuration) may be built from r3.1.
 
 Branch `feat/increment-24-portable-selection-config`, cut from `main` `565be7d2` (increments 22 and 23 merged).
-Server and contract: identity_builder. SIEM catalogue names: coordinated with observability_builder, who owns
+Server and contract: identity maintainer. SIEM catalogue names: coordinated with observability maintainer, who owns
 `server/modules/siem/catalogue.ts`. Client: to be assigned by the lead.
 
 Owner's need, summarised:
@@ -147,7 +147,7 @@ never settings.
 | R1 | Workflow export gains fresh step-up, the maintenance refusal and the `expensive` rate limit. No automated caller or test may rely on export without step-up (checked in build). |
 | R2 | Picker reads return only the fields the table shows, exposed exactly as the existing customer list does: full e-mail to administrators, no wider. They are cursor-paged and audited with counts and filter shape only, never the search text. "Select all matching" sends the filter, not ids, and the server re-runs it in the export snapshot (`PORTABLE_SELECTION_CHANGED`). |
 | R3 | The access-critical confirmation is separate and exact. Import apply stays atomic. |
-| R4 | The portable and configuration audit events go into the SIEM catalogue in this increment. observability_builder owns `catalogue.ts` and commits the entries on this branch. |
+| R4 | The portable and configuration audit events go into the SIEM catalogue in this increment. Observability maintainer owns `catalogue.ts` and commits the entries on this branch. |
 
 ## Changes in r3
 
@@ -501,10 +501,10 @@ D1. Permissions:
   `manage`) and needs no step-up.
 
 D2. Audit: every event carries `request_id` and a correlation id. Values, query text, id lists, passphrases and
-file names are never recorded. Names agreed with observability_builder are in the Frozen API.
+file names are never recorded. Names agreed with observability maintainer are in the Frozen API.
 
 D3. SIEM: the catalogue gains entries for every portable and configuration event in the Frozen API.
-observability_builder commits them on this branch.
+Observability maintainer commits them on this branch.
 
 D4. Rate limits:
 - Picker reads: `api`.
@@ -654,7 +654,7 @@ The `includeSecrets` input and the `secretsIncluded` / `integrity` outputs from 
 | `platform.config.imported` (changed) | `admin` | WARN | `format_version`, `categories`, `access_critical_confirmed` | `settings`, `access_critical` |
 | `platform.config.import.refused` (existing, now catalogued) | `admin` | WARN | `reason_code` | — |
 
-Closed token sets agreed with observability_builder (validated in `audit/envelope.ts` and `siem/projection.ts`):
+Closed token sets agreed with observability maintainer (validated in `audit/envelope.ts` and `siem/projection.ts`):
 - `filter_keys` is a sorted, comma-separated subset of `status,customer,from,to,reference_prefix`, or `none` when no
   filter is active. It is never empty.
 - `categories` is a sorted, comma-separated subset of `general, presentation, security, identity, mail,
@@ -664,7 +664,7 @@ Closed token sets agreed with observability_builder (validated in `audit/envelop
 - `integrity` stays allowlisted on `platform.config.*` for v1 imports (`authenticated`). `secrets_included` is no
   longer emitted.
 
-observability_builder commits `catalogue.ts` and the projection allowlists on this branch. Any rename is recorded
+Observability maintainer commits `catalogue.ts` and the projection allowlists on this branch. Any rename is recorded
 here before the client uses it.
 
 ## Deviations and clarifications

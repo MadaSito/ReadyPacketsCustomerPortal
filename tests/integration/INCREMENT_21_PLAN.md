@@ -1,6 +1,6 @@
 # Increment 21 assembled acceptance plan
 
-This is a test plan, not a record of passed tests. It follows section 5 of the [increment 21 contract](../../docs/engineering/INCREMENT_21_CONTRACT.md) (integration journeys owned by delivery_builder). Exercise real HTTP, cookie transport, CSRF, modules, jobs, audit and MySQL through [the assembled harness](README.md). Use a fake clock for acceptance times. All data is synthetic: customers "Synthetic Customer A" and "Synthetic Customer B" in different companies, one staff user and one administrator with MFA. Policy documents are short synthetic placeholder texts; no owner-written policy text is used or committed.
+This is a test plan, not a record of passed tests. It follows section 5 of the [increment 21 contract](../../docs/engineering/INCREMENT_21_CONTRACT.md) (integration journeys owned by delivery maintainer). Exercise real HTTP, cookie transport, CSRF, modules, jobs, audit and MySQL through [the assembled harness](README.md). Use a fake clock for acceptance times. All data is synthetic: customers "Synthetic Customer A" and "Synthetic Customer B" in different companies, one staff user and one administrator with MFA. Policy documents are short synthetic placeholder texts; no owner-written policy text is used or committed.
 
 ## Fixture
 

@@ -1,6 +1,6 @@
 # Using a discount code or promotional link
 
-Customer help article draft (increment 05, promotions). Owner: `siem_engineer`.
+Customer help article draft (increment 05, promotions). Owner: SIEM maintainer.
 
 ## Applying a discount code
 

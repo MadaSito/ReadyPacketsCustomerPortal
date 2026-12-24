@@ -4,7 +4,7 @@ Status: revision 4, in build under the lead's go-ahead (8:12 PM GO). Reviewer ve
 writes in the lead's rulings LA1–LA4, the cooling stamp list and the LA2 columns (approved before they were added),
 and freezes the API field names (section "r4 — Frozen API").
 
-Branch `feat/increment-23-mfa-self-choice`, cut from `main` `d6e3afa4`. Server: assurance_builder. Client: client_builder
+Branch `feat/increment-23-mfa-self-choice`, cut from `main` `d6e3afa4`. Server: assurance maintainer. Client: client maintainer
 (after increment 22's UI). This contract builds on `docs/engineering/INCREMENT_17_CONTRACT.md` (D1–D11 and
 revisions R1–R23, called "17-Rn" below). Where this file changes a 17 rule it says so explicitly.
 
@@ -514,7 +514,7 @@ step must show "Update the app to continue", never skip.
 
 ## Process
 
-- Design review by `mfa_security_reviewer` before any service code. Then the lead's go-ahead, then client_builder
+- Design review by security reviewer before any service code. Then the lead's go-ahead, then client maintainer
   gets this file.
 - Usual rules:
   - type-check and whole-repo lint before every push; pull --rebase, then a plain push; no force push;

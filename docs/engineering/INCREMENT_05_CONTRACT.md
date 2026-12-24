@@ -18,7 +18,7 @@ across the wire, no secrets or personal data in logs). This file adds only what 
 
 - Branch `feat/increment-05` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the required trailer).
-- Never build or start servers (only `/root` and ui_foundation_engineer do). Verify with the FULL
+- Never build or start servers (only `/root` and UI foundation maintainer do). Verify with the FULL
   `pnpm typecheck` (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests
   one file at a time with `scripts/dev/test.sh <file>`.
 - `/root` generates `migrations/0005_increment_05.sql` once. Additive only (installed sites are upgraded in
@@ -175,21 +175,21 @@ across the wire, no secrets or personal data in logs). This file adds only what 
 
 | Package | Owner | Paths |
 | --- | --- | --- |
-| A1 workflow transfer, server | orders_engineer | `server/modules/orders/workflowTransfer*.ts`, router, tests, `API.md` |
-| A2 workflow transfer, client | files_engineer | `client/src/features/orders/pages/workflows/**` (export / import UI only) |
-| B cart upsell, server and client; code entry in the cart | recovery_ops_engineer | `server/modules/cart/**`, `client/src/features/cart/**` |
-| C1 promotions module, server | siem_engineer | `server/modules/promotions/**` |
-| C2 promotions, client (admin pages, shared `PromoCodeField`, link landing) | audit_engineer | `client/src/features/promotions/**` |
-| C3 order pricing hook and order wizard code entry | orders_engineer | `server/modules/orders/{ports,orderService,pricing,schema,router}.ts`, order wizard page |
-| C4 invoices show the code discount line | compliance_engineer | `server/modules/compliance/invoices*`, invoice views |
-| D1 acceptance log, server | compliance_engineer (read port for order gates with identity_engineer) | `server/modules/compliance/**` |
-| D2 acceptance log, client and customer tab | engagement_engineer | `client/src/features/compliance/pages/acceptances/**`, `customerTabs` entry |
-| E whole-data export / import and backups cover the new tables | portable_contract_engineer | `server/modules/portable/**` |
-| F upgrade job, installer and CI know migration 0005 | portable_ops_engineer | `deploy/**`, `.github/**`, `docs/operations/UPGRADE.md` |
-| G security review and abuse tests | http_security_engineer | review notes in `docs/security/`, tests in owners' folders by agreement |
-| H accessibility review (axe, keyboard, 320 px, both themes) | assurance_engineer | client tests, findings to owners |
-| I shared components and browser verification in the QA environment | ui_foundation_engineer | shared UI, QA scripts |
-| J ADRs 0042–0045, administrator guide, customer help, CHANGELOG | platform_engineer | `docs/**` |
+| A1 workflow transfer, server | orders maintainer | `server/modules/orders/workflowTransfer*.ts`, router, tests, `API.md` |
+| A2 workflow transfer, client | files maintainer | `client/src/features/orders/pages/workflows/**` (export / import UI only) |
+| B cart upsell, server and client; code entry in the cart | recovery ops maintainer | `server/modules/cart/**`, `client/src/features/cart/**` |
+| C1 promotions module, server | SIEM maintainer | `server/modules/promotions/**` |
+| C2 promotions, client (admin pages, shared `PromoCodeField`, link landing) | audit maintainer | `client/src/features/promotions/**` |
+| C3 order pricing hook and order wizard code entry | orders maintainer | `server/modules/orders/{ports,orderService,pricing,schema,router}.ts`, order wizard page |
+| C4 invoices show the code discount line | compliance maintainer | `server/modules/compliance/invoices*`, invoice views |
+| D1 acceptance log, server | compliance maintainer (read port for order gates with identity maintainer) | `server/modules/compliance/**` |
+| D2 acceptance log, client and customer tab | engagement maintainer | `client/src/features/compliance/pages/acceptances/**`, `customerTabs` entry |
+| E whole-data export / import and backups cover the new tables | portable contract maintainer | `server/modules/portable/**` |
+| F upgrade job, installer and CI know migration 0005 | portable ops maintainer | `deploy/**`, `.github/**`, `docs/operations/UPGRADE.md` |
+| G security review and abuse tests | HTTP security maintainer | review notes in `docs/security/`, tests in owners' folders by agreement |
+| H accessibility review (axe, keyboard, 320 px, both themes) | assurance maintainer | client tests, findings to owners |
+| I shared components and browser verification in the QA environment | UI foundation maintainer | shared UI, QA scripts |
+| J ADRs 0042–0045, administrator guide, customer help, CHANGELOG | platform maintainer | `docs/**` |
 | K migration, capabilities, mounting, integration, release | /root | `migrations/**`, `shared/capabilities.ts`, registries |
 
 ## 3. Ports (signatures are binding; owners may add optional fields)
@@ -235,7 +235,7 @@ releaseForOrderInTx(tx: Tx, input: { orderPublicId: string; reason: "order_cance
   owner decides with the promotions owner), re-evaluates through `preview` whenever totals are computed,
   and passes the code to `createOrderFromCheckoutInTx`.
 - Compliance (acceptance log) reads order gate evidence through one read function agreed with
-  identity_engineer; customers are resolved through the identity port (name, customer ID, e-mail).
+  identity maintainer; customers are resolved through the identity port (name, customer ID, e-mail).
 
 ## 4. Abuse cases every owner tests
 

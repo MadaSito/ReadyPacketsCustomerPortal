@@ -1,6 +1,6 @@
 # Policy acceptance gateway (Increment 04 Part B, package V / B6)
 
-Owner: identity_engineer. Server: `acceptance.ts`, `acceptanceRouter.ts`, `acceptanceSchema.ts`. Client: `client/src/features/compliance/acceptance/`.
+Owner: identity maintainer. Server: `acceptance.ts`, `acceptanceRouter.ts`, `acceptanceSchema.ts`. Client: `client/src/features/compliance/acceptance/`.
 
 ## Model
 - Gates come from the order's pinned workflow version (`acceptanceGates`, ≤10): `{key, policyPublicId, point: "order_start" | {stepKey}, signatureMode: "checkbox" | "typed_name", askAgainOnNewVersion}`. No feature flag: a workflow version without gates is ungated.

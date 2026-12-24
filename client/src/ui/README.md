@@ -1,6 +1,6 @@
 # ReadyPackets UI kit (`@/ui`)
 
-Owner: ui_foundation_engineer. Import **only** from `@/ui` (`import { Button, Field, Input } from "@/ui"`).
+Owner: UI foundation maintainer. Import **only** from `@/ui` (`import { Button, Field, Input } from "@/ui"`).
 Built on Radix primitives + Tailwind 4 semantic tokens. Target: WCAG 2.2 AA, 320–1920 px, light/dark.
 
 ## Rules for feature code

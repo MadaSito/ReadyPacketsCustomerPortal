@@ -1,6 +1,6 @@
 # Browser Document Conversion & Import (`@/lib/docconvert`)
 
-Owner: Package C (`integrations_engineer`). Browser-only module (`client/src/lib/docconvert`); **never** import from `server/`.
+Owner: Package C (integrations maintainer). Browser-only module (`client/src/lib/docconvert`); **never** import from `server/`.
 
 ## Exports
 
