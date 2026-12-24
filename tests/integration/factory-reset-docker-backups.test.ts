@@ -134,5 +134,13 @@ describe("factory reset backups option is native only (D7.2, D14)", () => {
     const backupsStage = stages.filter((e) => e.attributes.stage === "backups");
     expect(backupsStage.map((e) => e.reasonCode)).toEqual([BACKUPS_SKIPPED_REASON]);
     expect(stages.filter((e) => e.reasonCode === BACKUPS_SKIPPED_REASON)).toHaveLength(1);
+    // D12: the report and the completed audit carry the effective outcome, never the stored request alone.
+    Browser.ok(await stepUp(docker, dockerAdmin.browser, dockerAdmin.password, dockerAdmin.secret));
+    const report = Browser.ok(await dockerAdmin.browser.query<{ options: { backups: boolean }; effectiveOptions: { backups: string } }>(
+      "factoryReset.report", { runId: confirmed.runId }));
+    expect(report.options.backups).toBe(true); // the stored request, kept for the record
+    expect(report.effectiveOptions).toEqual({ staff: false, configuration: false, backups: "skipped_docker" });
+    const [completed] = await docker.audit({ eventName: "platform.factory_reset.completed" });
+    expect(completed!.attributes).toMatchObject({ option_backups: true, backups_outcome: "skipped_docker" });
   }, 180_000);
 });

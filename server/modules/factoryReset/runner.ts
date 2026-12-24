@@ -607,7 +607,9 @@ export function createRunner(deps: ModuleDeps) {
         }).where(eq(factoryResetRuns.id, run.id));
         await deps.audit.record({
           category: "system", eventName: "platform.factory_reset.completed", action: "transition", outcome: "completed",
-          severity: "WARN", ...event, attributes: optionAttributes(optionsOf(run)), safeCounts: counts,
+          severity: "WARN", ...event,
+          attributes: { ...optionAttributes(optionsOf(run)), backups_outcome: backupsOutcomeOf(optionsOf(run), deps.config.installKind, true) },
+          safeCounts: counts,
         }, tx);
         return "completed" as const;
       }
@@ -679,6 +681,18 @@ export function createRunner(deps: ModuleDeps) {
 const optionAttributes = (options: ResetOptions) => ({
   option_staff: options.staff, option_backups: options.backups, option_configuration: options.configuration,
 });
+
+/**
+ * D12: what the backups option actually does on this installation, never the stored request alone. A closed enum
+ * shared by the run view (`effectiveOptions.backups`) and the completed audit (`backups_outcome`).
+ */
+export const BACKUPS_OUTCOMES = ["kept", "to_delete", "deleted", "skipped_docker"] as const;
+export type BackupsOutcome = (typeof BACKUPS_OUTCOMES)[number];
+export function backupsOutcomeOf(options: Pick<ResetOptions, "backups">, installKind: string, backupsStageDone: boolean): BackupsOutcome {
+  if (!options.backups) return "kept";
+  if (installKind === "docker") return "skipped_docker";
+  return backupsStageDone ? "deleted" : "to_delete";
+}
 
 /** Objects not removed, reported under the file-objects category (closed list of reasons in the run view). */
 function notRemovedCounts(progress: Progress): Record<string, number> {

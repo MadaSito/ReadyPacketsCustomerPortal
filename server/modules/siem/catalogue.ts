@@ -2923,7 +2923,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     resourceType: "factory_reset_run",
     description:
       "Factory-reset execution completed all stages with final removed and not-removed category counts (removed_customers counts customers erased in place); run_public_id is withheld locally.",
-    forwardedAttributes: ["option_staff", "option_backups", "option_configuration"],
+    forwardedAttributes: ["option_staff", "option_backups", "option_configuration", "backups_outcome"],
     forwardedSafeCounts: [...FACTORY_RESET_REMOVED_COUNT_KEYS, ...FACTORY_RESET_NOT_REMOVED_COUNT_KEYS],
     withheldLocalKeys: ["run_public_id"],
     forwardable: true,

@@ -10,6 +10,9 @@ import { heldRun, type HeldRun } from "./gate.js";
 import { registerFactoryResetMail } from "./runner.js";
 import { createFactoryResetService, type FactoryResetService } from "./service.js";
 
+export const FACTORY_RESET_EXPIRY_SWEEP_JOB = "platform.factory_reset.expiry_sweep";
+export const FACTORY_RESET_EXPIRY_SWEEP_SCHEDULE = "factory_reset.expiry.sweep";
+
 export interface FactoryResetGate {
   /** True while a run holds the gate (B6.1). Throws if the run table cannot be read: callers must refuse. */
   isHeld(db?: DbOrTx): Promise<boolean>;
@@ -32,5 +35,13 @@ export function createFactoryResetModule(deps: ModuleDeps): FactoryResetModule {
     },
   };
   registerFactoryResetMail(deps);
-  return { gate, service: createFactoryResetService(deps) };
+  const service = createFactoryResetService(deps);
+  // D3 (lead's ruling): the expired notice goes out even when nobody looks. Routine housekeeping (jobs/housekeeping.ts
+  // SUPERSEDABLE_*): an interrupted attempt passes on to the next slot and never becomes an unknown outcome.
+  deps.jobs.register(FACTORY_RESET_EXPIRY_SWEEP_JOB, async (job) => {
+    await job.assertStillOwned();
+    return { outcome: "completed", safeCounts: { expired: await service.sweepExpired() } };
+  });
+  deps.jobs.registerSchedule({ name: FACTORY_RESET_EXPIRY_SWEEP_SCHEDULE, type: FACTORY_RESET_EXPIRY_SWEEP_JOB, everyMs: 5 * 60_000 });
+  return { gate, service };
 }

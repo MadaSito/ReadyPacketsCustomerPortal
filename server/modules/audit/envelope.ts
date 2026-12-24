@@ -417,6 +417,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "query_kind", "filter_keys", "selection_kind", "exceeded_limit", "format_version", "categories", "within_limits", "access_critical_confirmed",
   // Increment 25: factory reset stages, options, and evidence channels (closed enums & booleans only; run_public_id withheld).
   "stage", "evidence_channel", "evidence_independent", "option_staff", "option_backups", "option_configuration", "reason_code",
+  // Increment 25 (D12): the effective backups outcome on completion (closed enum; never the stored request alone).
+  "backups_outcome",
 ]);
 
 export interface TokenListVocabulary {
@@ -497,6 +499,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "protection.signin_bans.cleanup",
     "orders.increment07.startup",
     "backup.remote_copy.sweep",
+    "platform.factory_reset.expiry_sweep",
   ]),
   schedule_key: new Set([
     "audit.chain.seal",
@@ -509,6 +512,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "protection.signin_bans.cleanup",
     "orders.increment07.startup",
     "backup.scheduled.remote_sweep",
+    "factory_reset.expiry.sweep",
   ]),
   original_reason: new Set([
     "JOB_WORKER_STOPPED",
@@ -554,6 +558,8 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "report",
   ]),
   evidence_channel: new Set(["mail", "siem"]),
+  // Increment 25 (D12): factoryReset/runner.ts BACKUPS_OUTCOMES.
+  backups_outcome: new Set(["kept", "to_delete", "deleted", "skipped_docker"]),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {

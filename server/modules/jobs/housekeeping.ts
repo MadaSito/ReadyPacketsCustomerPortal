@@ -34,6 +34,9 @@ export const SUPERSEDABLE_SCHEDULED_TYPES: ReadonlySet<string> = new Set([
   "orders.increment07.startup",
   // R7: database staging and enqueue of the separate, gated backup.remote_copy job (backup/offsite.ts).
   "backup.remote_copy.sweep",
+  // Increment 25 (D3): one indexed SELECT when nothing is overdue; else the guarded expiry transition and its audit in
+  // one transaction, then the expired mail claimed by compare-and-set first, so a superseded attempt never re-sends.
+  "platform.factory_reset.expiry_sweep",
 ]);
 
 /** R10a: the registered schedule names of the listed types (asserted against registrations by the R13 test). */
@@ -48,6 +51,7 @@ export const SUPERSEDABLE_SCHEDULE_NAMES: ReadonlySet<string> = new Set([
   "protection.signin_bans.cleanup",
   "orders.increment07.startup",
   "backup.scheduled.remote_sweep",
+  "factory_reset.expiry.sweep",
 ]);
 
 /** R8/R13: scheduled, not retry-safe types that deliberately keep the gate. */

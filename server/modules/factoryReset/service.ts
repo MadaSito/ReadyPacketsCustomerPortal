@@ -2,7 +2,7 @@
  * Increment 25 (D1–D4, D8.3, B2–B4, B6, B10.1): readiness, current, report, preview, confirm, cancel and the evidence
  * step. Checkpoint-1 scope: no stage deletes anything; `start`, `continue` and `abandon` are not mounted yet.
  */
-import { and, eq, lte, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lte, sql } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import { DomainError, forbidden } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
@@ -14,7 +14,7 @@ import {
   reconcileStaleBackups, recentChannelChanges, recentChannels, rows, siemDestinationNames, takeInventory, type CountLine,
 } from "./inventory.js";
 import { MANIFEST_VERSION } from "./manifest.js";
-import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, backupsNotice, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
+import { LEASE_MS, LeaseLost, MAIL_SETTINGS_RESET, backupsNotice, backupsOutcomeOf, createRunner, parseProgress, type Fence, type NotRemovedReason } from "./runner.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetEvidenceState, type FactoryResetRunState } from "./schema.js";
 import {
   ACKNOWLEDGEMENTS, previewTokenHash, signPreviewToken, verifyPreviewToken, type Acknowledgement, type ResetOptions,
@@ -45,7 +45,11 @@ interface Evidence {
   checkpoint: { publicId: string; seq: number } | null;
   confirmedSeq: number | null;
   requiredAcknowledgements: Acknowledgement[];
-  notices: { cancelled?: Record<string, MailOutcome> };
+  /**
+   * Direct notices after confirm. D3: `expired` is "due" when the expiry transition commits (written by the winner
+   * in the same guarded update), "claimed" while the winner sends, then the per-recipient outcomes.
+   */
+  notices: { cancelled?: Record<string, MailOutcome>; expired?: "due" | "claimed" | Record<string, MailOutcome> };
   /**
    * L-I (b): channels changed in the 24 hours before confirm (administrator public ids, destination public ids).
    * They are notified but do not count toward independence. Absent on runs confirmed before checkpoint 1c.
@@ -54,6 +58,10 @@ interface Evidence {
   /** M-B: the evidence runner's claim. A runner holds the step only while `until` (epoch ms) is in the future. */
   lease?: { id: string; until: number } | null;
 }
+
+/** D5: closed summary of what the evidence step delivered (see `evidenceSummary`). */
+export const EVIDENCE_SUMMARIES = ["independent_delivery", "delivered_not_counted", "no_channel", "pending", "failed"] as const;
+export type EvidenceSummary = (typeof EVIDENCE_SUMMARIES)[number];
 
 /** M-B: the runner's view of its claim. Every write is a compare-and-set on `version`. */
 interface EvidenceClaim { readonly runId: number; version: number }
@@ -184,27 +192,126 @@ export function createFactoryResetService(deps: ModuleDeps) {
   }
 
   /**
-   * L-D / B10.1: a `scheduled` run past its deadline is already not held (pure time); this records it. Also expires a
-   * run whose evidence is still pending 60 minutes after confirm (B2.6) — the same deadline, written at confirm.
+   * L-D / B10.1 + D3: THE expiry transition. A `scheduled` run past its deadline is already not held (pure time); this
+   * records it. Also expires a run whose evidence is still pending 60 minutes after confirm (B2.6), the same deadline.
+   * Guarded update from the open state (active slot, `scheduled`, the read version), so exactly one caller wins; only
+   * the winner writes the audit record (the durable fact, forwarded to SIEM by the catalogue) and marks the expired
+   * notice due. Returns the winners' public ids; the caller sends the notice after its transaction commits.
    */
-  async function expireOverdue(tx: Tx): Promise<void> {
+  async function expireOverdue(tx: Tx): Promise<string[]> {
     const t = now();
     const overdue = await tx.select().from(factoryResetRuns).where(and(
       eq(factoryResetRuns.activeSlot, 1), eq(factoryResetRuns.state, "scheduled"), lte(factoryResetRuns.startDeadline, t),
     )).for("update");
+    const winners: string[] = [];
     for (const run of overdue) {
-      await tx.update(factoryResetRuns).set({
-        state: "expired", activeSlot: null, finishedAt: t, lastReasonCode: "RUN_EXPIRED", version: run.version + 1, updatedAt: t,
-      }).where(and(eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version)));
+      const evidence = parseJson<Evidence | null>(run.evidenceJson, null);
+      const evidenceJson = evidence ? JSON.stringify({ ...evidence, notices: { ...evidence.notices, expired: "due" } }) : run.evidenceJson;
+      const result = await tx.update(factoryResetRuns).set({
+        state: "expired", activeSlot: null, finishedAt: t, lastReasonCode: "RUN_EXPIRED", evidenceJson, version: run.version + 1, updatedAt: t,
+      }).where(and(
+        eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version), eq(factoryResetRuns.state, "scheduled"),
+        eq(factoryResetRuns.activeSlot, 1),
+      ));
+      if (affectedRows(result) !== 1) continue; // another caller won; it audits and notifies
+      winners.push(run.publicId);
       await audit({
         category: "system", eventName: "platform.factory_reset.expired", action: "transition", outcome: "completed",
         reasonCode: "RUN_EXPIRED", actor: { role: "system" }, resource: { type: "factory_reset_run", publicId: run.publicId },
         correlationId: run.correlationId ?? undefined, attributes: { reason_code: "RUN_EXPIRED" },
       }, tx);
     }
+    return winners;
+  }
+
+  /**
+   * D3: the expired notice, after commit. Claims "due" → "claimed" by compare-and-set (one sender), then sends the
+   * direct mail to the administrators like cancel and records the outcomes. A failure never undoes the expiry: the
+   * audit record is the durable fact, and an interrupted send is not repeated (no duplicate notice).
+   */
+  async function sendExpiredNotices(runPublicIds: readonly string[]): Promise<void> {
+    for (const runPublicId of runPublicIds) {
+      try {
+        const [run] = await db.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runPublicId)).limit(1);
+        const evidence = run ? parseJson<Evidence | null>(run.evidenceJson, null) : null;
+        if (!run || !evidence || evidence.notices.expired !== "due") continue;
+        const claimed = await db.update(factoryResetRuns)
+          .set({ evidenceJson: JSON.stringify({ ...evidence, notices: { ...evidence.notices, expired: "claimed" } }), version: run.version + 1, updatedAt: now() })
+          .where(and(eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version)));
+        if (affectedRows(claimed) !== 1) continue;
+        const outcomes = await deps.services.jobAdmin.hasSecurityMailRoute()
+          ? await sendNotices(await noticeRecipients(db), "expired", {}, async () => undefined)
+          : {};
+        await db.update(factoryResetRuns)
+          .set({ evidenceJson: JSON.stringify({ ...evidence, notices: { ...evidence.notices, expired: outcomes } }), version: run.version + 2, updatedAt: now() })
+          .where(and(eq(factoryResetRuns.id, run.id), eq(factoryResetRuns.version, run.version + 1)));
+      } catch (error) {
+        deps.logger.warn("factory reset expired notice failed", { runPublicId, error: error instanceof Error ? error.name : "unknown" });
+      }
+    }
+  }
+
+  /**
+   * D3: expiry outside a caller's transaction (reads, the sweep, and before each mutation). One cheap indexed query
+   * when nothing is overdue, and nothing else. Returns the number of runs this call expired.
+   */
+  async function expireNow(): Promise<number> {
+    const [overdue] = await db.select({ id: factoryResetRuns.id }).from(factoryResetRuns).where(and(
+      eq(factoryResetRuns.activeSlot, 1), eq(factoryResetRuns.state, "scheduled"), lte(factoryResetRuns.startDeadline, now()),
+    )).limit(1);
+    if (!overdue) return 0;
+    const winners = await db.transaction((tx) => expireOverdue(tx));
+    await sendExpiredNotices(winners);
+    return winners.length;
+  }
+
+  /** D3: reads record an expiry they see, but a failure to record it never fails the read (the view computes it). */
+  async function expireOnRead(): Promise<void> {
+    await expireNow().catch((error: unknown) => {
+      deps.logger.warn("factory reset expiry on read failed", { error: error instanceof Error ? error.name : "unknown" });
+    });
+  }
+
+  /** D3: a mutation's transaction may win the expiry itself; its notice goes out only once that transaction committed. */
+  async function afterCommit<T>(expired: readonly string[], work: Promise<T>): Promise<T> {
+    const result = await work;
+    await sendExpiredNotices(expired);
+    return result;
   }
 
   /* ------------------------------------------------------------------------------------------------ views */
+
+  function effectiveOptionsOf(run: RunRow) {
+    const options = parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false });
+    const backupsStageDone = run.state === "completed" || run.stageIndex > FACTORY_RESET_STAGES.indexOf("backups");
+    return {
+      staff: options.staff === true, configuration: options.configuration === true,
+      backups: backupsOutcomeOf(options, deps.config.installKind, run.startedAt !== null && backupsStageDone),
+    };
+  }
+
+  /** D5: deliveries on channels changed in the 24 hours before confirm (L-I b): sent, but not counted as independent. */
+  function notCountedOf(evidence: Evidence): { mail: number; siem: number } {
+    const recentUsers = new Set(evidence.recent?.users ?? []);
+    const recentDestinations = new Set(evidence.recent?.destinations ?? []);
+    return {
+      mail: Object.entries(evidence.mail).filter(([id, o]) => o === "accepted" && id !== evidence.actorPublicId && recentUsers.has(id)).length,
+      siem: (evidence.siem ?? []).filter((d) => d.status === "delivered" && recentDestinations.has(d.publicId)).length,
+    };
+  }
+
+  /**
+   * D5: closed summary of the evidence step. `independent_delivery`: a notice reached a channel the actor did not set
+   * up recently. `delivered_not_counted`: acknowledged without independent evidence, yet some notice was delivered
+   * (to the actor or on a recently changed channel). `no_channel`: acknowledged and nothing was delivered.
+   */
+  function evidenceSummary(state: FactoryResetEvidenceState, evidence: Evidence): EvidenceSummary {
+    if (state === "pending") return "pending";
+    if (state === "failed") return "failed";
+    if (state === "sent") return "independent_delivery";
+    const delivered = Object.values(evidence.mail).some((o) => o === "accepted") || (evidence.siem ?? []).some((d) => d.status === "delivered");
+    return delivered ? "delivered_not_counted" : "no_channel";
+  }
 
   async function view(run: RunRow, principal: SessionPrincipal) {
     const evidence = parseJson<Evidence>(run.evidenceJson, {
@@ -245,6 +352,8 @@ export function createFactoryResetService(deps: ModuleDeps) {
       stageIndex: run.stageIndex,
       stageCount: FACTORY_RESET_STAGES.length,
       options: parseJson<ResetOptions>(run.optionsJson, { staff: false, backups: false, configuration: false }),
+      // D12: the effective outcome per option (backups skipped on Docker), so the page never reads "deleted" for a skip.
+      effectiveOptions: effectiveOptionsOf(run),
       confirmedAt: run.confirmedAt.toISOString(),
       windowEndsAt: run.windowEndsAt.toISOString(),
       startDeadline: run.startDeadline.toISOString(),
@@ -267,6 +376,9 @@ export function createFactoryResetService(deps: ModuleDeps) {
           otherThanActor: mailOutcomes.filter(([id, o]) => o === "accepted" && id !== evidence.actorPublicId).length,
         },
         siem: (evidence.siem ?? []).map((d) => ({ destinationName: names.get(d.publicId) ?? "Removed destination", status: d.status })),
+        // D5: what was actually delivered, so the page never says "none configured" when notices went out.
+        summary: evidenceSummary(evidenceState as FactoryResetEvidenceState, evidence),
+        notCounted: notCountedOf(evidence),
       },
       spool: progress.spool.map((d) => ({
         destinationName: names.get(d.destinationPublicId) ?? "Removed destination",
@@ -375,8 +487,15 @@ export function createFactoryResetService(deps: ModuleDeps) {
     }
   }
 
-  function noticeText(kind: "confirmed" | "cancelled") {
+  function noticeText(kind: "confirmed" | "cancelled" | "expired") {
     const host = hostOf(deps.config.canonicalOrigin);
+    if (kind === "expired") {
+      return {
+        subject: `Factory reset expired on ${host}`,
+        text: `The factory reset of the portal at ${host} was not started before its deadline and has expired. Nothing was deleted.\n\n`
+          + "A new reset needs a new preview and confirmation. If you did not expect a reset, review the audit log.\n",
+      };
+    }
     return kind === "confirmed"
       ? {
         subject: `Factory reset confirmed on ${host}`,
@@ -392,7 +511,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
 
   const escapeHtml = (text: string) => text.replace(/[&<>"']/gu, (c) => `&#${c.charCodeAt(0)};`);
 
-  async function sendNotices(recipients: { id: number; publicId: string }[], kind: "confirmed" | "cancelled",
+  async function sendNotices(recipients: { id: number; publicId: string }[], kind: "confirmed" | "cancelled" | "expired",
     done: Record<string, MailOutcome>, record: (results: Record<string, MailOutcome>) => Promise<void>,
     beforeSend: () => Promise<void> = async () => {}): Promise<Record<string, MailOutcome>> {
     const results = { ...done };
@@ -582,15 +701,27 @@ export function createFactoryResetService(deps: ModuleDeps) {
     return { facts, open };
   }
 
+  async function lastFinishedRun(): Promise<{ runId: string; state: Exclude<FactoryResetRunState, "scheduled" | "running" | "paused">; finishedAt: string } | null> {
+    const [row] = await db.select({ publicId: factoryResetRuns.publicId, state: factoryResetRuns.state, finishedAt: factoryResetRuns.finishedAt })
+      .from(factoryResetRuns).where(and(isNull(factoryResetRuns.activeSlot), isNotNull(factoryResetRuns.finishedAt)))
+      .orderBy(desc(factoryResetRuns.finishedAt), desc(factoryResetRuns.id)).limit(1);
+    if (!row || !row.finishedAt || row.state === "scheduled" || row.state === "running" || row.state === "paused") return null;
+    return { runId: row.publicId, state: row.state, finishedAt: row.finishedAt.toISOString() };
+  }
+
   /** D7.2, D14: a Docker installation keeps no backups, so option ii is refused there, at preview and at confirm. */
   function refuseBackupsWhereNone(options: ResetOptions): void {
     if (options.backups && deps.config.installKind === "docker") throw refuse("CONFLICT", "BACKUPS_NOT_AVAILABLE");
   }
 
   return {
-    /** Read-only: any full administrator (K3). No counts of personal data. */
+    /** D3: the housekeeping sweep's entry (factoryReset/index.ts). One cheap query when nothing is overdue. */
+    sweepExpired: expireNow,
+
+    /** Any full administrator (K3). No counts of personal data. Records an expiry it sees (D3), nothing else. */
     async readiness(principalIn: SessionPrincipal | null) {
       const principal = requireAdmin(principalIn);
+      await expireOnRead();
       const { facts, open } = await readinessChecks({ staff: false, backups: false, configuration: false });
       return {
         // D7.2, D14: the backups option is shown on native installations only; the server also refuses it on Docker.
@@ -603,16 +734,20 @@ export function createFactoryResetService(deps: ModuleDeps) {
         })),
         canPreview: facts.failed.size === 0,
         openRun: open && rowHoldsGate(open, now()) ? await view(open, principal) : null,
+        // D3 (lead's ruling): the latest finished run, so the main page shows an expired (or other final) outcome and
+        // links its report. Answered while the gate is held too (readiness is a gate entry point).
+        lastRun: await lastFinishedRun(),
       };
     },
 
     /**
-     * Strictly read-only (lead's M-B ruling): never seals, sends, transmits or writes. A pending evidence step is
-     * resumed by `confirm`'s runner or by `start` (through the single-flight claim); an overdue run reads as expired
-     * and the expiry is recorded by the next mutation.
+     * Never seals or transmits evidence (lead's M-B ruling): a pending evidence step is resumed by `confirm`'s runner
+     * or by `start` (through the single-flight claim). D3 (lead's ruling on the inc 25 clicked pass): an overdue run
+     * seen here is expired through the one transition (`expireNow`), and its winner sends the expired notice.
      */
     async current(principalIn: SessionPrincipal | null) {
       const principal = requireAdmin(principalIn);
+      await expireOnRead();
       const open = await openRunRow(db);
       return open ? view(open, principal) : null;
     },
@@ -620,6 +755,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
     async report(principalIn: SessionPrincipal | null, runId: string) {
       const principal = requireAdmin(principalIn);
       await db.transaction((tx) => strongActor(tx, principal));
+      await expireOnRead();
       return view(await runByPublicId(runId), principal);
     },
 
@@ -630,9 +766,11 @@ export function createFactoryResetService(deps: ModuleDeps) {
       if (!rate.allowed) {
         throw new DomainError("RATE_LIMITED", "RATE_LIMITED", "Too many requests. Please wait a moment and try again.", { retryAfterSeconds: rate.retryAfterSeconds });
       }
-      return db.transaction(async (tx) => {
+      await expireOnRead();
+      const expired: string[] = [];
+      return afterCommit(expired, db.transaction(async (tx) => {
         await strongActor(tx, principal);
-        await expireOverdue(tx);
+        expired.push(...await expireOverdue(tx));
         const t = now();
         const open = await openRunRow(tx);
         const facts = await checkPreconditions(deps, tx, options, t, open !== null && rowHoldsGate(open, t));
@@ -701,7 +839,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
           previewToken,
           expiresAt: expiresAt.toISOString(),
         };
-      });
+      }));
     },
 
     async confirm(principalIn: SessionPrincipal | null, input: {
@@ -724,12 +862,14 @@ export function createFactoryResetService(deps: ModuleDeps) {
       if (payload.requiredAcknowledgements.some((ack) => !given.includes(ack))) throw refuse("VALIDATION", "ACKNOWLEDGEMENT_REQUIRED");
       const publicId = ulid(t0.getTime());
       const correlationId = `factory-reset:${publicId}`;
+      await expireOnRead();
+      const expired: string[] = [];
       try {
         // N-25n: a deadlock with a starting backup (D12) retries the whole transaction, then a retryable CONFLICT.
         await retryOnDeadlock(() => db.transaction(async (tx) => {
           const stepUpAt = await strongActor(tx, principal);
           requireStepUp(stepUpAt, new Date(payload.issuedAt));
-          await expireOverdue(tx);
+          expired.push(...await expireOverdue(tx));
           const t = now();
           const open = await lockOpenRunRow(tx);
           const facts = await checkPreconditions(deps, tx, payload.options, t, open !== null && rowHoldsGate(open, t), tx);
@@ -790,16 +930,19 @@ export function createFactoryResetService(deps: ModuleDeps) {
         if (key === "factory_reset_runs_token_uq") throw refuse("CONFLICT", "PREVIEW_STALE");
         throw error;
       }
+      await sendExpiredNotices(expired);
       await runEvidence(publicId);
       return view(await runByPublicId(publicId), principal);
     },
 
     async cancel(principalIn: SessionPrincipal | null, runId: string) {
       const principal = requireAdmin(principalIn);
-      const run = await db.transaction(async (tx) => {
+      await expireOnRead();
+      const expired: string[] = [];
+      const run = await afterCommit(expired, db.transaction(async (tx) => {
         const stepUpAt = await strongActor(tx, principal);
         requireStepUp(stepUpAt, null);
-        await expireOverdue(tx);
+        expired.push(...await expireOverdue(tx));
         const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runId)).for("update");
         if (!locked) throw refuse("NOT_FOUND", "RUN_NOT_FOUND");
         if (locked.state === "expired") throw refuse("CONFLICT", "RUN_EXPIRED");
@@ -817,7 +960,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
           attributes: optionAttributes(parseJson(locked.optionsJson, { staff: false, backups: false, configuration: false })),
         }, tx);
         return locked;
-      });
+      }));
       // D4.3: the same direct notices as at confirm.
       const evidence = parseJson<Evidence | null>(run.evidenceJson, null);
       if (evidence && await deps.services.jobAdmin.hasSecurityMailRoute()) {
@@ -839,9 +982,11 @@ export function createFactoryResetService(deps: ModuleDeps) {
       await highRiskRate(principal, "start");
       const before = await runByPublicId(runId);
       if (before.state === "scheduled" && before.evidenceState === "pending") await runEvidence(runId);
-      const fence = await db.transaction(async (tx) => {
+      await expireOnRead();
+      const expired: string[] = [];
+      const fence = await afterCommit(expired, db.transaction(async (tx) => {
         const stepUpAt = await strongActor(tx, principal);
-        await expireOverdue(tx);
+        expired.push(...await expireOverdue(tx));
         const [locked] = await tx.select().from(factoryResetRuns).where(eq(factoryResetRuns.publicId, runId)).for("update");
         if (!locked) throw refuse("NOT_FOUND", "RUN_NOT_FOUND");
         requireStepUp(stepUpAt, locked.confirmedAt);
@@ -850,7 +995,12 @@ export function createFactoryResetService(deps: ModuleDeps) {
         if (locked.evidenceState === "pending") throw refuse("CONFLICT", "EVIDENCE_PENDING");
         if (locked.evidenceState !== "sent" && locked.evidenceState !== "none_acknowledged") throw refuse("CONFLICT", "INVALID_STATE");
         const t = now();
-        if (t.getTime() < locked.windowEndsAt.getTime()) throw refuse("CONFLICT", "WINDOW_OPEN");
+        if (t.getTime() < locked.windowEndsAt.getTime()) {
+          // D9: say when the window ends (UTC in the text; ISO in details so the client shows local time).
+          const endsAt = locked.windowEndsAt.toISOString();
+          throw new DomainError("CONFLICT", "WINDOW_OPEN",
+            `The cancel window is still open until ${endsAt.slice(11, 16)} UTC. Start becomes available then.`, { windowEndsAt: endsAt });
+        }
         if (t.getTime() >= locked.startDeadline.getTime()) throw refuse("CONFLICT", "RUN_EXPIRED");
         if (locked.manifestVersion !== MANIFEST_VERSION) throw refuse("CONFLICT", "MANIFEST_CHANGED");
         await recheckPreconditions(tx, locked);
@@ -864,7 +1014,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
           attributes: optionAttributes(parseJson(locked.optionsJson, { staff: false, backups: false, configuration: false })),
         }, tx);
         return next;
-      });
+      }));
       await runStep(fence);
       return view(await runByPublicId(runId), principal);
     },
@@ -901,7 +1051,7 @@ export function createFactoryResetService(deps: ModuleDeps) {
           }, tx);
         }
         return next;
-      });
+      }));
       await runStep(fence);
       return view(await runByPublicId(runId), principal);
     },

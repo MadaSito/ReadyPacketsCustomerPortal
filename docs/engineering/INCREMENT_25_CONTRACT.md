@@ -212,8 +212,8 @@ sorted ids of kept administrators. Single use: `SHA-256(token)` is stored in the
    notices sent as in D8.3.
 4. After the window, the acting administrator or another local strong administrator presses `start` (fresh
    step-up). Start deadline: 60 minutes after the window ends. If not started by then the next read or call moves
-   the run to `expired`, releases the gate and audits `platform.factory_reset.expired`. No background timer is
-   needed; the readiness screen calls `current`.
+   the run to `expired`, releases the gate and audits `platform.factory_reset.expired`. Amended by Addendum C (D3):
+   a housekeeping sweep also records the expiry, so the notice goes out when nobody looks.
 5. From the first delete the run can only be continued or abandoned (D9.6), never cancelled (N2).
 
 ### D5 — Classification manifest
@@ -1313,6 +1313,35 @@ that destination. A refusal counts as a failed SIEM channel (observability_build
       `manifest.test.ts` passes after the merge.
     - Follow-up, recorded: N-25y (`rp-docker.sh` takes no deploy lock for the release command; document it as
       single-operator).
+
+## Addendum C — QA batch on PR #78 (D3, D5, D9, D12), lead's rulings
+
+C1 (D3) — expiry. One guarded transition from `scheduled` (active slot, read version) to `expired`; exactly one
+caller wins, and only the winner writes `platform.factory_reset.expired` (in the same transaction) and marks the
+expired notice due. After commit the winner claims the notice by compare-and-set and sends the direct mail to the
+administrators as for cancel. Callers: the housekeeping schedule `factory_reset.expiry.sweep` (job type
+`platform.factory_reset.expiry_sweep`, every 5 minutes, routine supersedable class in `jobs/housekeeping.ts`; one
+indexed query when nothing is overdue), every factory reset read (`readiness`, `current`, `report`) and every
+mutation before it acts. A mail failure never undoes the expiry. An attempt interrupted after the claim may lose
+the expiry mail (it is not re-sent, so no duplicate); the audit record, forwarded to SIEM, is the durable notice.
+Start or cancel of an expired run is refused with `RUN_EXPIRED`.
+
+C2 (D3) — `readiness.lastRun`: `{ runId, state, finishedAt }` of the latest finished run, or `null`; returned while
+the gate is held.
+
+C3 (D9) — `WINDOW_OPEN` carries `details.windowEndsAt` (ISO 8601 UTC).
+
+C4 (D5) — the run view's `evidence` adds `summary` (`independent_delivery` | `delivered_not_counted` |
+`no_channel` | `pending` | `failed`) and `notCounted { mail, siem }` (deliveries on channels changed in the 24
+hours before confirm, L-I b).
+
+C5 (D12) — the run view and report add `effectiveOptions { staff, configuration, backups }` where `backups` is
+`kept` | `to_delete` | `deleted` | `skipped_docker`; `options` stays the stored request. The completed audit carries
+`backups_outcome` (same enum), forwarded by the catalogue entry of `platform.factory_reset.completed`; a value
+outside the enum is withheld by the projection.
+
+Follow-ups: LD-25-1 (Inc 24 pickers: a tombstoned public id counts as 1 until encrypt); LD-25-2 (the upgrade
+refusal is proven against a CI-made minimal table on a pre-Increment-25 baseline, not the migrated table).
 
 ## Appendix — table classification (r2 content of the manifest)
 
