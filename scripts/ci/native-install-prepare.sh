@@ -14,6 +14,9 @@ set -euo pipefail
 readonly source_dir=${GITHUB_WORKSPACE:?} target=/opt/readypackets-src
 export DEBIAN_FRONTEND=noninteractive
 
+# The runner's own apt download limits, read only (N-P47), so that they are visible in every log.
+echo "apt limits on this runner: $(apt-config shell retries Acquire::Retries http Acquire::http::Timeout https Acquire::https::Timeout | tr '\n' ' ')"
+
 systemctl stop mysql.service nginx.service apache2.service 2>/dev/null || true
 mapfile -t packages < <(dpkg-query --show --showformat='${Package}\n' |
     grep -E '^(mysql-|libmysqlclient|nginx|libnginx|apache2|certbot|python3-certbot|python3-acme|ffmpeg$)' || true)
