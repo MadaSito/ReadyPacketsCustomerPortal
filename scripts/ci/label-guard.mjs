@@ -27,7 +27,7 @@
 // The patterns are built from parts, so this file and its test never contain the text they look for.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const u = "_";
@@ -161,5 +161,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const { findings, allowed, unused } = check({ files: trackedTextFiles(repo), allowlist: readFileSync(allowFile, "utf8") });
   for (const line of [...findings, ...unused]) console.log(line);
   console.log(`label guard: ${findings.length} finding(s), ${allowed} allowed, ${unused.length} allowlist problem(s)`);
+  if (findings.length > 0) {
+    const list = printable(relative(repo, allowFile) || allowFile);
+    console.log(`label guard: to allow a legitimate phrase, add a line "<path> :: <text from that line>" to ${list}`);
+  }
   process.exit(findings.length + unused.length > 0 ? 1 : 0);
 }

@@ -224,7 +224,7 @@ describe("label guard file decoding", () => {
 });
 
 describe("label guard command line", () => {
-  it("exits 1 on a finding in a tracked file, ignores untracked and binary files, and exits 0 once allowed", () => {
+  it("exits 1 on a finding in a tracked file, says how to allow a legitimate phrase, ignores untracked and binary files, and exits 0 once allowed", () => {
     const dir = mkdtempSync(join(tmpdir(), "label-guard-"));
     const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
     const write = (file: string, text: string | Buffer) => {
@@ -245,7 +245,7 @@ describe("label guard command line", () => {
     write("untracked.ts", `// ${lead}\n`);
     write("allow.txt", "");
     git("add", "src/a.ts", "bin/blob.dat");
-    expect(run()).toEqual({ code: 1, out: "src/a.ts:1: label\nlabel guard: 1 finding(s), 0 allowed, 0 allowlist problem(s)\n" });
+    expect(run()).toEqual({ code: 1, out: "src/a.ts:1: label\nlabel guard: 1 finding(s), 0 allowed, 0 allowlist problem(s)\nlabel guard: to allow a legitimate phrase, add a line \"<path> :: <text from that line>\" to allow.txt\n" });
     write("allow.txt", "src/a.ts :: // Owner:\n");
     expect(run()).toEqual({ code: 0, out: "label guard: 0 finding(s), 1 allowed, 0 allowlist problem(s)\n" });
     write("allow.txt", "src/a.ts :: // Owner:\nsrc/b.ts :: gone\n");
@@ -253,7 +253,7 @@ describe("label guard command line", () => {
     write("allow.txt", "src/a.ts :: // Owner:\n");
     write("__proto__", `// ${label("orders", "engineer")}\n`);
     git("add", "__proto__");
-    expect(run()).toEqual({ code: 1, out: "__proto__:1: label\nlabel guard: 1 finding(s), 1 allowed, 0 allowlist problem(s)\n" });
+    expect(run()).toEqual({ code: 1, out: "__proto__:1: label\nlabel guard: 1 finding(s), 1 allowed, 0 allowlist problem(s)\nlabel guard: to allow a legitimate phrase, add a line \"<path> :: <text from that line>\" to allow.txt\n" });
     rmSync(dir, { recursive: true, force: true });
   });
 });
