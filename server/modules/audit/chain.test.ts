@@ -301,4 +301,40 @@ describe("audit hash chain (real MySQL)", () => {
     expect(globalVal).toBeGreaterThan(2);
     expect(sessionAfter).toBe(globalVal);
   });
+
+  it("N-25cz: clamps lockWaitTimeoutSec above 300 to 300 s", async () => {
+    // Mutation caught: dropping or raising Math.min(300, ...) would pass 1000 instead of 300 to SET SESSION.
+    let observedDuringSeal = -1;
+    let observedSetQuery = "";
+    const cappedDb = Object.create(t.db) as typeof t.db;
+    cappedDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      const origExecute = tx.execute.bind(tx);
+      const proxiedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return async (query: Parameters<typeof tx.execute>[0]) => {
+              const serialized = JSON.stringify(query);
+              const res = await origExecute(query);
+              if (/SET\s+SESSION\s+innodb_lock_wait_timeout\s*=/iu.test(serialized) && !/DEFAULT/iu.test(serialized)) {
+                observedSetQuery = serialized;
+                const [rows] = (await origExecute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS v`)) as unknown as [{ v: unknown }[]];
+                observedDuringSeal = Number(rows?.[0]?.v);
+              }
+              return res;
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return fn(proxiedTx);
+    })) as typeof t.db.transaction;
+    const cappedChain = createChainService({
+      db: cappedDb, clock: h.clock, logger: silentLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    expect((await cappedChain.sealPending({ lockWaitTimeoutSec: 1000 })).sealed).toBe(1);
+    expect(observedDuringSeal).toBe(300);
+    expect(observedSetQuery).toContain("300");
+    expect(observedSetQuery).not.toContain("1000");
+  });
 });

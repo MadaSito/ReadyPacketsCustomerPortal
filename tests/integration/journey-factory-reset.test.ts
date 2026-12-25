@@ -680,6 +680,69 @@ describe("factory reset, checkpoint 1 (no deletion stage)", () => {
     }
   });
 
+  it("L-25cw (LD-25-25): confirm evidence fails closed on sealPending rejection with 1 bounded call, slot release, and zero notices/mail/SIEM", async () => {
+    await signInAgain();
+    expect(await held()).toBe(false);
+    const center = sys.container.services.auditCenter;
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clockSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+    // Mutations caught:
+    // - fake success on seal error (treating rejection as true instead of false)
+    // - keep looping after rejection (calling sealPending > 1 time instead of returning null immediately)
+    // - omitting or unbounding lockWaitTimeoutSec (must be passed and within 1..10 s)
+    const seal = vi.spyOn(center, "sealPending").mockImplementation(async () => {
+      offset += 10_000;
+      throw Object.assign(new Error("synthetic confirm seal lock wait timeout"), { errno: 1205, name: "MySqlLockWaitError" });
+    });
+    const checkpoint = vi.spyOn(center, "createSystemCheckpoint");
+    const send = vi.spyOn(sys.container.services.jobAdmin, "sendSecurityNoticeNow");
+    const spoolNow = vi.spyOn(sys.container.services.siem, "spoolNow");
+    const transmitNow = vi.spyOn(sys.container.services.siem, "transmitNow");
+    try {
+      const p = await preview();
+      await freshStepUp();
+      const run = Browser.ok(await confirm(p)) as unknown as {
+        runId: string;
+        state: string;
+        lastReasonCode: string | null;
+        plainStatus: string;
+        notices: string[];
+        evidence: { mail: { recipients: number; sent: number; failed: number; otherThanActor: number }; siem: unknown[] };
+      };
+      expect(seal).toHaveBeenCalledTimes(1);
+      const firstCallArg = seal.mock.calls[0]?.[0];
+      expect(typeof firstCallArg?.lockWaitTimeoutSec).toBe("number");
+      expect(firstCallArg!.lockWaitTimeoutSec).toBeGreaterThanOrEqual(1);
+      expect(firstCallArg!.lockWaitTimeoutSec).toBeLessThanOrEqual(10);
+      expect(run.state).toBe("failed");
+      expect(run.lastReasonCode).toBe("AUDIT_SEAL_INCOMPLETE");
+      expect(run.plainStatus).toBe(
+        "The reset stopped before anything was deleted. Review the reason and start again with a new preview. "
+        + "The audit log could not be sealed in time, so the reset stopped before anything was deleted.",
+      );
+      expect(await held()).toBe(false);
+      const [[slotRow]] = (await sys.t.pool.query(
+        "SELECT active_slot AS activeSlot FROM factory_reset_runs WHERE public_id = ?", [run.runId],
+      )) as unknown as [[{ activeSlot: number | null }]];
+      expect(slotRow!.activeSlot).toBeNull();
+      expect(checkpoint).not.toHaveBeenCalled();
+      expect(send).not.toHaveBeenCalled();
+      expect(spoolNow).not.toHaveBeenCalled();
+      expect(transmitNow).not.toHaveBeenCalled();
+      expect(run.evidence.mail).toEqual({ recipients: 0, sent: 0, failed: 0, otherThanActor: 0 });
+      expect(run.evidence.siem).toEqual([]);
+      expect(run.notices).toEqual([]);
+    } finally {
+      clockSpy.mockRestore();
+      seal.mockRestore();
+      checkpoint.mockRestore();
+      send.mockRestore();
+      spoolNow.mockRestore();
+      transmitNow.mockRestore();
+    }
+  });
+
   it("L-I (b): a channel changed in the last 24 hours is notified but is not independent evidence", async () => {
     await signInAgain();
     expect(await held()).toBe(false);
