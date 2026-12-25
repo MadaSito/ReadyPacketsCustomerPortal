@@ -1,4 +1,4 @@
-/** /admin/backups — inventory, schedule and freshness posture, run-now. Owner: audit engineer. */
+/** /admin/backups — inventory, schedule and freshness posture, run-now. Owner: audit maintainer. */
 import { useState } from "react";
 import { Link } from "wouter";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

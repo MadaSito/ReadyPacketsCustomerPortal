@@ -1,4 +1,4 @@
-/** Customer packet picker (increment 02 §C). Owner: ui_foundation_engineer; mounted by NewOrderPage (orders). */
+/** Customer packet picker (increment 02 §C). Owner: UI foundation maintainer; mounted by NewOrderPage (orders). */
 export { PacketPicker, NOT_INCLUDED, type PacketPickerProps } from "./PacketPicker";
 export { PacketSummary, bundleHint, type PacketSummaryProps } from "./PacketSummary";
 export { isPacketCatalog, nonPacketGroups, packetGroups, packetItems, selectedPackets, includedTier } from "./model";

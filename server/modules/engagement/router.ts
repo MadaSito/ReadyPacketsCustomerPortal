@@ -1,5 +1,5 @@
 /**
- * Engagement module — tRPC router (mounted at `trpc.engagement.*`). Owner: engagement module engineer.
+ * Engagement module — tRPC router (mounted at `trpc.engagement.*`). Owner: engagement module maintainer.
  * Uses strict Zod 4 input validation (`z.strictObject`), capability gates, and per-row service authorization.
  */
 import { z } from "zod";

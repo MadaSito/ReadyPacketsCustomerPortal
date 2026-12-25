@@ -1,5 +1,5 @@
 /**
- * Browser side of the session transport. Owner: http_security engineer (integrator-seeded baseline; must stay
+ * Browser side of the session transport. Owner: HTTP security maintainer (integrator-seeded baseline; must stay
  * in lock-step with server/http/sessionTransport.ts).
  *
  * production/development: the session lives in a `__Host-` HttpOnly cookie the script can never read. Unsafe

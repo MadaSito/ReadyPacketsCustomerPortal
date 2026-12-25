@@ -1,4 +1,4 @@
-/** Console intake questionnaires (/admin/intake): builder, scope, versions and publishing. Owner: orders_engineer (compliance admin UI). */
+/** Console intake questionnaires (/admin/intake): builder, scope, versions and publishing. Owner: orders maintainer (compliance admin UI). */
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { ClipboardList, Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";

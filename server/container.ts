@@ -1,5 +1,5 @@
 /**
- * COMPOSITION ROOT. Owner: integrator (/root). Do not edit; ask /root for changes.
+ * COMPOSITION ROOT. Owner: integrator (the lead). Do not edit; ask the lead for changes.
  *
  * Construction order (each layer may use only the layers above it):
  *   1. config, clock, logger, database

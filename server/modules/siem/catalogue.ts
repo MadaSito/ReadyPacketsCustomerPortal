@@ -8,7 +8,7 @@ import {
 /**
  * Authoritative SIEM forwarding catalogue for ReadyPackets audit events.
  *
- * Owner: siem_engineer.
+ * Owner: SIEM maintainer.
  *
  * External projection rules enforced by `projection.ts`:
  *  1. Local correlation tokens (`address_ref`, `account_ref`, `source_address_ref`, `session_ref`)
@@ -1631,7 +1631,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     increment: "10",
   },
 
-  /* ------------------------------------------- Increment 12: D8 welcome wizard (owner of mapping: audit_engineer) */
+  /* ------------------------------------------- Increment 12: D8 welcome wizard (owner of mapping: audit maintainer) */
   {
     eventName: "onboarding.wizard.draft_saved",
     category: "admin",
@@ -1813,7 +1813,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     increment: "12",
   },
 
-  /* ------------------------- Increment 13: D3/D4 default order folders (owner of mapping: audit_engineer) */
+  /* ------------------------- Increment 13: D3/D4 default order folders (owner of mapping: audit maintainer) */
   {
     eventName: "storage.order_folder_template.updated",
     category: "integration",
@@ -1923,7 +1923,7 @@ export const SIEM_EVENT_CATALOGUE: readonly SiemCatalogueEntry[] = [
     increment: "13",
   },
 
-  /* ------------------------------ Increment 14: D9 company-branded e-mail (owner of mapping: audit_engineer) */
+  /* ------------------------------ Increment 14: D9 company-branded e-mail (owner of mapping: audit maintainer) */
   {
     eventName: "platform.setting.changed",
     category: "admin",

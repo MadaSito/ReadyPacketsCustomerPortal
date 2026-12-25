@@ -1,5 +1,5 @@
 /**
- * Order status colour palette (increment 10, D1.2). Owner: UI foundation engineer.
+ * Order status colour palette (increment 10, D1.2). Owner: UI foundation maintainer.
  *
  * A closed, named palette: a colour reaches the DOM only as one of the literal class strings below, chosen by an
  * exact match against STATUS_COLORS (own array members, never object keys, so "constructor" or "__proto__" can

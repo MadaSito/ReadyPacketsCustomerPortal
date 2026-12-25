@@ -1,5 +1,5 @@
 /**
- * S2 — Order history tab (customers see it as "History"). Owner: audit engineer.
+ * S2 — Order history tab (customers see it as "History"). Owner: audit maintainer.
  * Left: lifecycle status history and renames (`audit.orderStatusHistory`). Right: order-scoped activity
  * (`audit.orderActivity`) with a category filter. Both use opaque cursors and the server's projection: customers
  * never receive staff identities, internal notes, former order names, addresses or internal ids.

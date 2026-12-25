@@ -1,5 +1,5 @@
 /**
- * Trash confirmations (increment 09 D2.3, D2.6, D2.8). Owner: audit_engineer.
+ * Trash confirmations (increment 09 D2.3, D2.6, D2.8). Owner: audit maintainer.
  *  - `MoveToTrashDialog` (exported for the order and customer pages): names the item, what moves with it (server
  *    `summarize`), the date it will be deleted permanently, optional reason ≤ 200; afterwards a toast with Undo.
  *  - `RestoreDialog`: names the item(s) and what returns; confirm only (no step-up).

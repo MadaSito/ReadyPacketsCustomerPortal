@@ -1,5 +1,5 @@
 /**
- * Compliance module — Drizzle MySQL tables. Owner: compliance_engineer.
+ * Compliance module — Drizzle MySQL tables. Owner: compliance maintainer.
  *
  * Covers three linked evidentiary domains (architecture §3.1):
  *   1. Policy documents, immutable published versions, and user acceptance evidence
@@ -905,7 +905,7 @@ export const complianceReceiptRefundNotes = mysqlTable(
   ],
 );
 
-/* Order policy acceptance evidence (package V, owner identity_engineer). */
+/* Order policy acceptance evidence (package V, owner identity maintainer). */
 export * from "./acceptanceSchema.js";
 export * from "./policyNoticesSchema.js";
 export * from "./policyEnforcementSchema.js";

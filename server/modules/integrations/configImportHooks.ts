@@ -1,6 +1,6 @@
 /**
  * Increment 24 (contract C10.2, C10.3; review M1, M4, L8): configuration-import hooks for the SMTP, Microsoft Graph
- * and Stripe connections. Owner: integrations engineer. Registered by `createIntegrationsModule`.
+ * and Stripe connections. Owner: integrations maintainer. Registered by `createIntegrationsModule`.
  *
  * Each hook runs the owner page's own checks (egress pre-check and field checks for SMTP, the sender mailbox rule
  * and egress preset for Graph, the publishable-key rule for Stripe) and its own capability with fresh step-up in

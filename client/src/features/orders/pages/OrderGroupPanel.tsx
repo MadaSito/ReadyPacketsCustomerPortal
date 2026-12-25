@@ -1,5 +1,5 @@
 /**
- * Increment 08 (D3): order groups on the order page. Owner: orders_engineer.
+ * Increment 08 (D3): order groups on the order page. Owner: orders maintainer.
  * - `OrderGroupPanel`: "Orders in this project" — every order of the project with a link (customer and console).
  *   Shown only when the project has more than one order.
  * - `AddPacketsLink`: the customer's "Add packets to this project" entry point (`/orders/new?addTo=<publicId>`).

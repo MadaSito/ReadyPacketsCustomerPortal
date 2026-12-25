@@ -1,5 +1,5 @@
 /**
- * D3/D4 compact progress for the customer order list and the dashboard (package E, audit_engineer).
+ * D3/D4 compact progress for the customer order list and the dashboard (package E, audit maintainer).
  * Takes the list-row fields published by orders (`progressPercent`, `phaseLabel`, `phaseIndex`, `phaseTotal`).
  * Rows without a phase model (null values) show nothing, so old data never shows a misleading bar.
  */

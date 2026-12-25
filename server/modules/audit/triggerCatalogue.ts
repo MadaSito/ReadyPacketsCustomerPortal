@@ -1,5 +1,5 @@
 /**
- * Curated automation trigger catalogue (increment 03, package J). Owner: audit engineer, with each owning
+ * Curated automation trigger catalogue (increment 03, package J). Owner: audit maintainer, with each owning
  * module (the `owner` column). Data only — no code runs from here.
  *
  * An entry is a business event an automation may listen to. It names:

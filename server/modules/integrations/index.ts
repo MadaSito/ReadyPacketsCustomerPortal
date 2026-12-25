@@ -1,5 +1,5 @@
 /**
- * Integrations module — public service surface and factory. Owner: integrations module engineer.
+ * Integrations module — public service surface and factory. Owner: integrations module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.integrations` at call time.
  */
 import { registerConfigImportHook } from "../platform/configImportHooks.js";

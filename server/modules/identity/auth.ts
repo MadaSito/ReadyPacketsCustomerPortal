@@ -27,7 +27,7 @@ import type { SignInLog } from "./sessionPolicy.js";
 import { createSignInSignals, type SignInSignalKind } from "./signals.js";
 import { emailColumns, emailIndexOf, generateCustomerRef, isDuplicate, nameColumns, namePartColumns, toView, type UserRepo } from "./users.js";
 
-/** D4 port (billingProfile module, compliance_engineer). Uses the caller's transaction; no mail. */
+/** D4 port (billingProfile module, compliance maintainer). Uses the caller's transaction; no mail. */
 export interface RegistrationBillingPort {
   saveForUserInTx(tx: Tx, userId: number, details: BillingDetails, actor: { userId: number; role: "customer"; via: "registration" }): Promise<unknown>;
 }

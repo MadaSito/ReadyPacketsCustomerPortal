@@ -1,6 +1,6 @@
 /**
  * Off-site backup copies, per-destination state, 3-2-1 strategy evaluation, and automation triggers
- * (Increment 03, Package L). Owner: recovery_ops_engineer.
+ * (Increment 03, Package L). Owner: recovery ops maintainer.
  *
  * Security & operational invariants:
  *  1. Shipped disabled by default (`autoCopyAfterVerify: false`, no assigned destinations).

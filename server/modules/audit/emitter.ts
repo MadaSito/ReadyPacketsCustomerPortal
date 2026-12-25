@@ -1,5 +1,5 @@
 /**
- * Durable audit emitter. Owner: audit engineer.
+ * Durable audit emitter. Owner: audit maintainer.
  * Constructed BEFORE the settings store and modules, so it depends only on these primitives.
  *
  * record(event, tx?)  — validates, builds the canonical envelope and INSERTs it, inside `tx` when given

@@ -1,5 +1,5 @@
 /**
- * Printable acceptance receipt (package V). Owner: identity_engineer.
+ * Printable acceptance receipt (package V). Owner: identity maintainer.
  * Customer: `/acceptance-receipts/:receiptId` (own receipts only). Console: `/admin/acceptance-receipts/:receiptId`.
  * The server decides who may read a receipt; it never contains the source address.
  */

@@ -1,4 +1,4 @@
-/** auth feature — public and transition screens. Owner: ui_foundation_engineer. */
+/** auth feature — public and transition screens. Owner: UI foundation maintainer. */
 import { lazy } from "react";
 import type { FeatureRoutes } from "@/lib/routes";
 

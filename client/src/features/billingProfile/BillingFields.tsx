@@ -1,11 +1,11 @@
 /**
  * Reusable billing contact and address fields + validation helpers (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  *
  * Shared across:
  *  - `/account/billing` (`BillingInformationPage`)
- *  - `/cart/checkout` (`recovery_ops_engineer`)
- *  - `/register` (`identity_engineer` optional collapsed section)
+ *  - `/cart/checkout` (recovery ops maintainer)
+ *  - `/register` (identity maintainer optional collapsed section)
  *
  * Designed and tested against WCAG 2.2 AA (explicit labels, autocomplete input-purpose tokens,
  * `aria-describedby` / `aria-invalid` error wiring via `<Field>`, responsive 240 px–1440 px layout,

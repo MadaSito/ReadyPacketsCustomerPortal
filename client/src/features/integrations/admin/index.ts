@@ -1,5 +1,5 @@
 /**
- * Integrations console — routes and navigation. Owner: identity engineer (UI). Spread into integrationsFeature by
+ * Integrations console — routes and navigation. Owner: identity maintainer (UI). Spread into integrationsFeature by
  * ../routes.tsx via import.meta.glob. Every page is lazy-loaded; all need the admin role plus integrations.manage.
  */
 import { lazy } from "react";

@@ -1,0 +1,13 @@
+# Allowlist for scripts/ci/label-guard.mjs. One entry per line: "<path>" (whole file) or
+# "<path> :: <fragment>" (lines of that file containing <fragment>). A fragment entry that allows nothing fails
+# the guard; a whole-file entry may allow nothing.
+
+# Source specs: kept as written.
+docs/source-specs/MASTER_PROMPT.md
+docs/mobile/MOBILE_MASTER_PROMPT.md
+
+# Real filesystem paths.
+docs/operations/INSTALL.md :: custom offerings JSON files outside `/home` and `
+
+# Not a comment: a test expectation that matches a validation message.
+scripts/ops/catalog/offerings.test.ts :: |extra|Unrecognized/i)

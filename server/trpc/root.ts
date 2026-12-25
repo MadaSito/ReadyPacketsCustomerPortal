@@ -1,4 +1,4 @@
-/** Root tRPC router. Owner: integrator (/root). Each module mounts exactly one router. */
+/** Root tRPC router. Owner: integrator (the lead). Each module mounts exactly one router. */
 import { router } from "./trpc.js";
 import { identityRouter } from "../modules/identity/router.js";
 import { assuranceRouter } from "../modules/assurance/router.js";

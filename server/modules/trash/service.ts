@@ -1,5 +1,5 @@
 /**
- * Trash coordinator service (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Trash coordinator service (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  *
  * Security & durability invariants enforced (D2.8 + lead rulings):
  *  - Every procedure re-validates actor role, capability, session freshness, and MFA step-up inside `tx`

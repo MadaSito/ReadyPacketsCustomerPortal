@@ -1,4 +1,4 @@
-/** /admin/promotions/:promotionId — rules, code (reveal + copy code / link), batch generation, exports, redemptions. Owner: audit engineer. */
+/** /admin/promotions/:promotionId — rules, code (reveal + copy code / link), batch generation, exports, redemptions. Owner: audit maintainer. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, Eye, Layers, Pencil } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

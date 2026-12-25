@@ -1,5 +1,5 @@
 /**
- * End-to-end SIEM forwarding integration journey (owner: siem_engineer).
+ * End-to-end SIEM forwarding integration journey (owner: SIEM maintainer).
  *
  * Exercises the real assembled system (`createContainer` + MySQL + `createApp` via Supertest):
  *   1. Bootstraps an administrator (`identity.provisionLocalAccount`), completes forced password

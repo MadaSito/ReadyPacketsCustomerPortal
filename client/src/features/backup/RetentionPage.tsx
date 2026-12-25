@@ -1,4 +1,4 @@
-/** /admin/backups/retention — schedule + retention policy, dry-run plan, apply pruning. Owner: audit engineer. */
+/** /admin/backups/retention — schedule + retention policy, dry-run plan, apply pruning. Owner: audit maintainer. */
 import { useState, type FormEvent } from "react";
 import { Link } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

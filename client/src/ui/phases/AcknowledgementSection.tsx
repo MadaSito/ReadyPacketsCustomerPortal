@@ -1,5 +1,5 @@
 /**
- * Increment 10 (D2.4): "Customer submission acknowledgement" region of the phase form. Owner: UI foundation engineer.
+ * Increment 10 (D2.4): "Customer submission acknowledgement" region of the phase form. Owner: UI foundation maintainer.
  *
  * Acknowledgement policy (None / Optional / Required); when not None, what the customer acknowledges (a note, a
  * policy from the policy centre, or both), the policy select (published customer-facing policies), how the

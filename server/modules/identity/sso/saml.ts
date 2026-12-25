@@ -1,5 +1,5 @@
 /**
- * Microsoft Entra ID SAML 2.0 service-provider primitives (increment 07, D10; ADR 0062). Owner: identity engineer.
+ * Microsoft Entra ID SAML 2.0 service-provider primitives (increment 07, D10; ADR 0062). Owner: identity maintainer.
  *
  * `@node-saml/node-saml` 5.2.0 (pinned; xml-crypto 6.4.0, @xmldom/xmldom 0.8.15) verifies the XML signature against
  * the PINNED certificates only. This wrapper does not rely on library defaults: before the library runs it refuses

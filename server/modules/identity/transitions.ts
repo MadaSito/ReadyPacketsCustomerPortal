@@ -19,14 +19,14 @@ import { effectiveMfaMethod, firstChoiceOf, firstChoiceOffer, isChoosingAccount,
 import { readSetting } from "../platform/settingsRegistry.js";
 import { MFA_CUSTOMER_METHODS } from "./settings.js";
 
-/** Increment 06 D13 port (owner assurance_engineer, `server/modules/compliance/policyEnforcement*.ts`). */
+/** Increment 06 D13 port (owner assurance maintainer, `server/modules/compliance/policyEnforcement*.ts`). */
 export interface PolicyEnforcementPort {
   /** One cheap indexed query. false for unpublished / mode none / break-glass. Throws on DB failure (fail closed). */
   requiresRemediation(userId: number, role: UserRole, tx?: DbOrTx): Promise<boolean>;
 }
 
 /**
- * Increment 12 (D2) port (owner integrations_engineer, `server/modules/onboarding`), at
+ * Increment 12 (D2) port (owner integrations maintainer, `server/modules/onboarding`), at
  * `deps.services.onboarding.port`. Consulted for customers only. Returns false when the wizard is disabled,
  * nothing is published, the audience does not match, or under the host break-glass override. Throws on a
  * database failure (fail closed: the session is refused).

@@ -1,6 +1,6 @@
 /**
  * Architecture §7.3 Security-state continuity reconciliation and §7.2 post-restore semantic verification.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Executed exclusively against the isolated target database and isolated target storage directory
  * immediately after SQL and object streams are loaded.

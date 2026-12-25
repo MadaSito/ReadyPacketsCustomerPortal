@@ -1,6 +1,6 @@
 /**
  * Narrow runtime-verified peer ports and pure server-side pricing helpers for Cart & Checkout.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Every external capability is resolved dynamically from `deps.services` at call time and fails closed
  * (`UNAVAILABLE` / `FORBIDDEN` / uniform `PROMO_NOT_APPLICABLE`) if missing.

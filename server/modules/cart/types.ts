@@ -1,6 +1,6 @@
 /**
  * Public contracts and strict Zod input schemas for Cart, Checkout, Upsell & Promo Codes (Increments 04 & 05, Packages L & B).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Security rule (§4): Every input schema uses `.strict()` and explicit bounds. Clients never submit
  * prices, discounts, tax rates, or totals as authoritative values; any extra field is rejected with `BAD_INPUT`.

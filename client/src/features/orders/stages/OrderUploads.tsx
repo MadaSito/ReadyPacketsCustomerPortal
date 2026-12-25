@@ -1,9 +1,9 @@
 /**
- * Increment 15 (orders_engineer) — what the customer already provided on an order, for the customer wizard.
+ * Increment 15 (orders maintainer) — what the customer already provided on an order, for the customer wizard.
  * The derived wizard (workflows without phase upload actions) reads the unscoped `files.list` of the order; this
  * file turns that list into: the customer's own uploads by kind (document / audio), the uploads of the current
  * status (they make a step "Done"), and the order's uploads grouped by phase ("Your files"), so nothing the customer
- * sent disappears from their view when the order moves on. Download / Listen are files_engineer's `PhaseFileItems`.
+ * sent disappears from their view when the order moves on. Download / Listen are files maintainer's `PhaseFileItems`.
  *
  * WCAG 2.2: every list has an accessible name; a new upload is announced politely (role="status") and focus stays
  * where it is (the upload form is not re-mounted); file names wrap at 320 px.
@@ -26,7 +26,7 @@ const AUTO_PAGES = 5;
 
 interface UploadedFileLike {
   visibility: string; deletedAt: unknown; supersededAt: unknown; category: string; contentType: string;
-  /** files_engineer (increment 15): true when staff/admin published the upload (from the upload audit event). */
+  /** files maintainer (increment 15): true when staff/admin published the upload (from the upload audit event). */
   uploadedByTeam?: boolean;
 }
 

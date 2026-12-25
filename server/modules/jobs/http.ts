@@ -1,5 +1,5 @@
 /**
- * Jobs module — raw HTTP routes (uploads, downloads, signed webhooks). Owner: jobs module engineer.
+ * Jobs module — raw HTTP routes (uploads, downloads, signed webhooks). Owner: jobs module maintainer.
  * Leave empty if the module needs none. Routes mount under /api/jobs/… AFTER session resolution and
  * CSRF/origin enforcement, except routes registered through `registerRawRoutes` (signed webhooks only).
  */

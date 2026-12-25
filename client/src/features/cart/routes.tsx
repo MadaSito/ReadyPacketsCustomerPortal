@@ -1,6 +1,6 @@
 /**
  * Cart & checkout client feature routes, navigation, and `/orders/new` companion wrapper.
- * Owner: recovery_ops_engineer (Increment 04 Package L + Increment 05 Package B).
+ * Owner: recovery ops maintainer (Increment 04 Package L + Increment 05 Package B).
  */
 import { lazy } from "react";
 import { ShoppingCart, Sparkles } from "lucide-react";

@@ -2,7 +2,7 @@
  * Increment 12 D6 — Typed tRPC bridge for `/admin/onboarding` (`trpc.onboarding.admin.*`
  * and `trpc.compliance.policies.admin.createCustomAcceptance`), backed directly by `AppRouter`.
  *
- * Owner: recovery_ops_engineer (`client/src/features/onboarding/admin/api.ts`).
+ * Owner: recovery ops maintainer (`client/src/features/onboarding/admin/api.ts`).
  */
 import type {
   OnboardingCanvasLayout,

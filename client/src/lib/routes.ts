@@ -1,5 +1,5 @@
 /**
- * Route + navigation registry contract. Owner: integrator (/root).
+ * Route + navigation registry contract. Owner: integrator (the lead).
  * Every feature folder exports `routes` and (optionally) `nav` from `client/src/features/<feature>/routes.tsx`.
  * The UI foundation renders them inside the correct shell and enforces `access` client-side; the SERVER is
  * always the authority — hiding a link is never an authorization control.

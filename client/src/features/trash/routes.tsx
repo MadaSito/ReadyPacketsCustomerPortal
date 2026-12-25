@@ -1,4 +1,4 @@
-/** trash feature — Trash centre route and navigation (increment 09 D2.7). Owner: audit_engineer (UI). Admin-only; the server re-checks capabilities and step-up. */
+/** trash feature — Trash centre route and navigation (increment 09 D2.7). Owner: audit maintainer (UI). Admin-only; the server re-checks capabilities and step-up. */
 import { lazy } from "react";
 import { Trash2 } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

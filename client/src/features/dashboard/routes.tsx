@@ -1,4 +1,4 @@
-/** dashboard feature — customer home and console overview. Owner: ui_foundation_engineer. */
+/** dashboard feature — customer home and console overview. Owner: UI foundation maintainer. */
 import { Home, LayoutDashboard } from "lucide-react";
 import { lazy } from "react";
 import type { FeatureRoutes } from "@/lib/routes";

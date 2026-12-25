@@ -1,8 +1,8 @@
 /**
- * Referrals module — Drizzle MySQL tables. Owner: siem_engineer (Package G).
+ * Referrals module — Drizzle MySQL tables. Owner: SIEM maintainer (Package G).
  *
  * Conventions:
- * - Additive-only schema for Increment 04 (`migrations/0003_*.sql` generated once by `/root`).
+ * - Additive-only schema for Increment 04 (`migrations/0003_*.sql` generated once by the lead).
  * - Foreign keys reference only `users.id` (cross-module boundary rule) or intra-module tables.
  * - Money values use integer minor units (`BIGINT`) + explicit 3-char ISO currency (`CHAR(3)`).
  * - Invited recipient e-mail addresses are NEVER stored in plaintext — only domain-separated

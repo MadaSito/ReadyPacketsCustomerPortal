@@ -1,7 +1,7 @@
 /**
  * Increment 06 (D14) — administration of the order agreement (MNDA) setting `orders.agreement_gate`.
  *
- * The admin card ("Order agreement (MNDA)", compliance_engineer) calls `get` / `update`. Rules:
+ * The admin card ("Order agreement (MNDA)", compliance maintainer) calls `get` / `update`. Rules:
  *  - admin role + `policies.manage`, re-checked in-tx from persisted state (actorCheck; step-up per capability);
  *  - it cannot be enabled without a PUBLISHED policy whose audience is all/customer (AGREEMENT_POLICY_INVALID);
  *  - every change is audited (`order.agreement_gate.updated`, plus the settings store's own change event);

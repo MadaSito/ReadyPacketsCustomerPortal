@@ -1,8 +1,8 @@
 /**
  * integrations feature — routes, navigation, and console order tabs.
- * `routes.tsx` + `consent.tsx` owned by `integrations_engineer`;
- * `./admin/**` owned by `identity_engineer`;
- * `./production/**` owned by `siem_engineer`.
+ * `routes.tsx` + `consent.tsx` owned by integrations maintainer;
+ * `./admin/**` owned by identity maintainer;
+ * `./production/**` owned by SIEM maintainer.
  */
 import type { FeatureRoutes, NavItem, OrderTab, RouteDef } from "@/lib/routes";
 

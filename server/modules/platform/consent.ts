@@ -1,5 +1,5 @@
 /**
- * Cookie consent: settings, ledger and public bootstrap (increment 04, package J). Owner: platform engineer.
+ * Cookie consent: settings, ledger and public bootstrap (increment 04, package J). Owner: platform maintainer.
  *
  * - The ledger is append-only proof of each decision. It stores a random consent id (never derived from
  *   the person), the user's PUBLIC id when the decision came from a full session, the choices, action,

@@ -49,7 +49,7 @@ export function identityPort(services: Services): IdentityPort {
   return { getUser, getUserByPublicId };
 }
 
-/** Increment 08 (D2): identity's name parts for the reference stem (identity_engineer's D1 port). */
+/** Increment 08 (D2): identity's name parts for the reference stem (identity maintainer's D1 port). */
 export interface NameParts {
   firstName: string;
   lastName: string;
@@ -126,7 +126,7 @@ export function compliancePort(services: Services): CompliancePort | null {
 }
 
 /**
- * Increment 05 (C3, /root decision G-C3-02): authoritative payment exposure of one order from compliance (billing),
+ * Increment 05 (C3, the lead's decision G-C3-02): authoritative payment exposure of one order from compliance (billing),
  * read in the cancelling transaction with the order's invoices locked. Not the display summary. Partial payments
  * count in grossPaidMinor. Absent ⇒ null ⇒ orders never releases a redemption automatically (fail closed).
  */
@@ -135,7 +135,7 @@ export interface OrderPaymentExposure {
   payableInvoiceOpen: boolean;
   providerCapturePending: boolean;
   /**
-   * /root scope decision (closes G-C3-02): true when ANY provider payment attempt row has ever been created for the
+   * The lead's scope decision (closes G-C3-02): true when ANY provider payment attempt row has ever been created for the
    * order, whatever its status (failed, cancelled, expired, ambiguous). Missing ⇒ treated as true (stays used).
    */
   providerAttemptEver: boolean;
@@ -197,7 +197,7 @@ export interface PromotionsPort {
   /** Optional: `feature.promotions`. When present and false, orders refuses codes with the uniform error. */
   isEnabled?(opts?: { tx?: DbOrTx }): Promise<boolean>;
   /**
-   * Optional (C1, siem_engineer): runs `fn` OUTSIDE any orders transaction — rate limits, lockout check, and durable
+   * Optional (C1, SIEM maintainer): runs `fn` OUTSIDE any orders transaction — rate limits, lockout check, and durable
    * recording of a PROMO_NOT_APPLICABLE refusal after `fn`'s transaction has rolled back. Orders wraps quote and
    * create with it whenever a code is present; never used inside a caller-held tx (checkout).
    */

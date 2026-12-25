@@ -1,6 +1,6 @@
 /**
  * Customer billing profile schema (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  *
  * Security invariants:
  *  - At most ONE saved billing profile per account (`UNIQUE(user_id)`), cascaded on account deletion.

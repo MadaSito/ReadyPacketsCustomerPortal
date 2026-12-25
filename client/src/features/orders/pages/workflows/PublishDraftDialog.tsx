@@ -3,7 +3,7 @@
  * and by the Publish row action on /admin/workflows. Same server procedure and validation as before
  * (`orders.admin.workflows.drafts.publish`, step-up, optimistic version); no new permission.
  * After publishing it stays open on a confirmation that names the version and whether it is now the default
- * for new orders. Owner: ui_foundation_engineer.
+ * for new orders. Owner: UI foundation maintainer.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Upload } from "lucide-react";

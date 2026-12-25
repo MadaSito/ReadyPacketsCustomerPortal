@@ -1,9 +1,9 @@
 /**
- * Identity module — Drizzle MySQL tables. Owner: identity engineer.
+ * Identity module — Drizzle MySQL tables. Owner: identity maintainer.
  *
  * `users` is the ONE cross-module foreign-key target. Its core columns below are a team contract
  * (seeded by the integrator): identity may ADD columns/tables freely but must not rename/remove these
- * without telling /root. Authentication material (password hashes, MFA secrets, recovery codes,
+ * without telling the lead. Authentication material (password hashes, MFA secrets, recovery codes,
  * sessions) is never part of portable business data.
  */
 import { sql } from "drizzle-orm";

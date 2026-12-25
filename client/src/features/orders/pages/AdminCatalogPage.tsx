@@ -1,5 +1,5 @@
 /**
- * Console catalog management (/admin/catalog). Owner: orders_engineer. Ships empty; no built-in products.
+ * Console catalog management (/admin/catalog). Owner: orders maintainer. Ships empty; no built-in products.
  * Increment 02: packet groups (packet number), product tiers, outcome, timeline, deliverables and the bundle rule.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

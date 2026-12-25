@@ -1,5 +1,5 @@
 /**
- * Increment 10 (D2.6) — console phase panel "Acknowledgement" block. Owner: audit_engineer.
+ * Increment 10 (D2.6) — console phase panel "Acknowledgement" block. Owner: audit maintainer.
  * Shows what the phase asks the customer to acknowledge (a note, a policy or both), what was accepted, by whom,
  * when, the policy version and the receipt link. Data: the staff workspace DTO (orders) and, once a policy was
  * accepted, the scoped receipt (identity) for the signer — the workspace never carries names.

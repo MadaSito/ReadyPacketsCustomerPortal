@@ -1,4 +1,4 @@
-/** Count badge for the "Trash" console navigation entry (items in the trash). Owner: audit_engineer. Kept apart so the page stays lazy. */
+/** Count badge for the "Trash" console navigation entry (items in the trash). Owner: audit maintainer. Kept apart so the page stays lazy. */
 import { useQuery } from "@tanstack/react-query";
 import { Badge } from "@/ui";
 import { useTrashApi } from "./api";

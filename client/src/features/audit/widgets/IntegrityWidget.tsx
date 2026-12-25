@@ -1,4 +1,4 @@
-/** Console overview card: audit chain integrity summary (audit.integrity.status — read-only, no step-up). Owner: audit engineer. */
+/** Console overview card: audit chain integrity summary (audit.integrity.status — read-only, no step-up). Owner: audit maintainer. */
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { useTRPC } from "@/lib/trpc";

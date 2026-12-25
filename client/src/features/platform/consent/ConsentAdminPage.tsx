@@ -1,4 +1,4 @@
-/** Console → Cookies and consent (increment 04, package J). Owner: platform engineer. Admin only; the server re-checks. */
+/** Console → Cookies and consent (increment 04, package J). Owner: platform maintainer. Admin only; the server re-checks. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "wouter";

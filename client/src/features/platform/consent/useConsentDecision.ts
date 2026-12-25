@@ -1,7 +1,7 @@
 /**
  * Records a cookie decision. Removals take effect locally BEFORE the ledger call (current ∩ requested) so a
  * failed request can never leave a tool running; anything newly allowed takes effect only after the server
- * recorded it. Owner: platform engineer (package J).
+ * recorded it. Owner: platform maintainer (package J).
  */
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useState } from "react";

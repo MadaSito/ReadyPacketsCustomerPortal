@@ -1,4 +1,4 @@
-/** billingProfile feature — routes and account navigation (Increment 08, Decision D4). Owner: compliance_engineer. */
+/** billingProfile feature — routes and account navigation (Increment 08, Decision D4). Owner: compliance maintainer. */
 import { lazy } from "react";
 import { CreditCard } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

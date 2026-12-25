@@ -1,6 +1,6 @@
 /**
  * Narrow, explicitly typed facade over the identity + assurance tRPC procedures used by the auth/transition
- * screens, the route guard and useStepUp. Owner: UI foundation engineer.
+ * screens, the route guard and useStepUp. Owner: UI foundation maintainer.
  *
  * Why a facade: the screens were built in parallel with the identity/assurance routers. Signatures are taken
  * from server/modules/identity/API.md and server/modules/assurance/API.md (agreed by message). The calls go
@@ -57,7 +57,7 @@ export interface MeResult {
     pending?: MfaPendingState | null;
     selfChange?: MfaSelfChangeState;
   };
-  /** Server session policy for this session (identity_engineer). Optional until the server ships it. */
+  /** Server session policy for this session (identity maintainer). Optional until the server ships it. */
   session?: { idleTimeoutSeconds: number; absoluteExpiresAt: string };
 }
 export interface Accepted {

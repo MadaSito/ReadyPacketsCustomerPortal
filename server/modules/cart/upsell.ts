@@ -1,7 +1,7 @@
 /**
  * Cart Upsell service: server-side suggestion engine, per-cart counters/dismissals, idempotent accept,
  * and administrator CRUD (`carts.upsells.manage`) (Increment 05, Package B, Decision D2 / ADR 0043).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  */
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { roleHasCapability } from "../../../shared/capabilities.js";

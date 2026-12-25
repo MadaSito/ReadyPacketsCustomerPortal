@@ -1,5 +1,5 @@
 /**
- * Scoped tests for `server/modules/trash` (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Scoped tests for `server/modules/trash` (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  *
  * Uses synthetic fixtures only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`).
  */

@@ -1,5 +1,5 @@
 /**
- * Siem module — Drizzle MySQL tables. Owner: siem module engineer.
+ * Siem module — Drizzle MySQL tables. Owner: siem module maintainer.
  */
 import { bigint, boolean, index, int, json, mediumtext, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import type { AuditCategory } from "../../core/types.js";

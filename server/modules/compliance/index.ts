@@ -1,5 +1,5 @@
 /**
- * Compliance module — public service surface and factory. Owner: compliance_engineer.
+ * Compliance module — public service surface and factory. Owner: compliance maintainer.
  *
  * Covers:
  *   1. Policies: immutable published versions (SHA-256 content hash), required-acceptance gating,

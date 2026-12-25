@@ -1,6 +1,6 @@
 /**
- * Compliance console (policies, intake, invoices) — routes and navigation. Owner: orders_engineer.
- * compliance_engineer spreads these into compliance/routes.tsx. Every page is lazy.
+ * Compliance console (policies, intake, invoices) — routes and navigation. Owner: orders maintainer.
+ * compliance maintainer spreads these into compliance/routes.tsx. Every page is lazy.
  */
 import { lazy } from "react";
 import { ClipboardCheck, ClipboardList, Receipt, ScrollText } from "lucide-react";

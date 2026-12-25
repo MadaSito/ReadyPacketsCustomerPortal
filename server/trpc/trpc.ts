@@ -1,6 +1,6 @@
 /**
  * tRPC foundation: context, safe error formatting and the ONLY procedure guards modules may use.
- * Owner: integrator (/root).
+ * Owner: integrator (the lead).
  *
  * Guard ladder (each implies the previous):
  *   publicProcedure     no session required (rate-limited)
