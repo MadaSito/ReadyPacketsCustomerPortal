@@ -146,7 +146,7 @@ A change is done when:
 | `.github/workflows/ci.yml` | push to `main`, pull requests, manual | frozen install; TypeScript 7 typecheck; ESLint; node and jsdom tests against a MySQL 8.4 service; standard and preview builds; migration drift (`db:generate` must not change `migrations/`); portable golden fixture and JSON Schemas regenerate byte-identically and verify with the standalone CLI |
 | `.github/workflows/security.yml` | push to `main`, pull requests, weekly, manual | CodeQL (`security-extended`); dependency review (PRs, fail on high); `pnpm audit --prod` (fail on high); gitleaks over full history; CycloneDX SBOM artifact (non-PR runs) |
 | `.github/workflows/native-install.yml` | push to `main`, pull requests, manual | prepares disposable Ubuntu 26.04 amd64/arm64 runners; exercises first install, repeat install, host validation and self-signed TLS; a separate local Pebble ACME job exercises certificate issuance, renewal and switching modes. Verification uses synthetic data and masks the temporary admin password in CI output. It does not exercise the live Let's Encrypt service. |
-| `.github/workflows/ci-preflight-retry.yml` | a native-install run on this repository ends in failure (attempt 1 only) | re-runs, once, jobs whose pre-flight port check refused the runner (see the note on pre-flight refusals below) |
+| `.github/workflows/ci-preflight-retry.yml` | a native-install or container run on this repository ends in failure (attempt 1 only) | re-runs, once, jobs whose pre-flight port check refused the runner (see the note on pre-flight refusals below) |
 
 Workflows use `contents: read` by default (CodeQL additionally `security-events: write`; the pre-flight retry
 workflow has only `actions: write` and no checkout), never persist
@@ -173,6 +173,38 @@ Notes on how the checks behave on this repository:
   saved inputs with a default-deny `gh` stub that never calls GitHub, because the checks before merge had not used the
   workflow's own fetch command. Attempt 2 of that run was caused by an earlier replay tool (a wrapper around the real
   gh, which the shell environment put behind the real gh on PATH) and is recorded as operator-caused, not as a retry.
+- **Pre-flight refusals in the container workflow (N-P49).** The same retry covers `container.yml`. The decision
+  script has one table entry per workflow, keyed by the workflow name and checked against its file: native-install
+  (pre-flight step "Make the runner look like a new server"; always-run steps "Diagnostics (on failure)", "Complete
+  job" and the "Post " steps) and container (pre-flight step "Ports 80 and 443 are free on the runner"; always-run
+  steps "Container logs (on failure)", "Remove the stack", "Complete job" and the "Post " steps). A run of any other
+  workflow, or from another file, is never re-run. In container only the compose stack job can be eligible; the
+  `docker-install` matrix jobs never are, and a failure in one of them next to a refusal means only the compose
+  stack job is re-run. Unit tests pin the step names, the always-run lists and the absence of `needs:` against
+  both workflow files. Limits: the retry is one re-run on attempt 1 only, with no second automatic retry (a second
+  refusal is still handled by hand); it does not change either port check script; it cannot turn a real failure
+  green; both workflows cancel a run in progress for the same branch, so a newer run can still cancel a re-run
+  (the other direction is guarded, see N-P51 below); and
+  the container end-to-end steps are skipped on a refusal, so the decision rests on the job's step list and log,
+  never on the stack itself. The workflow file is compared exactly, with no suffix allowed, because a pull
+  request could add a file named like the table's file followed by "@" and carrying the same workflow name. If
+  GitHub ever appends a suffix such as "@main" to a run's workflow file, both retries turn off quietly (fail
+  closed): the sign would be pre-flight refusals in the refusal table with no retry run after them. A unit test
+  pins that a file with an "@" suffix gives no re-run, so this is a deliberate choice.
+- **Only the newest run is re-run (N-P51).** Before any re-run, the retry reads the latest 100 runs of the same
+  workflow (by its numeric workflow id, checked to be digits only) and re-runs nothing if a newer run (higher run
+  number) exists for the same branch from any event, so a re-run can no longer cancel a newer run of that branch.
+  The run must appear exactly once in that list, and a missing or malformed list, a run of another workflow in it,
+  or two runs with one number all mean no re-run. The check is part of the same pure decision function, with
+  fixture tests. "Newest run of the workflow" was chosen over "the run's commit is still the branch head" because
+  it needs only the numeric workflow id in the request (no branch name is ever put into a URL or the shell), it
+  also covers manual runs, and the branch-head check would need the branch name or a pull request number, which
+  is empty once a pull request is merged. Limits: a push made seconds before or after the decision may not yet
+  have a run, so a re-run can still race with it and cancel it, or be cancelled by it; a refused run that is
+  no longer among the latest 100 runs of its workflow is not re-run (fail closed); matching is by branch name
+  only, so a fork's pull request run on a branch of the same name also counts as newer and can block a re-run,
+  and counting every event means a push run can block a re-run of a pull request run on the same branch; both
+  only give fewer re-runs.
 - **MySQL client tools.** The test job installs the Oracle MySQL 8.4 client from the vendor APT repository
   (signing key fingerprint checked before it is trusted), because the backup module calls `mysqldump` /
   `mysql` 8.4 and the hosted runner image ships 8.0. This mirrors the install requirement in

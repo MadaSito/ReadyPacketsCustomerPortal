@@ -7,13 +7,21 @@ import { describe, expect, it } from "vitest";
 type Step = { number: number; name: string; conclusion: string | null };
 type Job = { id: number; name: string; conclusion: string | null; run_attempt: number; steps: Step[] };
 type Run = {
+  id?: number;
+  run_number?: number;
+  workflow_id?: number;
+  event?: string;
+  head_branch?: string;
   run_attempt: number;
+  name?: string;
+  path?: string;
   actor?: { login: string };
   triggering_actor?: { login: string };
   repository?: { full_name: string };
   head_repository?: { full_name: string };
 };
-type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number }) => {
+type Runs = { total_count?: number; workflow_runs?: unknown };
+type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number; runs?: Runs }) => {
   mode: "failed-jobs" | "job" | null;
   rerun: number[];
   lines: string[];
@@ -22,12 +30,14 @@ type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; tot
 const root = resolve(import.meta.dirname, "../..");
 const scriptPath = join(root, "scripts/ci/preflight-retry-decide.mjs");
 const load = (file: string) => readFileSync(join(root, file), "utf8");
-const { decide, hasMarker, MARKER, PREFLIGHT_STEP, ALWAYS_RUN } = (await import(scriptPath)) as {
+type Entry = { path: string; jobs: string[] | null; preflightStep: string; alwaysRun: { exact: string[]; prefix: string } };
+const { decide, hasMarker, MARKER, PREFLIGHT_STEP, ALWAYS_RUN, WORKFLOWS } = (await import(scriptPath)) as {
   decide: Decide;
   hasMarker: (text: unknown) => boolean;
   MARKER: string;
   PREFLIGHT_STEP: string;
   ALWAYS_RUN: { exact: string[]; prefix: string };
+  WORKFLOWS: { "native-install": Entry; container: Entry };
 };
 /** Synthetic excerpt shaped like a real saved exit-75 job log (address and process ids replaced). */
 const refusalLog = load("scripts/ci/fixtures/preflight-refusal-log.txt");
@@ -35,7 +45,14 @@ const withoutMarker = refusalLog.split("\n").filter((line) => !line.endsWith(MAR
 
 const repo = { full_name: "example/portal" };
 const run = (over: Partial<Run> = {}): Run => ({
+  id: 7000,
+  run_number: 40,
+  workflow_id: 101,
+  event: "pull_request",
+  head_branch: "feature/x",
   run_attempt: 1,
+  name: "native-install",
+  path: ".github/workflows/native-install.yml",
   actor: { login: "maintainer" },
   triggering_actor: { login: "maintainer" },
   repository: repo,
@@ -67,8 +84,21 @@ const job = (id: number, conclusions: Partial<Record<string, string | null>> = {
 };
 const product = "Install baseline, create live state, upgrade to HEAD and run smoke checks";
 
-/** The decision with a complete job list (total_count equal to the jobs read), as the jobs API returns it. */
-const dec: Decide = (input) => decide({ totalCount: input.jobs.length, ...input });
+/** One entry of the workflow runs list, as the API returns it, for a run. */
+const listed = (one: Run, over: Partial<Run> = {}) => ({
+  id: one.id,
+  run_number: one.run_number,
+  workflow_id: one.workflow_id,
+  event: one.event,
+  head_branch: one.head_branch,
+  ...over,
+});
+/**
+ * The decision with a complete job list (total_count equal to the jobs read), as the jobs API returns it, and a
+ * runs list in which the run is the newest of its workflow for its event and branch.
+ */
+const dec: Decide = (input) =>
+  decide({ totalCount: input.jobs.length, runs: { total_count: 1, workflow_runs: input.run ? [listed(input.run)] : [] }, ...input });
 const logs = (...ids: number[]) => Object.fromEntries(ids.map((id) => [String(id), refusalLog]));
 const productFailure = (id: number) => job(id, { [PREFLIGHT_STEP]: "success", [product]: "failure" });
 
@@ -231,9 +261,10 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     const dir = mkdtempSync(join(tmpdir(), "preflight-retry-"));
     writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
     writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: 2, jobs: [job(36), job(37)] }));
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
     mkdirSync(join(dir, "logs"));
-    const cli = () =>
-      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs")], { encoding: "utf8" })
+    const cli = (withRuns = true) =>
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs"), ...(withRuns ? [join(dir, "runs.json")] : [])], { encoding: "utf8" })
         .trim()
         .split("\n")
         .at(-1);
@@ -241,6 +272,11 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     expect(cli()).toBe("rerun=job:36");
     writeFileSync(join(dir, "logs", "job-37.log"), refusalLog);
     expect(cli()).toBe("rerun=failed-jobs");
+    // Without the runs file, or with a newer run in it, nothing is re-run (N-P51).
+    expect(cli(false)).toBe("rerun=none");
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 2, workflow_runs: [listed(run(), { id: 7001, run_number: 41 }), listed(run())] }));
+    expect(cli()).toBe("rerun=none");
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
     rmSync(join(dir, "logs", "job-36.log"));
     rmSync(join(dir, "logs", "job-37.log"));
     expect(cli()).toBe("rerun=none");
@@ -251,8 +287,9 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
     mkdirSync(join(dir, "logs"));
     writeFileSync(join(dir, "logs", "job-50.log"), refusalLog);
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
     const cli = () =>
-      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs")], { encoding: "utf8" })
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs"), join(dir, "runs.json")], { encoding: "utf8" })
         .trim()
         .split("\n");
     for (const body of [{ total_count: 1 }, { total_count: 1, jobs: { 50: job(50) } }, { total_count: 1, jobs: "x" }, null]) {
@@ -344,7 +381,7 @@ describe("pre-flight retry wiring", () => {
     expect(workflow).not.toContain("secrets.");
     expect(workflow).toContain("group: preflight-retry-${{ github.event.workflow_run.id }}");
     expect(workflow).toContain("github.event.workflow_run.run_attempt == 1");
-    expect(workflow).toContain("workflows: [native-install]");
+    expect(workflow).toContain("workflows: [native-install, container]");
     expect(workflow).toContain('"repos/$GH_REPO/actions/jobs/$id/rerun"');
     expect(workflow).toContain('"repos/$GH_REPO/actions/runs/$RUN_ID/rerun-failed-jobs"');
     expect(workflow).toContain('|| rm -f -- "logs/job-$id.log"');
@@ -354,6 +391,14 @@ describe("pre-flight retry wiring", () => {
     // The failed ids are read into a variable first, so a jq failure stops the step under set -e (L-CI30).
     expect(workflow).toContain(`ids=$(jq -r '.jobs[]? | select(.conclusion == "failure") | .id' jobs.json)\n          for id in $ids; do\n`);
     expect(workflow).not.toMatch(/for id in \$\(/);
+  });
+
+  it("lists exactly the workflows in the table as triggers (N-P49)", () => {
+    expect(workflow).toContain("    workflows: [native-install, container]\n");
+    expect(workflow.match(/^ {4}workflows:/gm)).toHaveLength(1);
+    expect(Object.keys(WORKFLOWS)).toEqual(["native-install", "container"]);
+    // Each key is the name of the workflow file in its entry.
+    for (const [name, entry] of Object.entries(WORKFLOWS)) expect(load(entry.path)).toMatch(new RegExp(`^name: ${name}$`, "m"));
   });
 
   it("prints the marker only on the exit 75 branch of the port check", () => {
@@ -385,5 +430,289 @@ describe("pre-flight retry wiring", () => {
     expect(native).not.toMatch(/^\s*needs:/m);
     expect(workflow).toContain("      - name: Decide, and re-run refused jobs once\n");
     for (const text of [workflow, load("docs/engineering/SDLC.md")]) expect(text).not.toMatch(/exactly one job|at most one job/i);
+  });
+});
+
+describe("pre-flight retry decision for the container workflow (N-P49)", () => {
+  const entry = WORKFLOWS.container;
+  const containerRun = (over: Partial<Run> = {}) => run({ name: "container", path: ".github/workflows/container.yml", workflow_id: 102, ...over });
+  const STACK = "compose stack (build, start, verify, restart)";
+  const SETUP = "Set up the stack exactly as an operator would (self-signed certificate for localhost)";
+  const E2E = "End-to-end checks";
+  // Cut from the real container refusal log (run 51739228519, compose stack job, attempt 1) as the logs endpoint
+  // returns it: byte-order mark, timestamps and colour codes kept; addresses, process ids and paths replaced.
+  const raw = load("scripts/ci/fixtures/container-preflight-refusal-log-raw.txt");
+  const rawLines = raw.split("\n");
+
+  /** The compose stack job, with the step list and numbers of that real run; the pre-flight step refused. */
+  const stack = (id: number, conclusions: Partial<Record<string, string | null>> = {}, over: Partial<Job> = {}): Job => {
+    const names: [number, string][] = [
+      [1, "Set up job"],
+      [2, "Run actions/checkout@v7"],
+      [3, "Shell scripts (ShellCheck)"],
+      [4, "Compose file is valid"],
+      [5, entry.preflightStep],
+      [6, SETUP],
+      [7, E2E],
+      [8, "Image contents"],
+      [9, "Container logs (on failure)"],
+      [10, "Remove the stack"],
+      [20, "Post Run actions/checkout@v7"],
+      [21, "Complete job"],
+    ];
+    const defaults: Record<string, string> = { [entry.preflightStep]: "failure", [SETUP]: "skipped", [E2E]: "skipped", "Image contents": "skipped" };
+    const steps = names.map(([number, name]) => ({ number, name, conclusion: name in conclusions ? (conclusions[name] ?? null) : (defaults[name] ?? "success") }));
+    return { id, name: STACK, conclusion: "failure", run_attempt: 1, steps, ...over };
+  };
+  /** A docker-install matrix job whose only real step failed. */
+  const dockerInstall = (id: number, image = "debian:12", failedStep = "install-vps.sh installs Docker from the signed repository on a clean system"): Job => ({
+    id,
+    name: `Docker install path (${image})`,
+    conclusion: "failure",
+    run_attempt: 1,
+    steps: [
+      { number: 1, name: "Set up job", conclusion: "success" },
+      { number: 2, name: "Run actions/checkout@v7", conclusion: "success" },
+      { number: 3, name: failedStep, conclusion: "failure" },
+      { number: 6, name: "Post Run actions/checkout@v7", conclusion: "success" },
+      { number: 7, name: "Complete job", conclusion: "success" },
+    ],
+  });
+  const e2eFailure = (id: number) => stack(id, { [entry.preflightStep]: "success", [SETUP]: "success", [E2E]: "failure" });
+  const rawLogs = (...ids: number[]) => Object.fromEntries(ids.map((id) => [String(id), raw]));
+
+  it("is the raw format, with the marker followed by exit 75 in the pre-flight step", () => {
+    expect(raw.startsWith("\ufeff")).toBe(true);
+    expect(raw).toContain("\u001b[36;1m");
+    expect(raw).toContain("Complete job name: compose stack (build, start, verify, restart)\n");
+    expect(raw).toContain("##[group]Run sudo bash scripts/ci/runner-port-check.sh 80 443\n");
+    expect(hasMarker(raw)).toBe(true);
+    // No address, process id of the runner or random runner path is left in the fixture.
+    expect(raw).not.toMatch(/\b\d+\.\d+\.\d+\.\d+\b|\/home\/runner|_temp\/[0-9a-f-]{8,}/);
+  });
+
+  it("re-runs the compose stack job on a refusal, with the always-run steps of container", () => {
+    const result = dec({ run: containerRun(), jobs: [stack(51)], logs: rawLogs(51) });
+    expect(result).toMatchObject({ mode: "failed-jobs", rerun: [51] });
+    expect(result.lines).toEqual([`job 51 (${STACK}): re-run, pre-flight refusal on attempt 1 (all failed jobs eligible)`]);
+  });
+
+  it("does not re-run an end-to-end failure of the compose stack job", () => {
+    const result = dec({ run: containerRun(), jobs: [e2eFailure(52)], logs: rawLogs(52) });
+    expect(result).toMatchObject({ mode: null, rerun: [] });
+    expect(result.lines[0]).toContain(`failed step "${E2E}" is not the pre-flight step`);
+  });
+
+  it("never re-runs a docker-install matrix job, even with the pre-flight step's name and the marker", () => {
+    for (const job of [dockerInstall(53), dockerInstall(54, "ubuntu:24.04", entry.preflightStep)]) {
+      const result = dec({ run: containerRun(), jobs: [job], logs: rawLogs(job.id) });
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toContain("not a job this workflow re-runs");
+    }
+  });
+
+  it("with a docker-install failure next to a refusal, re-runs the compose stack job only, as a single job", () => {
+    const result = dec({ run: containerRun(), jobs: [stack(55), dockerInstall(56)], logs: rawLogs(55, 56) });
+    expect(result).toMatchObject({ mode: "job", rerun: [55] });
+    expect(result.lines[1]).toMatch(/^job 56 \(Docker install path \(debian:12\)\): not eligible, not a job this workflow re-runs$/);
+  });
+
+  it("uses each workflow's own pre-flight step and always-run steps, never the other's", () => {
+    // native-install's pre-flight step name in a container job, and the reverse: not the pre-flight step.
+    const swapped = stack(57);
+    swapped.steps = swapped.steps.map((step) => (step.name === entry.preflightStep ? { ...step, name: PREFLIGHT_STEP } : step));
+    expect(dec({ run: containerRun(), jobs: [swapped], logs: rawLogs(57) }).mode).toBeNull();
+    const nativeJob = job(58);
+    nativeJob.steps = nativeJob.steps.map((step) => (step.name === PREFLIGHT_STEP ? { ...step, name: entry.preflightStep } : step));
+    expect(dec({ run: run(), jobs: [nativeJob], logs: logs(58) }).mode).toBeNull();
+    // "Remove the stack" ran after the refusal: allowed in container, not in native-install.
+    const removeInNative = job(59);
+    removeInNative.steps.splice(5, 0, { number: 99, name: "Remove the stack", conclusion: "success" });
+    removeInNative.steps.sort((a, b) => a.number - b.number);
+    expect(dec({ run: run(), jobs: [removeInNative], logs: logs(59) })).toMatchObject({ mode: null });
+    // native-install's "Diagnostics (on failure)" after the refusal in a container job: not skipped, not eligible.
+    const diagnostics = stack(60);
+    diagnostics.steps.push({ number: 11, name: "Diagnostics (on failure)", conclusion: "success" });
+    expect(dec({ run: containerRun(), jobs: [diagnostics], logs: rawLogs(60) }).mode).toBeNull();
+    // A later product step that ran is not eligible in container either.
+    for (const conclusion of ["success", "failure", "cancelled"]) {
+      expect(dec({ run: containerRun(), jobs: [stack(61, { [SETUP]: conclusion })], logs: rawLogs(61) }).mode).toBeNull();
+    }
+  });
+
+  it("does not re-run a workflow that is not in the table, or a run from another workflow file", () => {
+    for (const name of ["ci", "security", "Container", "container ", "constructor", "__proto__", "toString", undefined, 5]) {
+      const result = dec({ run: containerRun({ name: name as unknown as string }), jobs: [stack(62)], logs: rawLogs(62) });
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toMatch(/^run: no re-run \(workflow .* is not in the table\)$/);
+    }
+    for (const path of [".github/workflows/native-install.yml", ".github/workflows/container.yaml", ".github/workflows/other.yml", undefined]) {
+      const result = dec({ run: containerRun({ path }), jobs: [stack(63)], logs: rawLogs(63) });
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toMatch(/^run: no re-run \(workflow file .* is not \.github\/workflows\/container\.yml\)$/);
+    }
+    // A path with an "@" suffix is not the table's file, deliberately (LD-P25): a pull request could add a file
+    // named like the table path followed by "@", with the same workflow name, so the compare stays exact.
+    for (const [over, ids] of [
+      [containerRun({ path: ".github/workflows/container.yml@main" }), [stack(63)]],
+      [containerRun({ path: ".github/workflows/container.yml@refs/heads/main" }), [stack(63)]],
+      [run({ path: ".github/workflows/native-install.yml@main" }), [job(63)]],
+    ] as [Run, Job[]][]) {
+      const result = dec({ run: over, jobs: ids, logs: { "63": ids[0]!.name.startsWith("compose") ? raw : refusalLog } });
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toMatch(/^run: no re-run \(workflow file ".*@.*" is not \.github\/workflows\/(container|native-install)\.yml\)$/);
+    }
+    // native-install's name with container's file, and the reverse.
+    expect(dec({ run: run({ path: ".github/workflows/container.yml" }), jobs: [job(64)], logs: logs(64) }).mode).toBeNull();
+  });
+
+  it("keeps the eligibility rules of native-install for container: attempt, fork, Dependabot, marker, earlier steps", () => {
+    expect(dec({ run: containerRun({ run_attempt: 2 }), jobs: [stack(65)], logs: rawLogs(65) }).mode).toBeNull();
+    expect(dec({ run: containerRun(), jobs: [stack(65, {}, { run_attempt: 2 })], logs: rawLogs(65) }).mode).toBeNull();
+    expect(dec({ run: containerRun({ head_repository: { full_name: "someone/portal" } }), jobs: [stack(65)], logs: rawLogs(65) }).mode).toBeNull();
+    expect(dec({ run: containerRun({ triggering_actor: { login: "dependabot[bot]" } }), jobs: [stack(65)], logs: rawLogs(65) }).mode).toBeNull();
+    const markerAt = rawLines.findIndex((line) => line.endsWith(MARKER));
+    for (const log of [rawLines.filter((_, i) => i !== markerAt).join("\n"), rawLines.slice(0, markerAt + 2).join("\n"), ""]) {
+      expect(dec({ run: containerRun(), jobs: [stack(65)], logs: { "65": log } }).mode).toBeNull();
+    }
+    expect(dec({ run: containerRun(), jobs: [stack(65)], logs: {} }).mode).toBeNull();
+    for (const conclusion of ["failure", "cancelled", "skipped", null]) {
+      expect(dec({ run: containerRun(), jobs: [stack(65, { "Compose file is valid": conclusion })], logs: rawLogs(65) }).mode).toBeNull();
+    }
+    expect(dec({ run: containerRun(), jobs: [stack(65), stack(66, {}, { conclusion: "cancelled" })], logs: rawLogs(65, 66) })).toMatchObject({ mode: "job", rerun: [65] });
+  });
+});
+
+describe("container workflow wiring (N-P49)", () => {
+  const container = load(".github/workflows/container.yml");
+  const entry = WORKFLOWS.container;
+  const jobsOf = (text: string) => text.split(/^ {2}(?=[a-z-]+:\n {4}name:)/m).slice(1);
+  const stepsOf = (text: string) => [...text.matchAll(/^ {6}- (?:name: (.+)|uses: (\S+))/gm)].map(([, name, uses]) => name ?? `uses ${uses}`);
+
+  it("pins the jobs, the pre-flight step and the always-run steps of container.yml", () => {
+    const [stackJob = "", dockerJob = "", ...rest] = jobsOf(container);
+    expect(rest).toEqual([]);
+    expect(stackJob.split(":")[0]).toBe("stack");
+    expect(dockerJob.split(":")[0]).toBe("docker-install");
+    expect(stackJob).toContain(`    name: ${entry.jobs![0]}\n`);
+    expect(entry.jobs).toEqual(["compose stack (build, start, verify, restart)"]);
+    const steps = stepsOf(stackJob);
+    expect(steps).toEqual([
+      "uses actions/checkout@v7",
+      "Shell scripts (ShellCheck)",
+      "Compose file is valid",
+      entry.preflightStep,
+      "Set up the stack exactly as an operator would (self-signed certificate for localhost)",
+      "End-to-end checks",
+      "Image contents",
+      "Container logs (on failure)",
+      "Remove the stack",
+    ]);
+    // After the pre-flight step, only the table's always-run steps have a condition, and every step that has one is in it.
+    expect([...stackJob.matchAll(/^ {6}- name: (.+)\n {8}if: (.+)$/gm)].map(([, name, cond]) => `${name} | ${cond}`)).toEqual([
+      "Container logs (on failure) | failure()",
+      "Remove the stack | always()",
+    ]);
+    expect(stackJob.match(/^ {8}if:/gm)).toHaveLength(2);
+    expect(entry.alwaysRun).toEqual({ exact: ["Container logs (on failure)", "Remove the stack", "Complete job"], prefix: "Post " });
+    expect(stackJob).toMatch(new RegExp(`^ {6}- name: ${entry.preflightStep}\\n {8}run: sudo bash scripts/ci/runner-port-check\\.sh 80 443\\n`, "m"));
+    // The matrix jobs have no pre-flight step, so nothing in them can look like a refusal of the runner.
+    expect(stepsOf(dockerJob)).not.toContain(entry.preflightStep);
+    expect(dockerJob).not.toContain("runner-port-check");
+    expect(dockerJob).toContain("    name: Docker install path (${{ matrix.image }})\n");
+  });
+
+  it("re-runs no dependent jobs, because container has none", () => {
+    expect(container).not.toMatch(/^\s*needs:/m);
+  });
+});
+
+describe("pre-flight retry: only the newest run of the workflow for its branch (N-P51)", () => {
+  const one = run();
+  const runsOf = (...entries: unknown[]) => ({ total_count: entries.length, workflow_runs: entries });
+  const decideWith = (runs: Runs | undefined, over: Partial<Run> = {}) => decide({ run: run(over), jobs: [job(80)], logs: logs(80), totalCount: 1, runs });
+  const containerOne = run({ name: "container", path: ".github/workflows/container.yml", workflow_id: 102 });
+
+  it("re-runs when the run is the newest for its branch, whatever else is in the list", () => {
+    const list = runsOf(
+      listed(one, { id: 7005, run_number: 45, head_branch: "main", event: "push" }),
+      listed(one, { id: 7004, run_number: 44, head_branch: "feature/x-2" }),
+      listed(one, { id: 7003, run_number: 43, head_branch: "feature/y" }),
+      listed(one),
+      listed(one, { id: 6990, run_number: 39 }),
+    );
+    expect(decideWith(list)).toMatchObject({ mode: "failed-jobs", rerun: [80] });
+  });
+
+  it("does not re-run when a newer run of the workflow exists for the same branch, from any event", () => {
+    for (const newer of [
+      listed(one, { id: 7001, run_number: 41 }),
+      listed(one, { id: 6000, run_number: 99 }),
+      listed(one, { id: 7002, run_number: 42, event: "push" }),
+      listed(one, { id: 7003, run_number: 43, event: "workflow_dispatch" }),
+    ]) {
+      const result = decideWith(runsOf(newer, listed(one)));
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines).toEqual([`run: no re-run (newer run ${newer.id} (number ${newer.run_number}) of this workflow for the same branch)`]);
+    }
+    // The same for container: a newer compose run on the branch means the refused run is not re-run.
+    const result = decide({ run: containerOne, jobs: [job(81)], logs: logs(81), totalCount: 1, runs: runsOf(listed(containerOne, { id: 7002, run_number: 42 }), listed(containerOne)) });
+    expect(result.mode).toBeNull();
+  });
+
+  it("fails closed when the list is missing or malformed, or the run is not on it exactly once", () => {
+    const cases: [Runs | undefined, RegExp][] = [
+      [undefined, /list of newer runs missing/],
+      [{ total_count: 0 }, /list of newer runs missing/],
+      [{ workflow_runs: "x" }, /list of newer runs missing/],
+      [runsOf(), /run not found once/],
+      [runsOf(listed(one, { id: 6990, run_number: 39 })), /run not found once/],
+      [runsOf(listed(one), listed(one)), /run not found once/],
+      [runsOf(listed(one, { run_number: 41 })), /run not found once/],
+      [runsOf(listed(one), listed(one, { id: 7009 })), /two runs with the same number/],
+      [runsOf(listed(one), null), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: "41" as unknown as number })), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: 41, head_branch: undefined })), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: 41, workflow_id: 0 })), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: 41, workflow_id: 102 })), /another workflow/],
+    ];
+    for (const [runs, why] of cases) {
+      const result = decideWith(runs);
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toMatch(why);
+    }
+  });
+
+  it("fails closed when the run's own id, number, workflow or branch is missing", () => {
+    for (const over of [{ id: undefined }, { run_number: 0 }, { workflow_id: "101" as unknown as number }, { head_branch: "" }, { head_branch: undefined }, { id: 1.5 }]) {
+      const result = decideWith(runsOf(listed(one)), over);
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toBe("run: no re-run (run id, number, workflow or branch missing)");
+    }
+  });
+
+  it("compares branch names as data: a name that looks like a pattern or carries a newline matches only itself", () => {
+    for (const branch of ["feature/*", ".*", "a\nrerun=failed-jobs", "$(id)"]) {
+      const mine = run({ head_branch: branch });
+      const result = decide({ run: mine, jobs: [job(82)], logs: logs(82), totalCount: 1, runs: runsOf(listed(mine, { id: 7001, run_number: 41, head_branch: "feature/x" }), listed(mine)) });
+      expect(result).toMatchObject({ mode: "failed-jobs", rerun: [82] });
+      const stale = decide({ run: mine, jobs: [job(82)], logs: logs(82), totalCount: 1, runs: runsOf(listed(mine, { id: 7001, run_number: 41 }), listed(mine)) });
+      expect(stale.mode).toBeNull();
+      expect(stale.lines.every((line) => !/[\r\n]/.test(line))).toBe(true);
+    }
+  });
+
+  it("reads the list with the numeric workflow id only, and passes it to the decision", () => {
+    const workflow = load(".github/workflows/ci-preflight-retry.yml");
+    expect(workflow).toContain(
+      "          wid=$(jq -r '.workflow_id' run.json)\n" +
+        "          [[ $wid =~ ^[0-9]+$ ]] || { echo \"unexpected workflow id\" >&2; exit 1; }\n" +
+        '          gh api "repos/$GH_REPO/actions/workflows/$wid/runs?per_page=100" > runs.json\n',
+    );
+    expect(workflow).toContain("          node decide.mjs run.json jobs.json logs runs.json | tee decision.txt\n");
+    // No branch name or other run field is used by the shell of the step (the embedded script reads them as data).
+    const shell = workflow.replace(/^ {10}cat > decide\.mjs <<'DECIDE'\n[\s\S]*?\n {10}DECIDE$/m, "");
+    expect(shell).not.toContain("DECIDE");
+    expect(shell).not.toMatch(/head_branch|head_sha|\.event\b(?!\.workflow_run\.(id|conclusion|run_attempt|head_repository\.full_name|actor\.login|triggering_actor\.login)\b)/);
   });
 });
