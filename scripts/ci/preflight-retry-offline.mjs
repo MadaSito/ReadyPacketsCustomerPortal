@@ -6,14 +6,15 @@
 //
 //   node scripts/ci/preflight-retry-offline.mjs <inputs-dir> <run-id> <owner/repo>
 //
-// <inputs-dir> holds files fetched beforehand, by hand, with read-only commands: run.json, jobs.json,
-// runs.json (the latest runs of the run's workflow) and job-<id>.log (the raw job log) for each failed job.
+// <inputs-dir> holds files fetched beforehand, by hand, with read-only commands: run.json, jobs.json (the jobs of
+// attempt 1), runs.json (the latest runs of the run's workflow), job-<id>.log (the raw job log) for each failed job
+// and, for a run on attempt 2, jobs-attempt-2.json (the jobs of attempt 2).
 //
 // The run block of the "Decide, and re-run refused jobs once" step is taken from
 // .github/workflows/ci-preflight-retry.yml, so the commands run here are the workflow's own. bash runs it with
 // an environment built from scratch (no token, no BASH_ENV, no proxy settings). PATH is one directory that holds
 // only a gh stub, node, jq and the coreutils the step uses. The stub never calls another program apart from cat.
-// It works by default-deny: it serves exactly four GET shapes from <inputs-dir> and records every call. Any
+// It works by default-deny: it serves exactly five GET shapes from <inputs-dir> and records every call. Any
 // other call is answered with exit 1, including every -X/--method/-f/-F/--field/--raw-field/--input. A log
 // fetch without --allow-escape-sequences behaves as gh does: it fails when the log has escape sequences. Prints
 // the decision, the step summary and the recorded calls; log content is never printed.
@@ -57,6 +58,7 @@ export function extractRunBlock(workflowText, stepName = STEP_NAME) {
  * The gh stub. Default-deny: a call is served only when it is exactly one of these (argument count included):
  *   api repos/$GH_REPO/actions/runs/$RUN_ID                                 -> run.json
  *   api repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100    -> jobs.json
+ *   api repos/$GH_REPO/actions/runs/$RUN_ID/attempts/2/jobs?per_page=100    -> jobs-attempt-2.json
  *   api repos/$GH_REPO/actions/workflows/<digits>/runs?per_page=100         -> runs.json
  *   api --allow-escape-sequences repos/$GH_REPO/actions/jobs/<digits>/logs  -> job-<digits>.log
  * The same log path without the flag is the log shape as gh would treat it: refused when the log has an escape
@@ -73,6 +75,9 @@ log_id() { local p="repos/$GH_REPO/actions/jobs/" id; id=\${1#"$p"}; id=\${id%/l
 if [[ $# -eq 2 && $1 == api && $2 == "repos/$GH_REPO/actions/runs/$RUN_ID" ]]; then serve "$STUB_INPUTS/run.json"; fi
 if [[ $# -eq 2 && $1 == api && $2 == "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" ]]; then
   serve "$STUB_INPUTS/jobs.json"
+fi
+if [[ $# -eq 2 && $1 == api && $2 == "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/2/jobs?per_page=100" ]]; then
+  serve "$STUB_INPUTS/jobs-attempt-2.json"
 fi
 # Literal match on the runs path of one workflow: the workflow id must be digits.
 runs_id() { local p="repos/$GH_REPO/actions/workflows/" q="/runs?per_page=100" id; id=\${1#"$p"}; id=\${id%"$q"}; [[ $1 == "$p$id$q" && $id =~ ^[0-9]+$ ]] && echo "$id"; }
@@ -136,6 +141,7 @@ export function offlineRun({ inputs, runId, repo, workflowText, jq = "/usr/bin/j
     dir,
     gh: probe.stdout.trim(),
     status: result.status,
+    stdout: result.stdout,
     stderr: result.stderr,
     summary: read(summary),
     calls: read(calls).split("\n").filter(Boolean),

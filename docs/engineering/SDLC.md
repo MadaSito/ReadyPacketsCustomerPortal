@@ -158,14 +158,14 @@ Notes on how the checks behave on this repository:
   outbound-proxy. `scripts/ci/runner-port-check.sh` then stops the job with exit 75 and prints a fixed marker
   line. `ci-preflight-retry.yml` treats a failed job as eligible only when the failed step is the pre-flight
   step, every earlier step succeeded, every later step (apart from diagnostics and cleanup) was skipped, the
-  complete log has the marker line and the run is on attempt 1. If every failed job is eligible, the failed jobs
+  complete log has the marker line and the run is on attempt 1 (attempt 2: see N-P50 below). If every failed job is eligible, the failed jobs
   are re-run once on fresh runners; if any failure is not eligible, only the first eligible job is re-run and
   the rest stay red. GitHub's re-run endpoints also re-run any job that depends on a re-run job;
   native-install has no dependent jobs today (no `needs:`), and a unit test fails if one is added. A missing or
   incomplete log means no re-run. The decision is
   `scripts/ci/preflight-retry-decide.mjs`, with unit tests. Forks and Dependabot runs are skipped. The token
-  can only manage Actions runs; no code is checked out. Any other failure, and a second refusal, is handled by
-  hand. Results then name the attempt, for example "green on attempt 2 after pre-flight refusal on attempt 1
+  can only manage Actions runs; no code is checked out. Any other failure is handled by hand; a second refusal
+  of the same job gets one more automatic re-run, and a third needs the lead's word (N-P50 below). Results then name the attempt, for example "green on attempt 2 after pre-flight refusal on attempt 1
   (log saved)"; the attempt-1 log stays on GitHub and is saved as before. The first live refusal (PR #105,
   2026-12-24) was not re-run because the log fetch failed (`gh api` will not write a response with terminal escape
   sequences, which job logs contain, so the missing log failed closed); the fetch now passes
@@ -181,8 +181,7 @@ Notes on how the checks behave on this repository:
   workflow, or from another file, is never re-run. In container only the compose stack job can be eligible; the
   `docker-install` matrix jobs never are, and a failure in one of them next to a refusal means only the compose
   stack job is re-run. Unit tests pin the step names, the always-run lists and the absence of `needs:` against
-  both workflow files. Limits: the retry is one re-run on attempt 1 only, with no second automatic retry (a second
-  refusal is still handled by hand); it does not change either port check script; it cannot turn a real failure
+  both workflow files. Limits: the retry is bounded to two automatic re-runs, as N-P50 below describes; it does not change either port check script; it cannot turn a real failure
   green; both workflows cancel a run in progress for the same branch, so a newer run can still cancel a re-run
   (the other direction is guarded, see N-P51 below); and
   the container end-to-end steps are skipped on a refusal, so the decision rests on the job's step list and log,
@@ -209,6 +208,25 @@ Notes on how the checks behave on this repository:
   every retry for that workflow is off until that run is no longer among the latest 100 (fail closed; the sign is
   again pre-flight refusals in the refusal table with no retry run after them). Another run with an empty branch
   name is simply never equal to the refused run's branch, and the refused run's own branch name must not be empty.
+- **A second and last automatic re-run (N-P50).** Twice on 2026-12-25 a job refused on attempt 1 was refused
+  again on attempt 2 (L-CI43, and PR #114 at `5805f48b`), so one re-run was not enough. The retry now also acts on
+  attempt 2, and on no other attempt: the decision gives no re-run for attempt 3 or higher, 0, a value that is not
+  an integer or a missing value, and unit tests pin each of these. A run therefore has at most 3 attempts. On
+  attempt 2 the step also reads the jobs of attempt 1 and their logs. The failed jobs are re-run only when every
+  failed job of attempt 2 is a refusal by the same rules as on attempt 1, and the job of the same name in attempt 1
+  was a refusal by those rules, with its own complete log. Any other failed job on attempt 2, a job name found
+  more or less than once in either attempt, or any gap in the attempt-1 evidence means no re-run; there is no
+  single-job re-run on attempt 2. The newest-run check (N-P51) applies again. The decision line names the attempt
+  and says that this is the second and last automatic re-run. Cost: at most one more runner job per refused job,
+  and one more retry run that reads the jobs and logs. A refusal on attempt 3 still needs the lead's word for a
+  hand re-run. What counts as a refusal, the install scripts and the port check are unchanged.
+- **Job ids must be digits (LD-P28).** A job id goes into a log URL and a log file name, so the step fetches a log
+  only for an id made of digits. Any other id of a failed job is not fetched; the step prints one line saying a
+  job id was rejected (without the value) and sets the decision to no re-run for the whole run. The decision
+  script refuses such an id on its own as well: a failed job whose id is not a positive integer, in the current
+  attempt or (on attempt 2) in attempt 1, means no re-run, never that job being left out of the "every failed job
+  is a refusal" test, and the script reads no log file for it. Tests in `preflight-retry-decide.test.ts` and
+  `preflight-retry-offline.test.ts` show no re-run for such ids; the mutations are in the PR body.
 - **Stalled package downloads in native-install (N-P47).** Two native-install jobs (PR #107 and PR #108) stopped
   producing output during the installer's package download and were cancelled at their job time limit, so their
   diagnostics did not run. On PR #114 (head `6c41563c`) every job, on both architectures, showed that the runner
