@@ -183,11 +183,11 @@ You can still open your messages from **Open messages** on the **Messages & supp
 
 Orders organised into phases guide you through each step; see [Working through your order's phases](./ORDER_PHASES_HELP.md).
 
-- **List**: `/orders` lists every order you own or that is shared with you, with filter chips (**All**, **Active**,
-  **Needs attention**, **Completed**, and **Canceled**) so you can focus on the orders you want. Invitations to orders
-  other people shared with you appear here too, where you accept or decline them. If your account has more than 500
-  active orders, the dashboard attention counter shows **500+** instead of an exact total, and the **Needs attention**
-  list notes that it covers your 500 newest active orders.
+- **List**: `/orders` lists every order you own or that is shared with you, with filter chips (**All orders**,
+  **Needs your attention**, **Active**, **Completed**, and **Canceled**) so you can focus on the orders you want.
+  Invitations to orders other people shared with you appear here too, where you accept or decline them. If your account
+  has more than 500 active orders, the dashboard **Needs your attention** counter shows **500+** instead of an exact
+  total, and the **Needs your attention** list notes that it covers your 500 newest active orders.
 - **New order**: `/orders/new` is a step-by-step form. Choose products from the catalog, enter a project name and an
   optional **Note for ReadyPackets**, review the summary and submit. If the catalog is empty you see "Nothing is
   available to order yet".
@@ -199,7 +199,8 @@ Orders organised into phases guide you through each step; see [Working through y
   - **Files** — see [Files](#files).
   - **Messages** — order messages with our team.
   - **Questions & answers** — intake questions and submitted answers.
-  - **Activity** — status history and timeline.
+  - **Activity** — status history, timeline, and order notes (you can add a note here; notes you add are visible to you
+    and ReadyPackets staff).
   - Additional links on the order open **Invoices** and **Sharing** (see [Sharing an order](#sharing-an-order)) where
     available. On phones, quick-action shortcuts let you jump straight to your tasks, files, or messages.
 - **Discount codes and cart suggestions** (when your portal has them switched on): see
@@ -295,12 +296,12 @@ These flows have not yet been checked in real browsers or on physical devices.
 
 ## What's new (increment 28): redesigned dashboard and six-tab order workspace
 
-- **Dashboard summary and 500-order cap.** Home shows summary cards for active orders, orders needing your attention,
-  and completed orders, plus an **Up next** card and recent orders. When an account has more than 500 active orders,
-  the dashboard attention counter shows **500+** with a short note explaining the limit, and the **Needs attention**
-  list notes that it covers your 500 newest active orders.
-- **Order list filter chips.** On **Orders** (`/orders`), filter chips let you switch between **All**, **Active**,
-  **Needs attention**, **Completed**, and **Canceled**.
+- **Dashboard summary and 500-order cap.** Home shows four summary tiles (**Active orders**, **Needs your attention**,
+  **Completed orders**, and **Unread messages**), plus an **Up next** card and recent orders. When an account has more
+  than 500 active orders, the **Needs your attention** tile shows **500+** with a short note explaining the limit, and
+  the **Needs your attention** list notes that it covers your 500 newest active orders.
+- **Order list filter chips.** On **Orders** (`/orders`), filter chips let you switch between **All orders**, **Needs
+  your attention**, **Active**, **Completed**, and **Canceled**.
 - **Six-tab order workspace.** Opening an order shows a phase progress bar and six tabs (**Overview**, **Your tasks**,
   **Files**, **Messages**, along with **Questions & answers** and **Activity**), replacing the old collapsed
   **Order details** section. Action-needed notifications and e-mails link directly to **Your tasks**.
@@ -318,9 +319,10 @@ These flows have not yet been checked in real browsers or on physical devices.
 - **Status choices are on the phase.** Choices that move your order on are on the last step of the phase, or in a
   **Your next step** card when no phase is open. **Cancel order**, where it is allowed, is at the bottom of the
   order overview.
-- **The last phase** ends with **Submit phase N**; when that completes your order, the button says "This completes
-  your order." under it. Our team then closes the order, or, where you may complete it yourself, **Your decision is
-  needed** shows the button that completes it. Progress shows at most 99 % until the order is closed.
+- **The last phase** ends with **Submit phase N** (from increment 28, **Submit `<phase name>`**); when that completes
+  your order, the button says "This completes your order." under it. Our team then closes the order, or, where you may
+  complete it yourself, **Your decision is needed** shows the button that completes it. Progress shows at most 99 %
+  until the order is closed.
 - **When you have a choice.** After a phase is accepted, if you can go more than one way, **Your decision is needed**
   shows your choices as buttons. If something is still needed first, such as a note to read and accept, it is listed
   under **Complete these items before continuing**. "Waiting for our team to share this document." or "Our team is
@@ -342,7 +344,8 @@ These flows have not yet been checked in real browsers or on physical devices.
 - **Sign in.** New to ReadyPackets? **Create an account** is the full-width button below the sign-in card.
 - **Steps of a phase.** Questions, Upload documents, Record or upload audio, then **Review and accept** or **Review and
   submit** last. The button there says what happens next: **Continue to the next phase** or **Submit phase N** (also
-  on the last phase, from increment 21). See [Working through your order's phases](./ORDER_PHASES_HELP.md).
+  on the last phase, from increment 21; from increment 28, buttons use the phase name — **Continue to `<next phase>`**
+  or **Submit `<phase name>`**). See [Working through your order's phases](./ORDER_PHASES_HELP.md).
 - **What is still needed.** If something is missing, the last step lists it under **Still needed before you
   continue**, with a button to each step.
 - **Remove your own files** before you submit a phase.
