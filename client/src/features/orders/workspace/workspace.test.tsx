@@ -17,6 +17,7 @@ import {
   CustomerOrderWorkspace,
   resetCustomerWorkspaceNavigationState,
 } from "./CustomerOrderWorkspace";
+import { OrderNextActionBanner } from "./OrderNextActionBanner";
 import { PROJECT_TEAM_ALLOWED_PROPS, ProjectTeamCard } from "./ProjectTeamCard";
 
 const { handlers, calls } = vi.hoisted(() => ({
@@ -399,9 +400,49 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     await expectNoAxeViolations(container);
   });
 
-  it("N-28w & N-28e: Viewer landing on /orders/:id/tasks sees calm read-only state (never an error or action button), and Viewer on payment waiting sees View invoice (never Pay now)", async () => {
+  it("N-28w & G3 (LD-28-1): Viewer on real server shape (waitingOn null on payment phase) sees calm read-only state and triggers zero invoices queries", async () => {
     const base = makeWorkspace();
-    const paymentWs: WizardWorkspace = {
+    // Real server shape (stages.ts:455): active is owner-only, so Viewer receives waitingOn: null, canSubmit: false, canNext: false.
+    const viewerPaymentWs: WizardWorkspace = {
+      ...base,
+      stages: [
+        {
+          ...base.stages[1]!,
+          key: "pay_phase",
+          index: 0,
+          customerLabel: "Payment confirmation",
+          waitingOn: null,
+          canSubmit: false,
+          canNext: false,
+        },
+      ],
+      currentStageKey: "pay_phase",
+    };
+
+    handlers.set("orders.get", () => baseOrder({ accessRole: "viewer", canShare: false }));
+    handlers.set("orders.stages.workspace", () => viewerPaymentWs);
+
+    // 1. Viewer on /orders/:id/tasks (N-28w)
+    const tasksRender = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    expect(await screen.findByText("View-only access")).toBeInTheDocument();
+    expect(screen.getByText(/The person who placed this order completes and submits phases/i)).toBeInTheDocument();
+    expect((await screen.findAllByText("Payment confirmation")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Submit|Continue|Pay now/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/couldn't|error|failed/i)).not.toBeInTheDocument();
+    await expectNoAxeViolations(tasksRender.container);
+    tasksRender.unmount();
+
+    // 2. Viewer on Overview: calm read-only state and ZERO invoices.listForOrder query (LD-28-1)
+    const overviewRender = renderWorkspace(`/orders/${ORDER_ID}`);
+    expect(await screen.findByText(/You have view-only access to this order/i)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Pay now" })).not.toBeInTheDocument();
+    expect(calls.map((c) => c.path)).not.toContain("compliance.invoices.listForOrder");
+    await expectNoAxeViolations(overviewRender.container);
+  });
+
+  it("G3 (LD-28-1 defensive): OrderNextActionBanner renders View invoice (never Pay now) if a payment wait ever reaches a Viewer", () => {
+    const base = makeWorkspace();
+    const defensivePaymentWs: WizardWorkspace = {
       ...base,
       stages: [
         {
@@ -411,41 +452,26 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
           customerLabel: "Payment confirmation",
           waitingOn: "payment",
           canSubmit: false,
+          canNext: false,
         },
       ],
       currentStageKey: "pay_phase",
     };
 
-    handlers.set("orders.get", () => baseOrder({ accessRole: "viewer", canShare: false }));
-    handlers.set("orders.stages.workspace", () => paymentWs);
-    handlers.set("compliance.invoices.listForOrder", () => ({
-      items: [
-        {
-          invoicePublicId: "01JINV000000000000000001",
-          invoiceNumber: "INV-2026-001",
-          status: "issued",
-          issuedAt: now,
-          balanceDueMinor: 10000,
-        },
-      ],
-    }));
-
-    // 1. Viewer on /orders/:id/tasks (N-28w)
-    const tasksRender = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
-    expect(await screen.findByText("View-only access")).toBeInTheDocument();
-    expect(screen.getByText(/Only the order owner or a contributor can complete tasks/i)).toBeInTheDocument();
-    expect((await screen.findAllByText("Payment confirmation")).length).toBeGreaterThan(0);
-    expect(screen.queryByRole("button", { name: /Submit|Continue|Pay now/i })).not.toBeInTheDocument();
-    expect(screen.queryByText(/couldn't|error|failed/i)).not.toBeInTheDocument();
-    await expectNoAxeViolations(tasksRender.container);
-    tasksRender.unmount();
-
-    // 2. Viewer on Overview with waitingOn === "payment" (N-28e)
-    const overviewRender = renderWorkspace(`/orders/${ORDER_ID}`);
-    expect(await screen.findByText(/Only the order owner or a contributor can pay this invoice/i)).toBeInTheDocument();
-    expect(await screen.findByRole("link", { name: "View invoice" })).toHaveAttribute("href", "/invoices/01JINV000000000000000001");
+    const view = renderUi(
+      <OrderNextActionBanner
+        orderPublicId={ORDER_ID}
+        accessRole="viewer"
+        statusCategory="active"
+        workspace={defensivePaymentWs}
+        payableInvoice={{ publicId: "01JINV000000000000000001", invoiceNumber: "INV-2026-001" }}
+        invoicesLoaded
+      />,
+      { path: `/orders/${ORDER_ID}`, authApi: fakeAuthApi(customerMe) },
+    );
+    expect(screen.getByRole("link", { name: "View invoice" })).toHaveAttribute("href", "/invoices/01JINV000000000000000001");
     expect(screen.queryByRole("link", { name: "Pay now" })).not.toBeInTheDocument();
-    await expectNoAxeViolations(overviewRender.container);
+    view.unmount();
   });
 
   it("B3 & C1: Next-action banner focuses #order-wizard-anchor on /tasks; stepper completed phase opens that exact phase; See all files focuses Files", async () => {
@@ -717,5 +743,91 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     expect(screen.queryByRole("heading", { name: "Action needed on this order" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Open your tasks" })).not.toBeInTheDocument();
     viewerFallbackRender.unmount();
+  });
+
+  it("G2 (S28-11 & S28-3): Contributor on open phase with no server action gets no Action needed badge or Your next step banner; Contributor with pending acknowledgements does", async () => {
+    const base = makeWorkspace();
+    const contributorOpenWs: WizardWorkspace = {
+      ...base,
+      stages: base.stages.map((s) =>
+        s.key === "intake"
+          ? { ...s, canSubmit: false, canNext: false, waitingOn: null }
+          : s,
+      ),
+      customerAcknowledgementsPending: 0,
+    };
+
+    handlers.set("orders.get", () => baseOrder({ accessRole: "contributor", canShare: false, customerOrderAction: null }));
+    handlers.set("orders.stages.workspace", () => contributorOpenWs);
+
+    // 1. Contributor with no server-reported action: no Action needed badge, no Your next step CTA, calm owner-submits line
+    const noActionOverview = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    const tablist = screen.getByRole("tablist", { name: "Order sections" });
+    expect(within(tablist).queryByRole("tab", { name: /Action needed/i })).not.toBeInTheDocument();
+    expect(screen.queryByText("Your next step")).not.toBeInTheDocument();
+    expect(
+      screen.getByText(/The person who placed this order submits this phase\. Files and questions remain available where the phase allows them\./i),
+    ).toBeInTheDocument();
+    noActionOverview.unmount();
+
+    // 2. Contributor on /tasks also sees the calm owner-submits notice
+    const noActionTasks = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    expect(await screen.findByText("Submitted by the order owner")).toBeInTheDocument();
+    noActionTasks.unmount();
+
+    // 3. Contributor with pending acknowledgements DOES get Action needed badge and Your next step banner
+    handlers.set("orders.stages.workspace", () => ({
+      ...contributorOpenWs,
+      customerAcknowledgementsPending: 1,
+    }));
+    const ackOverview = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    const ackTablist = screen.getByRole("tablist", { name: "Order sections" });
+    expect(within(ackTablist).getByRole("tab", { name: /Your tasks.*Action needed/i })).toBeInTheDocument();
+    expect(screen.getByText("Your next step")).toBeInTheDocument();
+    ackOverview.unmount();
+  });
+
+  it("G8 (S28-8): legacy active Delivered order with progress.percent 100 and waitingOn status_action shows Action needed banner, never Order complete", async () => {
+    const base = makeWorkspace();
+    const legacyDeliveredWs: WizardWorkspace = {
+      ...base,
+      derived: true,
+      stages: [
+        {
+          ...base.stages[1]!,
+          key: "delivered",
+          index: 4,
+          customerLabel: "Delivered",
+          state: "open",
+          waitingOn: "status_action",
+          canSubmit: false,
+          canNext: false,
+        },
+      ],
+      currentStageKey: "delivered",
+      progress: { percent: 100, canceled: false, currentIndex: 4, total: 6, currentLabel: "Delivered" },
+    };
+
+    handlers.set("orders.get", () =>
+      baseOrder({
+        statusKey: "delivered",
+        statusLabel: "Delivered",
+        statusCategory: "active",
+        transitions: [
+          { to: "completed", label: "Completed", actionLabel: "Mark as completed", destructive: false, requiresNote: false },
+        ],
+      }),
+    );
+    handlers.set("orders.stages.workspace", () => legacyDeliveredWs);
+
+    const legacyView = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    const tablist = screen.getByRole("tablist", { name: "Order sections" });
+    expect(within(tablist).getByRole("tab", { name: /Your tasks.*Action needed/i })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Order complete" })).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open your tasks" })).toBeInTheDocument();
+    legacyView.unmount();
   });
 });

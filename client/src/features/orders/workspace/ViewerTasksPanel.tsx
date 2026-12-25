@@ -18,7 +18,7 @@ export function ViewerTasksPanel({
   return (
     <div id="order-wizard-anchor" tabIndex={-1} className="flex flex-col gap-4 outline-none">
       <Callout tone="info" title="View-only access">
-        You have view-only access to this order. Only the order owner or a contributor can complete tasks or submit phases.
+        You have view-only access to this order. The person who placed this order completes and submits phases.
       </Callout>
 
       <Card title="Order phases">

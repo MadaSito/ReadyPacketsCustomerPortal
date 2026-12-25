@@ -24,8 +24,8 @@ import { Badge, Button, Callout, Card, RouteTabPanel, RouteTabs } from "@/ui";
 import { focusOrderWizardAnchor } from "../CustomerOrderActionButton";
 import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
 import { CustomerPhaseWizard, WORKSPACE_REFRESH_MS } from "../stages/CustomerPhaseWizard";
-import { currentStage, isWritable, type WaitingKind } from "../stages/wizardModel";
-import { OrderNextActionBanner } from "./OrderNextActionBanner";
+import { currentStage, type WaitingKind } from "../stages/wizardModel";
+import { OrderNextActionBanner, resolveOrderCustomerActionState } from "./OrderNextActionBanner";
 import { OrderPhaseStepper } from "./OrderPhaseStepper";
 import { ProjectTeamCard } from "./ProjectTeamCard";
 import { ViewerTasksPanel } from "./ViewerTasksPanel";
@@ -252,8 +252,8 @@ export function CustomerOrderWorkspace({
   const current = workspace ? currentStage(workspace) : null;
   const isViewer = order.accessRole === "viewer";
 
-  // Query invoices only when the current phase is waiting on payment (keeps E7 allowlist minimal).
-  const waitsForPayment = current?.waitingOn === "payment";
+  // Query invoices only for non-viewers when the current phase is waiting on payment (G3 / LD-28-1; keeps E7 allowlist minimal).
+  const waitsForPayment = !isViewer && current?.waitingOn === "payment";
   const invoicesQuery = useQuery({
     ...trpc.compliance.invoices.listForOrder.queryOptions({ orderPublicId: order.publicId }),
     enabled: waitsForPayment,
@@ -273,18 +273,16 @@ export function CustomerOrderWorkspace({
   const hasFallbackCustomerTransition =
     !isViewer && order.transitions.some((transition) => !transition.destructive);
 
-  const hasCustomerAction =
-    !isViewer &&
-    (Boolean(
-      workspace &&
-        current &&
-        (isWritable(workspace, current) ||
-          current.canSubmit ||
-          current.canNext ||
-          current.waitingOn === "status_action" ||
-          (workspace.customerAcknowledgementsPending ?? 0) > 0),
-    ) ||
-      (!current && hasFallbackCustomerTransition));
+  // G2 / G3 / G8: Single shared decision for both the tab badge and the Overview banner.
+  const actionState = resolveOrderCustomerActionState({
+    accessRole: order.accessRole,
+    statusCategory: order.statusCategory,
+    canceled: workspace?.progress.canceled,
+    workspace,
+    workspaceError: workspaceQuery.isError,
+    hasFallbackCustomerTransition,
+  });
+  const hasCustomerAction = actionState.hasCustomerAction;
 
   const filesTab = contributed.get("files");
   const messagesTab = contributed.get("messages");
@@ -393,6 +391,7 @@ export function CustomerOrderWorkspace({
           <OrderNextActionBanner
             orderPublicId={order.publicId}
             accessRole={order.accessRole}
+            statusCategory={order.statusCategory}
             canceled={workspace?.progress.canceled}
             customerOrderAction={order.customerOrderAction}
             workspace={workspace}
@@ -420,7 +419,12 @@ export function CustomerOrderWorkspace({
         return <ViewerTasksPanel orderPublicId={order.publicId} workspace={workspace} />;
       }
       return (
-        <div id="order-wizard-anchor" tabIndex={-1} className="outline-none">
+        <div id="order-wizard-anchor" tabIndex={-1} className="flex flex-col gap-4 outline-none">
+          {actionState.kind === "contributor_readonly" ? (
+            <Callout tone="info" title="Submitted by the order owner">
+              The person who placed this order submits this phase. Files and questions remain available where the phase allows them.
+            </Callout>
+          ) : null}
           <CustomerPhaseWizard
             orderId={order.publicId}
             requestedStageKey={requestedStageKey}
