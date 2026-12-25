@@ -1,6 +1,6 @@
 # Increment 22 contract: bulk reconciliation of "Unknown outcome" jobs
 
-Status: AGREED. The lead answered Q1-Q4 (see §6). Server owner: identity_builder; UI: client_builder. Base: main `d6e3afa4`.
+Status: AGREED. The lead answered Q1-Q4 (see §6). Server owner: identity maintainer; UI: client maintainer. Base: main `d6e3afa4`.
 Synthetic examples only. Nothing in this increment re-runs, retries or resends a job.
 
 ## 1. What exists today (read from the code at `d6e3afa4`)
@@ -125,7 +125,7 @@ so per-type counts are NOT in the summary (see Q2). They are derivable from the 
 
 Privacy: no payload, note or personal data. `batch_id` is already in `SIEM_NEVER_FORWARDED_ATTRIBUTE_KEYS` (local only, like
 trash batches); `job_type` is forwarded only for the closed housekeeping vocabulary. Both events reach the audit centre and
-the forwarder through the normal `job` category. SIEM catalogue entries for both events belong to observability_builder.
+the forwarder through the normal `job` category. SIEM catalogue entries for both events belong to observability maintainer.
 
 No migration.
 
@@ -141,4 +141,4 @@ bypass. The single action keeps its input, codes and audit event.
 - Q3 CONFIRMED: the batch requires `externalSystemsChecked` when any selected job has an external effect. The single action is unchanged.
 - Q4 CONFIRMED: per-job events are written in each item's transaction, so a failed item is never left reconciled without its event. A failed summary returns `AUDIT_UNAVAILABLE` with `batchId` in the error details. A test covers the failure and the re-send.
 - The router literal is kept for `confirmation` on both procedures. Clients see the standard schema error (§3.1).
-- SIEM catalogue entries for both events: observability_builder, on this branch.
+- SIEM catalogue entries for both events: observability maintainer, on this branch.

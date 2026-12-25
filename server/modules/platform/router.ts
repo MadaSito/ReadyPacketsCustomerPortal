@@ -1,5 +1,5 @@
 /**
- * Platform module — tRPC router (mounted at `trpc.platform.*`). Owner: platform module engineer.
+ * Platform module — tRPC router (mounted at `trpc.platform.*`). Owner: platform module maintainer.
  * Reads of administrative data require the admin role; every change requires `platform.settings.manage`
  * (which demands a fresh step-up). Secrets never leave the server: responses carry `configured` only.
  */

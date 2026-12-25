@@ -1,5 +1,5 @@
 /**
- * Typed tRPC bridge for `trpc.trash.*` (increment 09 D2; router owner recovery_ops_engineer, UI audit_engineer).
+ * Typed tRPC bridge for `trpc.trash.*` (increment 09 D2; router owner recovery ops maintainer, UI audit maintainer).
  * Every type is inferred from the mounted server router, so the Trash centre cannot drift from the API. The server
  * decides scope, counts and permissions (D2.8): the client sends public ids, typed confirmations and idempotency keys.
  */

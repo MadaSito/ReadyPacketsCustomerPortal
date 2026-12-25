@@ -33,9 +33,29 @@ const MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
 const OBJECT_KEY_PATTERN = /^(files|staging|exports|backups|quarantine)\/[0-9a-f]{32}$/;
 const HEX64_PATTERN = /^[0-9a-f]{64}$/;
 
+/**
+ * Manifest versions (M-P16, LD-P1). `/2` means the object inventory covers knowledge article attachments (every
+ * `knowledge_article_attachments` row, soft-deleted included). `/1` archives were written before that and carry no
+ * knowledge attachment objects. The reader accepts both; the writer emits `/2`. An older portal refuses a `/2`
+ * archive as `ARCHIVE_MALFORMED` (fail closed).
+ */
+export const BACKUP_MANIFEST_V1 = "rp.backup.manifest/1";
+export const BACKUP_MANIFEST_V2 = "rp.backup.manifest/2";
+export const BACKUP_MANIFEST_VERSIONS = [BACKUP_MANIFEST_V1, BACKUP_MANIFEST_V2] as const;
+export type BackupManifestVersion = (typeof BACKUP_MANIFEST_VERSIONS)[number];
+
+/** Owner tables whose rows reference objects carried in the archive (`storage_scan`: objects with no owner row). */
+export const BACKUP_OBJECT_SOURCE_TABLES = [
+  "order_files",
+  "platform_presentation_images",
+  "knowledge_article_attachments",
+  "storage_scan",
+] as const;
+export type BackupObjectSourceTable = (typeof BACKUP_OBJECT_SOURCE_TABLES)[number];
+
 export const backupManifestBodySchema = z
   .object({
-    manifestVersion: z.literal("rp.backup.manifest/1"),
+    manifestVersion: z.enum(BACKUP_MANIFEST_VERSIONS),
     backupPublicId: z.string().min(10).max(64),
     installationId: z.string().min(3).max(64),
     releaseRef: z.string().min(1).max(80),
@@ -87,7 +107,7 @@ export const backupManifestBodySchema = z
                 storageKey: z.string().regex(OBJECT_KEY_PATTERN),
                 size: z.number().int().min(0),
                 sha256: z.string().regex(HEX64_PATTERN),
-                sourceTable: z.enum(["order_files", "platform_presentation_images", "storage_scan"]),
+                sourceTable: z.enum(BACKUP_OBJECT_SOURCE_TABLES),
                 recordPublicId: z.string().max(64).optional(),
               })
               .strict(),
@@ -129,7 +149,7 @@ export interface BundleObjectSource {
   storageKey: string;
   expectedSize: number;
   expectedSha256: string;
-  sourceTable: "order_files" | "platform_presentation_images" | "storage_scan";
+  sourceTable: BackupObjectSourceTable;
   recordPublicId?: string;
   open(): Promise<Readable>;
 }
@@ -201,7 +221,7 @@ export function createBackupBundleStream(input: {
       storageKey: string;
       size: number;
       sha256: string;
-      sourceTable: "order_files" | "platform_presentation_images" | "storage_scan";
+      sourceTable: BackupObjectSourceTable;
       recordPublicId?: string;
     }[];
     objectCaptureStartedAt: Date;
@@ -221,7 +241,7 @@ export function createBackupBundleStream(input: {
       storageKey: string;
       size: number;
       sha256: string;
-      sourceTable: "order_files" | "platform_presentation_images" | "storage_scan";
+      sourceTable: BackupObjectSourceTable;
       recordPublicId?: string;
     }[] = [];
 
@@ -437,6 +457,13 @@ export async function readAndValidateBackupBundle(
       }
       const parsed = backupManifestSchema.safeParse(rawJson);
       if (!parsed.success) {
+        throw new CryptoError("MALFORMED");
+      }
+      // A `/1` manifest predates knowledge attachment objects; one that lists them is not a genuine `/1` archive.
+      if (
+        parsed.data.manifestVersion === BACKUP_MANIFEST_V1 &&
+        parsed.data.objectInventory.items.some((item) => item.sourceTable === "knowledge_article_attachments")
+      ) {
         throw new CryptoError("MALFORMED");
       }
       const { manifestContentSha256, ...body } = parsed.data;

@@ -1,5 +1,5 @@
 /**
- * Workflow designer (/admin/workflows/drafts/:draftId). Owner: orders_engineer.
+ * Workflow designer (/admin/workflows/drafts/:draftId). Owner: orders maintainer.
  * The wizard and the canvas are two views of ONE draft held here. Every save returns the server's issues; the
  * server is the only authority on validity and refuses to publish a draft with errors. Publishing needs step-up.
  * Increment 08 (D7): a persistent Publish button in the header on every tab and step (disabled with the reasons
@@ -7,33 +7,38 @@
  * step-up, confirmation naming the version and whether it is the default). The review step's Publish opens it too.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Plus, Trash2, Upload } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
-import { useLocation, useParams } from "wouter";
-import { errorMessage, useTRPC } from "@/lib/trpc";
+import { ArrowDown, ArrowUp, Download, Eye, GitCompareArrows, Plus, RefreshCw, ShieldCheck, Trash2, Upload } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useParams, useSearch } from "wouter";
+import { documentTitle } from "@/app/RouteFocus";
+import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
 import {
   Badge,
   Breadcrumbs,
   Button,
   Callout,
   Card,
+  ConfirmDialog,
   DataTable,
+  DateTime,
   ErrorState,
   Field,
   FlowCanvas,
   IconButton,
   Input,
   PageHeader,
+  PROGRAMMATIC_FOCUS_TARGET_CLASS,
   Select,
   Skeleton,
   Tabs,
   useToast,
   Wizard,
+  cn,
   type FlowSelection,
 } from "@/ui";
-import { PhaseEditor, type PhaseStatusOption } from "@/ui/phases";
+import type { PhaseStatusOption } from "@/ui/phases";
 import { PHASE_FORM_SLOTS } from "@/app/slots";
-import { deriveStages, type WorkflowStage } from "@shared/workflowStages";
+import { deriveStages, findDisabledGatedStages, validateDisabledStages, type StudioSettingGroup, type WorkflowStage } from "@shared/workflowStages";
 import { parseOrderStatusColor, resolveStatusColor, type OrderStatusColor } from "@shared/orderStatusCatalog";
 import { stateColor, useCatalogColors } from "./catalogColors";
 import { OrderStatusBadge } from "../../shared";
@@ -44,13 +49,12 @@ import {
   edgeId,
   errorsOf,
   indexOfId,
-  issueFieldId,
   KIND_LABEL,
   moveState,
   newTransition,
   nodeId,
   positionOf,
-  removeState,
+  removeStateWithResolution,
   removeTransition,
   setPosition,
   stateLabel,
@@ -63,15 +67,22 @@ import {
   type DraftTransition,
   type DraftView,
   type Layout,
+  type StatusRemovalResolution,
   type WizardStepId,
   type WorkflowIssue,
 } from "./model";
-import { PublishDraftDialog, publishBlockers, type PublishResult } from "./PublishDraftDialog";
+import { PublishDraftDialog, publishBlockers, type PublishDefaultState, type PublishResult } from "./PublishDraftDialog";
+import { RemoveStatusDialog } from "./RemoveStatusDialog";
 import { AcceptanceGatesEditor, PhasesEditor, RulesReviewSummary, StateRulesFields, StorageFolderEditor } from "./rulesFields";
+import { CustomerPreviewModal } from "./studio/CustomerPreviewModal";
+import { studioGroupForIssuePath } from "./studio/StudioValidationPanel";
+import { findTaggedIssueElement, focusIssueTarget, resolveStudioIssueFocusTarget } from "./studio/issueFocus";
+import { WorkflowStudioWorkspace } from "./studio/WorkflowStudioWorkspace";
 
 export default function WorkflowDesignerPage() {
   const { draftId = "" } = useParams<{ draftId: string }>();
   const trpc = useTRPC();
+  const [reloadNonce, setReloadNonce] = useState(0);
   const draft = useQuery({ ...trpc.orders.admin.workflows.drafts.get.queryOptions({ draftId }), refetchOnWindowFocus: false });
   const crumbs = <Breadcrumbs items={[{ label: "Workflows", href: "/admin/workflows" }, { label: draft.data ? `Draft: ${draft.data.name}` : "Draft" }]} />;
   if (draft.isPending)
@@ -88,17 +99,36 @@ export default function WorkflowDesignerPage() {
         <ErrorState error={draft.error} onRetry={() => void draft.refetch()} />
       </>
     );
-  // Keyed by draft so a different draft never inherits local edits.
-  return <DraftEditor key={draft.data.publicId} initial={draft.data} breadcrumbs={crumbs} />;
+  // Keyed by draft + reloadNonce so reloading after a conflict replaces local state with the fresh server draft (L-27w).
+  return (
+    <DraftEditor
+      key={`${draft.data.publicId}:${reloadNonce}`}
+      initial={draft.data}
+      breadcrumbs={crumbs}
+      onReloadLatest={async () => {
+        await draft.refetch();
+        setReloadNonce((n) => n + 1);
+      }}
+    />
+  );
 }
 
 type Editable = { name: string; definition: DraftDefinition; layout: Layout };
 
-function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs: React.ReactNode }) {
+function DraftEditor({
+  initial,
+  breadcrumbs,
+  onReloadLatest,
+}: {
+  initial: DraftView;
+  breadcrumbs: React.ReactNode;
+  onReloadLatest: () => Promise<void>;
+}) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
-  const [, navigate] = useLocation();
+  const [locationPath, navigate] = useLocation();
+  const locationSearch = useSearch();
   const save = useMutation(trpc.orders.admin.workflows.drafts.save.mutationOptions());
 
   const [work, setWork] = useState<Editable>({ name: initial.name, definition: initial.definition, layout: initial.layout ?? { nodes: [] } });
@@ -113,11 +143,124 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   const [visited, setVisited] = useState<WizardStepId[]>([]);
   const [stepBlocked, setStepBlocked] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [reloadConfirmOpen, setReloadConfirmOpen] = useState(false);
+  const [pendingNav, setPendingNav] = useState<{ href: string; anchor: HTMLAnchorElement } | null>(null);
+  const bypassLeaveGuardRef = useRef(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [findingsOpen, setFindingsOpen] = useState(false);
+  const [validationOpen, setValidationOpen] = useState(() => (typeof window !== "undefined" ? window.innerWidth >= 1280 : false));
+  const [validationFocusSeq, setValidationFocusSeq] = useState(0);
+  const [lastSavedAt, setLastSavedAt] = useState<string | Date | null>(() => initial.updatedAt ?? null);
+  const [lastEditorName, setLastEditorName] = useState<string | null>(() => initial.updatedByDisplayName ?? null);
+  const [retiredStageKeys, setRetiredStageKeys] = useState<readonly string[]>(() => initial.retiredStageKeys ?? []);
+  const [pendingRemovalIndex, setPendingRemovalIndex] = useState<number | null>(null);
+  const [studioFocusRequest, setStudioFocusRequest] = useState<{ stageIndex: number; group: StudioSettingGroup; nonce: number } | null>(null);
+  const [pendingJump, setPendingJump] = useState<{
+    issue: WorkflowIssue;
+    targetTab: "phases" | "wizard";
+    targetStep?: WizardStepId;
+    nonce: number;
+  } | null>(null);
+  const consumedJumpNonceRef = useRef<number | null>(null);
   const published = useRef<PublishResult | null>(null);
   const publishButton = useRef<HTMLButtonElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const validationToggleButton = useRef<HTMLButtonElement>(null);
   const publishReasonId = useId();
+
+  const focusMainHeading = () => {
+    const h1 = document.getElementById("main")?.querySelector<HTMLElement>("h1") ?? document.querySelector<HTMLElement>("h1");
+    if (h1) {
+      if (!h1.hasAttribute("tabindex")) h1.setAttribute("tabindex", "-1");
+      h1.focus({ preventScroll: false });
+    }
+  };
+
+  useEffect(() => {
+    document.title = documentTitle(work.name.trim() || "Workflow draft");
+  }, [initial.publicId, work.name]);
+
+  useEffect(() => {
+    focusMainHeading();
+  }, [initial.publicId]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const onDocumentClick = (event: MouseEvent) => {
+      if (bypassLeaveGuardRef.current) return;
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+      }
+      const target = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[href]") : null;
+      if (!target) return;
+      if (target.target === "_blank" || target.hasAttribute("download")) return;
+      const href = target.getAttribute("href");
+      if (!href || !href.startsWith("/") || href.startsWith("//")) return;
+      let resolved: URL;
+      try {
+        resolved = new URL(href, window.location.origin);
+      } catch {
+        return;
+      }
+      if (resolved.origin !== window.location.origin) return;
+      const currentSearch = locationSearch ? (locationSearch.startsWith("?") ? locationSearch : `?${locationSearch}`) : "";
+      if (resolved.pathname === locationPath && resolved.search === currentSearch) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setPendingNav({ href: `${resolved.pathname}${resolved.search}${resolved.hash}`, anchor: target });
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    document.addEventListener("click", onDocumentClick, true);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      document.removeEventListener("click", onDocumentClick, true);
+    };
+  }, [dirty, locationPath, locationSearch]);
+
+  const confirmRemoveStatus = (index: number, resolution: StatusRemovalResolution) => {
+    const removedKey = work.definition.states[index]?.key ?? "";
+    const unusedBefore =
+      tab === "phases"
+        ? Array.from(document.querySelectorAll<HTMLElement>("[data-wf-unused-remove]")).findIndex(
+            (el) => el.getAttribute("data-wf-unused-remove") === removedKey,
+          )
+        : -1;
+    edit((current) => ({ ...current, ...removeStateWithResolution(current.definition, current.layout, index, resolution) }));
+    requestAnimationFrame(() => {
+      if (tab === "phases") {
+        const remaining = Array.from(document.querySelectorAll<HTMLElement>("[data-wf-unused-remove]"));
+        const nextBtn = remaining.length > 0 ? remaining[Math.min(Math.max(0, unusedBefore), remaining.length - 1)] : null;
+        if (nextBtn) {
+          nextBtn.focus();
+          return;
+        }
+        focusMainHeading();
+        return;
+      }
+      if (tab === "wizard" && step === "statuses") {
+        const remaining = Array.from(document.querySelectorAll<HTMLElement>("[data-wf-status-remove]"));
+        const nextBtn = remaining.length > 0 ? remaining[Math.min(index, remaining.length - 1)] : null;
+        if (nextBtn) {
+          nextBtn.focus();
+          return;
+        }
+        const addBtn = document.querySelector<HTMLElement>("[data-wf-add-status]");
+        if (addBtn) {
+          addBtn.focus();
+          return;
+        }
+      }
+      focusMainHeading();
+    });
+  };
 
   const edit = (next: (current: Editable) => Editable) => {
     edits.current += 1;
@@ -141,12 +284,61 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
       setRowVersion(result.rowVersion);
       setIssues(result.issues);
       setPublishable(result.publishable);
+      setConflict(false);
+      setSaveFailed(false);
+      setLastSavedAt(new Date().toISOString());
+      if (result.updatedByDisplayName !== undefined) setLastEditorName(result.updatedByDisplayName);
+      if (result.retiredStageKeys !== undefined) setRetiredStageKeys(result.retiredStageKeys);
       if (edits.current === editMark) setDirty(false);
       void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.workflows.drafts.list.queryKey() });
       return result.issues;
     } catch (err) {
+      // Exact server optimistic-concurrency code (`server/modules/orders/workflows.ts:264,688`: conflict("STALE_VERSION", ...)).
+      const parsed = safeError(err);
+      if (parsed?.reasonCode === "STALE_VERSION") {
+        setConflict(true);
+        setSaveFailed(false);
+      } else {
+        setSaveFailed(true);
+      }
       setProblem(errorMessage(err, "The draft could not be saved. Please try again."));
       return null;
+    }
+  };
+
+  const downloadLocalDraftJson = () => {
+    const payload = JSON.stringify(
+      {
+        name: work.name,
+        definition: work.definition,
+        layout: work.layout,
+        savedLocallyAt: new Date().toISOString(),
+      },
+      null,
+      2,
+    );
+    const blob = new Blob([payload], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${initial.workflowKey || "workflow"}-draft-backup.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const reloadLatestDraft = async () => {
+    setReloadConfirmOpen(false);
+    setConflict(false);
+    setSaveFailed(false);
+    setProblem(null);
+    await onReloadLatest();
+  };
+
+  const onValidateClick = async () => {
+    const result = await saveNow();
+    if (result !== null) {
+      setValidationOpen(true);
+      setValidationFocusSeq((n) => n + 1);
     }
   };
 
@@ -174,8 +366,51 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
     if (!open && published.current) navigate(`/admin/workflows/${published.current.workflowPublicId}/versions`);
   };
 
+  const stages = useMemo(
+    () => (work.definition.stages ?? []) as WorkflowStage[],
+    [work.definition.stages],
+  );
+
+  const displayIssues = useMemo(() => {
+    const seen = new Set<string>();
+    const out: WorkflowIssue[] = [];
+    for (const issue of issues) {
+      const key = `${issue.code}\0${issue.path}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(formatIssueForDisplay(issue, work.definition));
+    }
+    // Live client-side preview of disabled-stage blocking errors (H-27a.1/2); server remains final authority on save/publish.
+    if (stages.some((s) => s.disabled === true)) {
+      const terminalKeys = new Set(work.definition.states.filter((s) => s.kind === "terminal").map((s) => s.key));
+      const initialState = work.definition.states.find((s) => s.kind === "initial")?.key;
+      const disabledIssues = validateDisabledStages({
+        stages,
+        transitions: work.definition.transitions,
+        initialState,
+        terminalKeys,
+      });
+      for (const di of disabledIssues) {
+        const path = di.path.join(".");
+        const key = `${di.code}\0${path}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ severity: "error", code: di.code, path, message: di.message });
+      }
+    }
+    return out;
+  }, [issues, work.definition, stages]);
+
+  const disabledGatedStages = useMemo(
+    () =>
+      findDisabledGatedStages({
+        stages,
+        acceptanceGates: work.definition.acceptanceGates,
+      }),
+    [stages, work.definition.acceptanceGates],
+  );
   const stepIndex = WIZARD_STEPS.findIndex((s) => s.id === step);
-  const stepIssues = (id: WizardStepId) => (id === "review" ? issues : issues.filter((issue) => stepOfIssue(issue) === id));
+  const stepIssues = (id: WizardStepId) => (id === "review" ? displayIssues : displayIssues.filter((issue) => stepOfIssue(issue) === id));
   const goTo = (id: WizardStepId) => {
     setStepBlocked(false);
     setStep(id);
@@ -193,41 +428,161 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
   };
 
   /**
-   * Increment 06: findings jump to the field. Opens the wizard step that owns the problem, then focuses the exact
-   * control (by its path id), or a control whose error text matches, or that step's problem list.
+   * Increment 06 / Increment 26 D7 / Increment 27 LD-27-25: findings jump to the field. Opens the Phases tab for
+   * `stages.*` issues or the wizard step that owns the problem, then consumes `pendingJump` in an effect once the
+   * destination tab and step have rendered so focus never lands on a stale panel or unmounted control.
    */
   const jump = (issue: WorkflowIssue) => {
-    setTab("wizard");
-    goTo(stepOfIssue(issue));
-    const focusTarget = (attempt: number) => {
-      const exact = issue.path ? document.getElementById(issueFieldId(issue.path)) : null;
-      const byMessage = exact
-        ? null
-        : Array.from(document.querySelectorAll<HTMLElement>("[aria-invalid='true']")).find((element) =>
-            (element.getAttribute("aria-describedby") ?? "").split(" ").some((id) => id && document.getElementById(id)?.textContent?.includes(issue.message)),
-          );
-      const target = exact ?? byMessage ?? document.getElementById("wf-step-problems");
-      if (!target && attempt < 5) return void window.setTimeout(() => focusTarget(attempt + 1), 30);
-      if (!target) return;
-      target.scrollIntoView?.({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
-      target.focus({ preventScroll: true });
-    };
-    window.setTimeout(() => focusTarget(0), 0);
+    setFindingsOpen(false);
+    const isStageIssue = issue.path === "stages" || issue.path.startsWith("stages.");
+    const nonce = Date.now() + Math.random();
+    if (isStageIssue) {
+      setTab("phases");
+      const m = /^stages\.(\d+)\b/.exec(issue.path);
+      if (m) {
+        const stageIndex = Number(m[1]);
+        const group = studioGroupForIssuePath(issue.path);
+        setStudioFocusRequest({ stageIndex, group, nonce });
+      }
+      setPendingJump({ issue, targetTab: "phases", nonce });
+    } else {
+      const targetStep = stepOfIssue(issue);
+      setTab("wizard");
+      goTo(targetStep);
+      setPendingJump({ issue, targetTab: "wizard", targetStep, nonce });
+    }
   };
+
+  useEffect(() => {
+    if (!pendingJump || consumedJumpNonceRef.current === pendingJump.nonce) return;
+    if (tab !== pendingJump.targetTab) return;
+    if (pendingJump.targetTab === "wizard" && pendingJump.targetStep && step !== pendingJump.targetStep) return;
+
+    const { issue, targetTab, nonce } = pendingJump;
+    const isStageIssue = targetTab === "phases";
+    const stageMatch = /^stages\.(\d+)\./.exec(issue.path);
+
+    const applyFocus = (allowFallback: boolean): boolean => {
+      if (isStageIssue && stageMatch) {
+        const byDataPath = findTaggedIssueElement(issue.path);
+        if (!byDataPath) {
+          const toggle = document.querySelector<HTMLButtonElement>(`[data-phase-toggle-index="${stageMatch[1]}"]`);
+          if (toggle && toggle.getAttribute("aria-expanded") === "false") {
+            toggle.click();
+            return false;
+          }
+        }
+      }
+      const target = resolveStudioIssueFocusTarget(issue.path, {
+        fallbackMessage: issue.message,
+        includeWizardFallbacks: !isStageIssue,
+        allowStudioPanelFallback: isStageIssue && allowFallback,
+      });
+      return focusIssueTarget(target);
+    };
+
+    if (applyFocus(!isStageIssue)) {
+      consumedJumpNonceRef.current = nonce;
+      return;
+    }
+
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      applyFocus(true);
+      consumedJumpNonceRef.current = nonce;
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [pendingJump, tab, step]);
 
   const busy = save.isPending;
   const saveButton = (
-    <Button variant="ghost" onClick={() => void onSaveClick()} loading={save.isPending} disabled={busy}>
+    <Button
+      ref={saveButtonRef}
+      variant="ghost"
+      onClick={() => {
+        void onSaveClick().finally(() => {
+          window.setTimeout(() => {
+            if (!document.activeElement || document.activeElement === document.body) {
+              saveButtonRef.current?.focus();
+            }
+          }, 0);
+        });
+      }}
+      loading={save.isPending}
+      disabled={busy}
+    >
       Save draft
     </Button>
   );
-  const errorCount = errorsOf(issues).length;
-  const warningCount = issues.length - errorCount;
+  const errorCount = errorsOf(displayIssues).length;
+  const workflowsList = useQuery({
+    ...trpc.orders.admin.workflows.list.queryOptions(),
+    enabled: publishOpen && Boolean(initial.workflowPublicId),
+  });
+  const defaultState: PublishDefaultState = (() => {
+    if (!initial.workflowPublicId) return "not_default";
+    const target = workflowsList.data?.find((w) => w.publicId === initial.workflowPublicId);
+    if (!target) return "unknown";
+    return target.isDefault ? "already_default" : "not_default";
+  })();
+  const warningCount = displayIssues.length - errorCount;
   // Errors are known only after a save; with unsaved edits Publish saves first and re-checks.
-  const blockers = publishBlockers({ errorCount: dirty ? 0 : errorCount, busy, nameMissing: !work.name.trim() });
+  const blockers = publishBlockers({
+    errorCount: dirty ? 0 : errorCount,
+    notPublishable: !dirty && !publishable,
+    busy,
+    nameMissing: !work.name.trim(),
+  });
   const headerActions = (
     <div className="flex max-w-full flex-col items-stretch gap-2 sm:items-end">
       <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+        {stages.length > 0 ? (
+          <Button
+            ref={previewButton}
+            variant="secondary"
+            leadingIcon={<Eye aria-hidden="true" />}
+            onClick={() => setPreviewOpen(true)}
+            data-testid="workflow-customer-preview"
+          >
+            Customer preview
+          </Button>
+        ) : null}
+        {stages.length > 0 && tab === "phases" ? (
+          <>
+            <Button
+              variant="secondary"
+              leadingIcon={<ShieldCheck aria-hidden="true" />}
+              loading={save.isPending}
+              disabled={busy}
+              onClick={() => void onValidateClick()}
+              data-testid="workflow-validate"
+            >
+              Validate
+            </Button>
+            <Button
+              ref={validationToggleButton}
+              variant="secondary"
+              aria-expanded={validationOpen}
+              onClick={() => setValidationOpen((open) => !open)}
+              data-testid="workflow-validation-toggle"
+            >
+              Validation{errorCount > 0 ? ` (${errorCount})` : ""}
+            </Button>
+          </>
+        ) : null}
+        {initial.workflowPublicId ? (
+          <Link
+            href={`/admin/workflows/${encodeURIComponent(initial.workflowPublicId)}/compare?draft=${encodeURIComponent(initial.publicId)}`}
+            className="inline-flex min-h-11 items-center gap-1.5 rounded-[var(--radius-control)] border border-line bg-surface-soft px-3 text-sm font-semibold text-ink hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+          >
+            <GitCompareArrows aria-hidden="true" className="size-4" />
+            Compare with published
+          </Link>
+        ) : null}
         {saveButton}
         <Button
           ref={publishButton}
@@ -268,9 +623,25 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         meta={
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone="neutral">{initial.workflowKey}</Badge>
-            {dirty ? <Badge tone="warning">Unsaved changes</Badge> : <Badge tone="neutral">Saved</Badge>}
+            {save.isPending ? (
+              <Badge tone="info">Saving…</Badge>
+            ) : saveFailed && !conflict ? (
+              <Button size="sm" variant="secondary" className="min-h-11 min-w-11" onClick={() => void onSaveClick()}>
+                Save failed — retry
+              </Button>
+            ) : dirty ? (
+              <Badge tone="warning">Unsaved changes</Badge>
+            ) : (
+              <Badge tone="neutral">Saved</Badge>
+            )}
+            {lastSavedAt ? (
+              <span className="text-xs text-muted">
+                Last saved <DateTime value={lastSavedAt} />
+              </span>
+            ) : null}
+            <Badge tone="neutral">Last saved by: {lastEditorName?.trim() || "Administrator"}</Badge>
             {errorCount ? (
-              <Button size="sm" variant="secondary" aria-expanded={findingsOpen} aria-controls="wf-findings" onClick={() => setFindingsOpen((open) => !open)}>
+              <Button size="sm" variant="secondary" className="min-h-11 min-w-11" aria-expanded={findingsOpen} aria-controls="wf-findings" onClick={() => setFindingsOpen((open) => !open)}>
                 <Badge tone="danger">{`${errorCount} to fix`}</Badge>
                 <span>{findingsOpen ? "Hide problems" : "Show problems"}</span>
               </Button>
@@ -289,13 +660,17 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
             name: work.name.trim() || initial.name,
             rowVersion,
             newWorkflow: initial.workflowPublicId === null,
+            defaultState,
             initialChangeNote: initial.restoredFromVersionNumber
               ? `Restored from version ${initial.restoredFromVersionNumber}`
               : undefined,
             customerLabelWarnings: work.definition.transitions
               .filter((t) => t.allowedBy.includes("customer") && /finish order|start phase/i.test(t.actionLabel ?? ""))
               .map((t) => `${stateLabel(work.definition, t.from)} to ${stateLabel(work.definition, t.to)}: “${t.actionLabel}”`),
+            disabledGatedStages,
           }}
+          stages={stages.map((s) => ({ key: s.key, customerLabel: s.customerLabel, staffLabel: s.staffLabel }))}
+          onJumpToIssue={jump}
           open
           onOpenChange={onPublishOpenChange}
           returnFocusRef={publishButton}
@@ -309,9 +684,24 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
         />
       ) : null}
       <div className="flex flex-col gap-6">
-        <div id="wf-findings" hidden={!findingsOpen || issues.length === 0}>
-          {findingsOpen ? <IssueList issues={issues} title={`Problems in this draft (${issues.length}). Choose Show to go to each one.`} onJump={jump} /> : null}
+        <div id="wf-findings" hidden={!findingsOpen || displayIssues.length === 0}>
+          {findingsOpen ? <IssueList issues={displayIssues} title={`Problems in this draft (${displayIssues.length}). Choose Show to go to each one.`} onJump={jump} /> : null}
         </div>
+        {conflict ? (
+          <Callout tone="warning" title="This draft was updated by another administrator" live="assertive">
+            <p className="text-sm text-body">
+              Your local edits are still intact and have not been overwritten. Download a local JSON copy before reloading the latest server revision.
+            </p>
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="secondary" leadingIcon={<Download aria-hidden="true" />} onClick={downloadLocalDraftJson}>
+                Download local draft JSON
+              </Button>
+              <Button variant="secondary" leadingIcon={<RefreshCw aria-hidden="true" />} onClick={() => setReloadConfirmOpen(true)}>
+                Reload latest server draft
+              </Button>
+            </div>
+          </Callout>
+        ) : null}
         {problem ? (
           <Callout tone="danger" live="assertive">
             {problem}
@@ -325,45 +715,138 @@ function DraftEditor({ initial, breadcrumbs }: { initial: DraftView; breadcrumbs
           value={tab}
           onValueChange={setTab}
           items={[
-            { value: "phases", label: "Phases", content: <PhasesView definition={work.definition} issues={issues} disabled={busy} setDefinition={setDefinition} /> },
+            {
+              value: "phases",
+              label: "Phases",
+              content: (
+                <PhasesView
+                  definition={work.definition}
+                  issues={displayIssues}
+                  disabled={busy}
+                  setDefinition={setDefinition}
+                  onRequestRemoveStatus={setPendingRemovalIndex}
+                  validationOpen={validationOpen}
+                  onValidationOpenChange={setValidationOpen}
+                  validationToggleRef={validationToggleButton}
+                  validationFocusSeq={validationFocusSeq}
+                  dirty={dirty}
+                  retiredStageKeys={retiredStageKeys}
+                  onJumpToNonStageIssue={jump}
+                  focusRequest={studioFocusRequest}
+                />
+              ),
+            },
             {
               value: "wizard",
               label: "Statuses wizard",
               content: (
-                <Wizard
-                  steps={WIZARD_STEPS.map((s) => ({ id: s.id, label: s.label }))}
-                  current={step}
-                  onNext={() => void onNext()}
-                  onBack={stepIndex > 0 ? () => goTo(WIZARD_STEPS[stepIndex - 1]!.id) : undefined}
-                  onStepSelect={(id) => goTo(id as WizardStepId)}
-                  completed={visited}
-                  nextLabel={step === "review" ? "Publish" : "Save and continue"}
-                  nextDisabled={step === "review" && (busy || (!dirty && !publishable))}
-                  busy={busy}
-                  secondaryAction={step === "review" ? null : saveButton}
-                >
-                  <StepBody
-                    step={step}
-                    work={work}
-                    issues={issues}
-                    stepIssues={stepIssues(step)}
-                    blocked={stepBlocked}
-                    edit={edit}
-                    setDefinition={setDefinition}
-                    newWorkflow={initial.workflowPublicId === null}
-                    publishable={publishable && !dirty}
-                    dirty={dirty}
-                    onJump={jump}
-                  />
-                </Wizard>
+                <div id="wf-wizard-root">
+                  <Wizard
+                    steps={WIZARD_STEPS.map((s) => ({ id: s.id, label: s.label }))}
+                    current={step}
+                    onNext={() => void onNext()}
+                    onBack={stepIndex > 0 ? () => goTo(WIZARD_STEPS[stepIndex - 1]!.id) : undefined}
+                    onStepSelect={(id) => goTo(id as WizardStepId)}
+                    completed={visited}
+                    nextLabel={step === "review" ? "Publish" : "Save and continue"}
+                    nextDisabled={step === "review" && (busy || (!dirty && !publishable))}
+                    busy={busy}
+                    secondaryAction={step === "review" ? null : saveButton}
+                  >
+                    <StepBody
+                      step={step}
+                      work={work}
+                      issues={displayIssues}
+                      stepIssues={stepIssues(step)}
+                      blocked={stepBlocked}
+                      findingsOpen={findingsOpen}
+                      edit={edit}
+                      setDefinition={setDefinition}
+                      newWorkflow={initial.workflowPublicId === null}
+                      publishable={publishable && !dirty}
+                      dirty={dirty}
+                      onJump={jump}
+                      onRequestRemoveStatus={setPendingRemovalIndex}
+                    />
+                  </Wizard>
+                </div>
               ),
             },
-            { value: "canvas", label: "Canvas", content: <CanvasView work={work} issues={issues} edit={edit} setDefinition={setDefinition} /> },
+            { value: "canvas", label: "Canvas", content: <CanvasView work={work} issues={displayIssues} findingsOpen={findingsOpen} edit={edit} setDefinition={setDefinition} onRequestRemoveStatus={setPendingRemovalIndex} /> },
           ]}
         />
       </div>
+      <CustomerPreviewModal
+        open={previewOpen}
+        onOpenChange={setPreviewOpen}
+        workflowName={work.name.trim() || initial.name}
+        stages={stages}
+        returnFocusRef={previewButton}
+      />
+      <ConfirmDialog
+        open={reloadConfirmOpen}
+        onOpenChange={setReloadConfirmOpen}
+        title="Reload latest server draft?"
+        description="Reloading replaces your unsaved edits in this browser tab with the newest version saved on the server."
+        confirmLabel="Reload latest draft"
+        destructive
+        onConfirm={() => void reloadLatestDraft()}
+      />
+      <ConfirmDialog
+        open={pendingNav !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingNav(null);
+        }}
+        title="Leave without saving?"
+        description="You have unsaved changes in this workflow draft. Staying keeps your edits; discarding leaves without saving."
+        confirmLabel="Discard and leave"
+        cancelLabel="Stay on draft"
+        destructive
+        onConfirm={() => {
+          const target = pendingNav;
+          setPendingNav(null);
+          setDirty(false);
+          if (!target) return;
+          if (target.anchor.isConnected) {
+            bypassLeaveGuardRef.current = true;
+            try {
+              target.anchor.click();
+            } finally {
+              bypassLeaveGuardRef.current = false;
+            }
+          } else {
+            navigate(target.href);
+          }
+        }}
+      />
+      <RemoveStatusDialog
+        open={pendingRemovalIndex !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingRemovalIndex(null);
+        }}
+        definition={work.definition}
+        index={pendingRemovalIndex}
+        onConfirm={confirmRemoveStatus}
+      />
     </>
   );
+}
+
+/**
+ * Increment 26 D7: enrich stage-question issues (such as TEXT_MARKUP on a prompt) with the phase name and
+ * 1-based question number so administrators can locate the problem immediately in the findings list.
+ */
+export function formatIssueForDisplay(issue: WorkflowIssue, definition: DraftDefinition): WorkflowIssue {
+  const match = /^stages\.(\d+)\.questions\.(\d+)\.prompt$/.exec(issue.path);
+  if (!match) return issue;
+  const stageIndex = Number(match[1]);
+  const questionIndex = Number(match[2]);
+  const stages = (definition.stages ?? []) as WorkflowStage[];
+  const stage = stages[stageIndex];
+  const phaseName = stage?.customerLabel?.trim() || stage?.staffLabel?.trim() || `Phase ${stageIndex + 1}`;
+  const prefix = `Phase “${phaseName}”, Question ${questionIndex + 1}: `;
+  if (issue.message.startsWith(prefix)) return issue;
+  return { ...issue, message: `${prefix}${issue.message}` };
 }
 
 /**
@@ -401,8 +884,36 @@ export function addCatalogStatuses(definition: DraftDefinition, catalog: readonl
 }
 
 /** Increment 07 (D1): the phase editor (package A) over `definition.stages`; the server validates on save. */
-function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[]; disabled: boolean; setDefinition: (definition: DraftDefinition) => void }) {
-  const { definition, issues, disabled, setDefinition } = props;
+function PhasesView(props: {
+  definition: DraftDefinition;
+  issues: WorkflowIssue[];
+  disabled: boolean;
+  setDefinition: (definition: DraftDefinition) => void;
+  onRequestRemoveStatus: (index: number) => void;
+  validationOpen: boolean;
+  onValidationOpenChange: (open: boolean) => void;
+  validationToggleRef?: React.RefObject<HTMLElement | null>;
+  validationFocusSeq?: number;
+  dirty?: boolean;
+  retiredStageKeys?: readonly string[];
+  onJumpToNonStageIssue?: (issue: WorkflowIssue) => void;
+  focusRequest?: { stageIndex: number; group: StudioSettingGroup; nonce: number } | null;
+}) {
+  const {
+    definition,
+    issues,
+    disabled,
+    setDefinition,
+    onRequestRemoveStatus,
+    validationOpen,
+    onValidationOpenChange,
+    validationToggleRef,
+    validationFocusSeq = 0,
+    dirty = false,
+    retiredStageKeys = [],
+    onJumpToNonStageIssue,
+    focusRequest,
+  } = props;
   const trpc = useTRPC();
   const catalog = useQuery(trpc.orders.statusCatalog.list.queryOptions({ includeRetired: true }, { retry: false, staleTime: 60_000 }));
   const stages = (definition.stages ?? []) as WorkflowStage[];
@@ -429,8 +940,6 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
       .map((entry) => ({ key: entry.key, label: `${entry.staffLabel} (not in this workflow yet)`, category: entry.category, tone: entry.tone, color: parseOrderStatusColor(entry.color) })),
   ];
   const [added, setAdded] = useState<string[]>([]);
-  const errors: Record<string, string> = {};
-  for (const issue of issues) if (issue.severity === "error" && /^stages(\.|$)/.test(issue.path) && !errors[issue.path]) errors[issue.path] = issue.message;
   const setStages = (next: WorkflowStage[]) => {
     const result = addCatalogStatuses({ ...definition, stages: next } as DraftDefinition, catalogItems);
     if (result.added.length) setAdded((prior) => [...prior, ...result.added.filter((key) => !prior.includes(key))]);
@@ -441,7 +950,14 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
     return (
       <Card>
         <div className="flex flex-col gap-3">
-          <h2 className="text-lg font-semibold text-ink">Phases</h2>
+          <h2
+            id="studio-phases-heading"
+            data-issue-path="stages"
+            tabIndex={-1}
+            className={cn("self-start text-lg font-semibold text-ink", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+          >
+            Phases
+          </h2>
           <p className="text-body">
             This draft has no phases yet. Customers then see progress by status, as before. Start phases from the statuses below,
             then review each phase before you publish. Existing orders keep the version they started with.
@@ -454,6 +970,11 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
         </div>
       </Card>
     );
+  const stagedKeys = new Set(stages.flatMap((stage) => stage.statusKeys));
+  const unusedStates = definition.states
+    .map((state, index) => ({ state, index }))
+    .filter(({ state }) => state.key.trim() && !stagedKeys.has(state.key));
+
   return (
     <div className="flex flex-col gap-3">
       <div aria-live="polite">
@@ -461,16 +982,51 @@ function PhasesView(props: { definition: DraftDefinition; issues: WorkflowIssue[
           <Callout tone="info">{`${addedLabels.join(", ")}: added to this workflow's statuses. Add its transitions in the Statuses wizard.`}</Callout>
         ) : null}
       </div>
-      <PhaseEditor
-        value={stages}
-        onChange={setStages}
+      <WorkflowStudioWorkspace
+        stages={stages}
+        onStagesChange={setStages}
         statusOptions={statusOptions}
-        errors={errors}
-        disabled={disabled}
+        workflowStatusKeys={definition.states.map((state) => state.key)}
+        issues={issues}
+        validationOpen={validationOpen}
+        onValidationOpenChange={onValidationOpenChange}
+        validationToggleRef={validationToggleRef}
+        validationFocusSeq={validationFocusSeq}
+        dirty={dirty}
+        retiredStageKeys={retiredStageKeys}
         slots={PHASE_FORM_SLOTS}
-        defaultView="canvas"
-        headingLevel={2}
+        disabled={disabled}
+        onJumpToNonStageIssue={onJumpToNonStageIssue}
+        focusRequest={focusRequest}
       />
+      {unusedStates.length > 0 ? (
+        <Card title="Statuses not used in any phase" headingLevel={2}>
+          <p className="text-body">
+            These statuses are still in this workflow draft, even though no phase uses them. You can remove them from the workflow in one step.
+          </p>
+          <ul className="mt-3 divide-y divide-line">
+            {unusedStates.map(({ state, index }) => (
+              <li key={`${state.key}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <OrderStatusBadge label={state.label.trim() || state.key} tone={state.tone} />
+                  <span className="font-mono text-xs text-muted">{state.key}</span>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={disabled}
+                  data-wf-unused-remove={state.key}
+                  onClick={() => onRequestRemoveStatus(index)}
+                >
+                  <Trash2 aria-hidden="true" className="size-4" />
+                  Remove from workflow
+                  <span className="sr-only">{`: ${state.label.trim() || state.key}`}</span>
+                </Button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      ) : null}
     </div>
   );
 }
@@ -481,6 +1037,7 @@ interface StepBodyProps {
   issues: WorkflowIssue[];
   stepIssues: WorkflowIssue[];
   blocked: boolean;
+  findingsOpen: boolean;
   edit: (next: (current: Editable) => Editable) => void;
   setDefinition: (definition: DraftDefinition) => void;
   /** Increment 07.2: the draft proposes a new workflow (not a new version of a published one). */
@@ -488,10 +1045,11 @@ interface StepBodyProps {
   publishable: boolean;
   dirty: boolean;
   onJump?: (issue: WorkflowIssue) => void;
+  onRequestRemoveStatus: (index: number) => void;
 }
 
 function StepBody(props: StepBodyProps) {
-  const { step, work, issues, stepIssues, blocked, edit, setDefinition } = props;
+  const { step, work, issues, stepIssues, blocked, findingsOpen, edit, setDefinition } = props;
   const { definition } = work;
   const intro: Record<WizardStepId, string> = {
     statuses: "The steps an order goes through. Exactly one is where orders start; at least one is final.",
@@ -501,13 +1059,20 @@ function StepBody(props: StepBodyProps) {
     rules: "Optional. List what must be uploaded or accepted before an order can leave a status. Workflows without phases can also group statuses so a group locks when the order leaves it. Publishing these rules needs the workflow rules setting turned on in Settings.",
     review: "Check the summary, then publish. Orders already in progress keep the version they started on.",
   };
+  const problemsTitle = blocked ? "Fix these problems to continue" : "Problems found when the draft was last saved";
   const problems =
-    step === "review" ? null : (
-      <div id="wf-step-problems" tabIndex={-1} className="outline-none">
+    step === "review" || (findingsOpen && !blocked) || stepIssues.length === 0 ? null : (
+      <div
+        id="wf-step-problems"
+        role="group"
+        aria-label={problemsTitle}
+        tabIndex={-1}
+        className={PROGRAMMATIC_FOCUS_TARGET_CLASS}
+      >
         <IssueList
           issues={stepIssues}
           live={blocked}
-          title={blocked ? "Fix these problems to continue" : "Problems found when the draft was last saved"}
+          title={problemsTitle}
           onJump={props.onJump}
         />
       </div>
@@ -531,9 +1096,10 @@ function StepBody(props: StepBodyProps) {
                   <div className="mt-3 flex flex-wrap gap-2">
                     <IconButton label={`Move ${state.label || `status ${index + 1}`} up`} icon={<ArrowUp aria-hidden="true" />} size="sm" variant="ghost" disabled={index === 0} onClick={() => setDefinition(moveState(definition, index, -1))} />
                     <IconButton label={`Move ${state.label || `status ${index + 1}`} down`} icon={<ArrowDown aria-hidden="true" />} size="sm" variant="ghost" disabled={index === definition.states.length - 1} onClick={() => setDefinition(moveState(definition, index, 1))} />
-                    <Button size="sm" variant="ghost" aria-label={`Remove ${state.label || `status ${index + 1}`}`} onClick={() => edit((current) => ({ ...current, ...removeState(current.definition, current.layout, index) }))}>
+                    <Button size="sm" variant="ghost" data-wf-status-remove={state.key} onClick={() => props.onRequestRemoveStatus(index)}>
                       <Trash2 aria-hidden="true" className="size-4" />
-                      Remove
+                      Remove{" "}
+                      <span className="sr-only">{state.label || `status ${index + 1}`}</span>
                     </Button>
                   </div>
                 </fieldset>
@@ -541,7 +1107,7 @@ function StepBody(props: StepBodyProps) {
             ))}
           </ol>
           <div>
-            <Button variant="secondary" disabled={definition.states.length >= 30} onClick={() => edit((current) => { const added = addState(current.definition, current.layout); return { ...current, definition: added.definition, layout: added.layout }; })}>
+            <Button variant="secondary" data-wf-add-status="" disabled={definition.states.length >= 30} onClick={() => edit((current) => { const added = addState(current.definition, current.layout); return { ...current, definition: added.definition, layout: added.layout }; })}>
               <Plus aria-hidden="true" className="size-4" />
               Add status
             </Button>
@@ -631,9 +1197,22 @@ function StepBody(props: StepBodyProps) {
 function ReviewStep({ work, issues, newWorkflow, publishable, dirty, onJump }: StepBodyProps) {
   const { definition } = work;
   const catalogColors = useCatalogColors();
+  const reviewProblemsTitle = errorsOf(issues).length
+    ? "Fix these problems before publishing"
+    : "Warnings (publishing is still allowed)";
   return (
     <>
-      <IssueList issues={issues} title={errorsOf(issues).length ? "Fix these problems before publishing" : "Warnings (publishing is still allowed)"} onJump={onJump} />
+      {issues.length > 0 ? (
+        <div
+          id="wf-review-problems"
+          role="group"
+          aria-label={reviewProblemsTitle}
+          tabIndex={-1}
+          className={cn("rounded-[var(--radius-card)]", PROGRAMMATIC_FOCUS_TARGET_CLASS)}
+        >
+          <IssueList issues={issues} title={reviewProblemsTitle} onJump={onJump} />
+        </div>
+      ) : null}
       {publishable ? <Callout tone="success">The draft has no problems and is ready to publish.</Callout> : null}
       {dirty ? <Callout tone="info">You have unsaved changes. Publishing saves them first.</Callout> : null}
       <p className="text-sm text-body">Publish opens a short dialog to add a change note and choose whether this becomes the default workflow for new orders.</p>
@@ -707,7 +1286,21 @@ export function toCanvas(definition: { states: readonly DraftState[]; transition
   return { nodes, edges };
 }
 
-function CanvasView({ work, issues, edit, setDefinition }: { work: Editable; issues: WorkflowIssue[]; edit: StepBodyProps["edit"]; setDefinition: (definition: DraftDefinition) => void }) {
+function CanvasView({
+  work,
+  issues,
+  findingsOpen,
+  edit,
+  setDefinition,
+  onRequestRemoveStatus,
+}: {
+  work: Editable;
+  issues: WorkflowIssue[];
+  findingsOpen: boolean;
+  edit: StepBodyProps["edit"];
+  setDefinition: (definition: DraftDefinition) => void;
+  onRequestRemoveStatus: (index: number) => void;
+}) {
   const { definition, layout } = work;
   const [selected, setSelected] = useState<FlowSelection>(null);
   const [connect, setConnect] = useState({ from: "", to: "" });
@@ -722,8 +1315,11 @@ function CanvasView({ work, issues, edit, setDefinition }: { work: Editable; iss
   };
   const remove = (selection: NonNullable<FlowSelection>) => {
     const index = indexOfId(selection.id);
-    if (selection.type === "node") edit((current) => ({ ...current, ...removeState(current.definition, current.layout, index) }));
-    else setDefinition(removeTransition(definition, index));
+    if (selection.type === "node") {
+      onRequestRemoveStatus(index);
+      return;
+    }
+    setDefinition(removeTransition(definition, index));
     setSelected(null);
   };
 
@@ -759,7 +1355,7 @@ function CanvasView({ work, issues, edit, setDefinition }: { work: Editable; iss
           onDelete={remove}
         />
         {unplaced > 0 ? <Callout tone="warning">{`${unplaced} transition(s) point to a status that does not exist and are not drawn. Fix them in the Transitions step.`}</Callout> : null}
-        <IssueList issues={issues} title="Problems found when the draft was last saved" />
+        {!findingsOpen ? <IssueList issues={issues} title="Problems found when the draft was last saved" /> : null}
       </div>
       <aside aria-label="Properties" className="flex min-w-0 flex-col gap-4">
         {selectedState && selected ? (

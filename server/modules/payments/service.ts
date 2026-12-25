@@ -1,6 +1,6 @@
 /**
  * Payments module — Core domain service (Increment 04 Package K, updated Increment 08 Decision D5).
- * Owner: integrations_engineer.
+ * Owner: integrations maintainer.
  *
  * Enforces ADR 0035 & Increment 08 Decision D5:
  *  - Off by default (`provider = "none"` -> `{ mode: "invoice" }`, zero network activity).

@@ -342,12 +342,22 @@ export function PreviewBanner() {
 export function MaintenanceBanner() {
   const api = useAuthApi();
   const banner = useQuery({ queryKey: ["rp", "jobs", "maintenanceBanner"], queryFn: () => api.maintenanceBanner(), staleTime: 60_000, retry: false });
-  if (!banner.data?.active) return null;
+  const factoryReset = banner.data?.factoryReset ?? null;
+  if (!banner.data?.active && !factoryReset) return null;
+  const resetText = factoryReset
+    ? factoryReset.state === "scheduled"
+      ? "A factory reset is scheduled and holds the system gate."
+      : factoryReset.state === "unknown"
+        ? "Factory reset state could not be verified and holds the system gate."
+        : `Factory reset is in progress (stage ${factoryReset.stageIndex} of ${factoryReset.stageCount}).`
+    : null;
   return (
     <aside aria-label="Maintenance notice" className="border-b border-warning/40 bg-warning-soft">
       <div className="mx-auto max-w-7xl px-4 py-1 sm:px-6 lg:px-8">
         <Callout tone="warning" live="polite" className="border-0 bg-transparent px-0 py-2">
-          {banner.data.message ?? "Scheduled maintenance is in progress. Some actions may be temporarily unavailable."}
+          {resetText
+            ? `${resetText} ${banner.data?.message ?? "Some actions are unavailable until it finishes."}`
+            : (banner.data?.message ?? "Scheduled maintenance is in progress. Some actions may be temporarily unavailable.")}
         </Callout>
       </div>
     </aside>

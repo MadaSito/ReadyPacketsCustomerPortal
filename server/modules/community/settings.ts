@@ -1,5 +1,5 @@
 /**
- * Community forum — enable switch and configuration. Owner: audit_engineer (package M).
+ * Community forum — enable switch and configuration. Owner: audit maintainer (package M).
  * The flag defaults OFF (defineFeatureFlag guarantees it); it is client-visible so the shell can hide navigation.
  */
 import { z } from "zod";

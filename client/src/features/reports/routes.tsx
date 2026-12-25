@@ -1,6 +1,6 @@
 /**
  * Package I — Reports feature routes (`client/src/features/reports`).
- * Mounted in `client/src/app/registry.ts` as `reportsFeature` by `/root`.
+ * Mounted in `client/src/app/registry.ts` as `reportsFeature` by the lead.
  *
  * Access rules (INCREMENT_06_CONTRACT.md D6):
  *   - `/admin/reports` and `/admin/reports/built-in/:reportKey`: `staff` + `admin` (`reports.read`).

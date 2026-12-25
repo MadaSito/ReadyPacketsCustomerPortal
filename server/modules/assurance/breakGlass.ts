@@ -28,6 +28,11 @@ async function localMfa(tx: Tx, userId: number, options: { includePasskey?: bool
   return { usable: totp || passkey !== undefined, passkey: passkey !== undefined };
 }
 
+/** Increment 25 (D1.2): read-only local MFA check for the strong-actor port. */
+export async function localMfaUsable(tx: Tx, userId: number): Promise<boolean> {
+  return (await localMfa(tx, userId, { lock: false })).usable;
+}
+
 function noLocalMfaAdministrator(): never {
   throw conflict("LOCAL_MFA_ADMIN_REQUIRED", "Keep at least one active local administrator with a password and local MFA. Set up another local administrator before making this change.");
 }

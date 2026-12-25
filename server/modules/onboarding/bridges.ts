@@ -1,7 +1,7 @@
 /**
  * Increment 12 — Typed inter-module runtime bridges for `server/modules/onboarding`.
  *
- * Owner: integrations_engineer (`server/modules/onboarding/bridges.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/bridges.ts`).
  *
  * Resolves `deps.services.compliance.policies` and `deps.services.automations` at call time
  * without importing internal files from peer modules, failing closed if a required port is

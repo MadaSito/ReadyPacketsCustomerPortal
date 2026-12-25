@@ -1,5 +1,5 @@
 /**
- * Engagement module — Drizzle MySQL tables. Owner: engagement module engineer.
+ * Engagement module — Drizzle MySQL tables. Owner: engagement module maintainer.
  * Uses the helpers in server/db/columns.ts. Cross-module references (other than `users.id`)
  * avoid foreign-key constraints so module tests run cleanly on schema subsets.
  */

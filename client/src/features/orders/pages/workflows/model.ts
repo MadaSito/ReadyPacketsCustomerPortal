@@ -62,6 +62,7 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   TOO_FEW_STATES: "statuses",
   INITIAL_REQUIRED: "statuses",
   INITIAL_MULTIPLE: "statuses",
+  INITIAL_CANCELED: "statuses",
   TERMINAL_REQUIRED: "statuses",
   TRANSITION_FROM_REQUIRED: "transitions",
   TRANSITION_FROM_UNKNOWN: "transitions",
@@ -102,7 +103,10 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   ACK_MARKUP: "rules",
   TERMINAL_REQUIREMENTS: "rules",
   UPLOAD_FOLDER_INVALID: "rules",
+  INITIAL_TERMINAL: "statuses",
+  STAGE_TRANSITION_TO_DISABLED: "transitions",
   WORKFLOW_FOLDER_INVALID: "rules",
+  WORKFLOW_FOLDER_SHARED: "rules",
   GATE_KEY_FORMAT: "rules",
   GATE_KEY_DUPLICATE: "rules",
   GATE_POLICY_REQUIRED: "rules",
@@ -110,8 +114,24 @@ const STEP_OF_CODE: Record<string, WizardStepId> = {
   GATE_STEP_UNKNOWN: "rules",
   GATE_STEP_TERMINAL: "rules",
 };
-export const stepOfIssue = (issue: WorkflowIssue): WizardStepId =>
-  STEP_OF_CODE[issue.code] ?? (/^(RECORD_|DOC_|ACK_NOTE_)/.test(issue.code) || /\.requirements\./.test(issue.path) || /^phases\./.test(issue.path) ? "rules" : "review");
+export function stepOfIssue(issue: WorkflowIssue): WizardStepId {
+  const mapped = STEP_OF_CODE[issue.code];
+  if (mapped) return mapped;
+  if (issue.code === "TEXT_MARKUP") {
+    if (/^states\./.test(issue.path)) return "statuses";
+    if (/^transitions\.[^.]+\.actionLabel$/.test(issue.path)) return "notices";
+  }
+  if (
+    issue.path === "storageFolder" ||
+    issue.path.startsWith("storageFolder.") ||
+    /^(RECORD_|DOC_|ACK_NOTE_)/.test(issue.code) ||
+    /\.requirements\./.test(issue.path) ||
+    /^(phases|stages)\./.test(issue.path)
+  ) {
+    return "rules";
+  }
+  return "review";
+}
 export const errorsOf = (issues: readonly WorkflowIssue[]) => issues.filter((issue) => issue.severity === "error");
 
 /** First error message for an exact field path (e.g. `states.2.key`), for a Field's `error` prop. */
@@ -167,15 +187,260 @@ export function addState(definition: DraftDefinition, layout: Layout, label = "N
   };
 }
 
-export function removeState(definition: DraftDefinition, layout: Layout, index: number): { definition: DraftDefinition; layout: Layout } {
+export interface StatusReferences {
+  key: string;
+  label: string;
+  isDuplicateKey: boolean;
+  isSoleInitial: boolean;
+  transitions: Array<{ index: number; from: string; to: string }>;
+  phaseStatusKeys: Array<{ stageIndex: number; stageKey: string; stageLabel: string; isSoleStatus: boolean }>;
+  phaseActions: Array<{ stageIndex: number; stageKey: string; stageLabel: string }>;
+  acceptanceGates: Array<{ index: number; key: string; policyPublicId: string }>;
+  totalReferences: number;
+  requiresReplacement: boolean;
+}
+
+export type StatusRemovalResolution = { mode: "remove" } | { mode: "remap"; replacementKey: string };
+
+type StageShape = {
+  key: string;
+  customerLabel?: string;
+  staffLabel?: string;
+  statusKeys: string[];
+  stageActions?: { setStatusKey?: string; [k: string]: unknown };
+  [k: string]: unknown;
+};
+
+/** Inspects every status-key field in `WorkflowDefinition` that references `definition.states[index]`. */
+export function inspectStatusReferences(definition: DraftDefinition, index: number): StatusReferences {
+  const removed = definition.states[index];
+  if (!removed) {
+    return {
+      key: "",
+      label: "",
+      isDuplicateKey: false,
+      isSoleInitial: false,
+      transitions: [],
+      phaseStatusKeys: [],
+      phaseActions: [],
+      acceptanceGates: [],
+      totalReferences: 0,
+      requiresReplacement: false,
+    };
+  }
+  const key = removed.key;
+  const label = removed.label.trim() || key || `Status ${index + 1}`;
+  const isDuplicateKey = Boolean(key) && definition.states.some((state, i) => i !== index && state.key === key);
+  const isSoleInitial = removed.kind === "initial" && !definition.states.some((state, i) => i !== index && state.kind === "initial");
+
+  if (!key || isDuplicateKey) {
+    return {
+      key,
+      label,
+      isDuplicateKey,
+      isSoleInitial,
+      transitions: [],
+      phaseStatusKeys: [],
+      phaseActions: [],
+      acceptanceGates: [],
+      totalReferences: 0,
+      requiresReplacement: isSoleInitial,
+    };
+  }
+
+  const transitions: StatusReferences["transitions"] = [];
+  definition.transitions.forEach((t, i) => {
+    if (t.from === key || t.to === key) transitions.push({ index: i, from: t.from, to: t.to });
+  });
+
+  const phaseStatusKeys: StatusReferences["phaseStatusKeys"] = [];
+  const phaseActions: StatusReferences["phaseActions"] = [];
+  const stages = (definition.stages ?? []) as StageShape[];
+  stages.forEach((stage, stageIndex) => {
+    const stageLabel = stage.staffLabel?.trim() || stage.customerLabel?.trim() || stage.key || `Phase ${stageIndex + 1}`;
+    if (stage.statusKeys.includes(key)) {
+      phaseStatusKeys.push({
+        stageIndex,
+        stageKey: stage.key,
+        stageLabel,
+        isSoleStatus: stage.statusKeys.filter((k) => k !== key).length === 0,
+      });
+    }
+    if (stage.stageActions?.setStatusKey === key) {
+      phaseActions.push({ stageIndex, stageKey: stage.key, stageLabel });
+    }
+  });
+
+  const acceptanceGates: StatusReferences["acceptanceGates"] = [];
+  (definition.acceptanceGates ?? []).forEach((gate, i) => {
+    if (gate.point !== "order_start" && gate.point.stepKey === key) {
+      acceptanceGates.push({ index: i, key: gate.key, policyPublicId: gate.policyPublicId });
+    }
+  });
+
+  const totalReferences = transitions.length + phaseStatusKeys.length + phaseActions.length + acceptanceGates.length;
+  const requiresReplacement = isSoleInitial || phaseStatusKeys.some((p) => p.isSoleStatus);
+
+  return {
+    key,
+    label,
+    isDuplicateKey,
+    isSoleInitial,
+    transitions,
+    phaseStatusKeys,
+    phaseActions,
+    acceptanceGates,
+    totalReferences,
+    requiresReplacement,
+  };
+}
+
+export interface ReplacementExclusions {
+  usedByOtherPhase: boolean;
+  finalStatuses: boolean;
+  cancelledStatuses: boolean;
+}
+
+/** Exclusions enforced by `validReplacementStatuses` for a status removal. */
+export function replacementStatusExclusions(refs: StatusReferences): ReplacementExclusions {
+  return {
+    usedByOtherPhase: refs.phaseStatusKeys.length > 0,
+    finalStatuses: refs.isSoleInitial || refs.acceptanceGates.length > 0,
+    cancelledStatuses: refs.isSoleInitial,
+  };
+}
+
+/** Replacement statuses that keep the draft valid when remapping references away from `definition.states[index]`. */
+export function validReplacementStatuses(definition: DraftDefinition, index: number): DraftState[] {
+  const removed = definition.states[index];
+  if (!removed) return [];
+  const refs = inspectStatusReferences(definition, index);
+  const stages = (definition.stages ?? []) as StageShape[];
+  const referencingStages = new Set(refs.phaseStatusKeys.map((p) => p.stageIndex));
+  const takenByOtherPhase = new Set<string>();
+  if (referencingStages.size > 0) {
+    stages.forEach((stage, stageIndex) => {
+      if (!referencingStages.has(stageIndex)) {
+        for (const k of stage.statusKeys) takenByOtherPhase.add(k);
+      }
+    });
+  }
+  const seen = new Set<string>();
+  const valid: DraftState[] = [];
+  definition.states.forEach((state, i) => {
+    if (i === index || !state.key.trim() || state.key === removed.key || seen.has(state.key)) return;
+    if (refs.isSoleInitial && (state.kind === "terminal" || state.key.toLowerCase().includes("cancel"))) return;
+    if (refs.acceptanceGates.length > 0 && state.kind === "terminal") return;
+    if (takenByOtherPhase.has(state.key)) return;
+    seen.add(state.key);
+    valid.push(state);
+  });
+  return valid;
+}
+
+/** Removes `definition.states[index]` and cleans or remaps every reference in the draft definition and canvas layout in one step. */
+export function removeStateWithResolution(
+  definition: DraftDefinition,
+  layout: Layout,
+  index: number,
+  resolution: StatusRemovalResolution,
+): { definition: DraftDefinition; layout: Layout } {
   const removed = definition.states[index];
   if (!removed) return { definition, layout };
-  const states = definition.states.filter((_, i) => i !== index);
-  const stillUsed = states.some((state) => state.key === removed.key);
+  const key = removed.key;
+  let states = definition.states.filter((_, i) => i !== index);
+  const stillUsed = Boolean(key) && states.some((state) => state.key === key);
+  if (stillUsed) {
+    return { definition: { ...definition, states }, layout };
+  }
+
+  const nextNodes = layout.nodes.filter((node) => node.key !== key);
+
+  if (resolution.mode === "remove") {
+    const transitions = definition.transitions.filter((t) => t.from !== key && t.to !== key);
+    const stages = definition.stages
+      ? ((definition.stages as StageShape[]).map((stage) => {
+          const nextStatusKeys = stage.statusKeys.filter((k) => k !== key);
+          let nextStageActions = stage.stageActions;
+          if (nextStageActions?.setStatusKey === key) {
+            const { setStatusKey: _dropped, ...restActions } = nextStageActions;
+            nextStageActions = Object.keys(restActions).length ? restActions : undefined;
+          }
+          const updated: StageShape = { ...stage, statusKeys: nextStatusKeys };
+          if (nextStageActions) updated.stageActions = nextStageActions;
+          else delete updated.stageActions;
+          return updated;
+        }) as DraftDefinition["stages"])
+      : undefined;
+    const rawGates = definition.acceptanceGates?.filter((gate) => gate.point === "order_start" || gate.point.stepKey !== key);
+    const nextDefinition: DraftDefinition = {
+      ...definition,
+      states,
+      transitions,
+      ...(stages !== undefined ? { stages } : {}),
+    };
+    if (definition.acceptanceGates !== undefined) {
+      if (rawGates && rawGates.length) nextDefinition.acceptanceGates = rawGates;
+      else delete nextDefinition.acceptanceGates;
+    }
+    return { definition: nextDefinition, layout: { nodes: nextNodes } };
+  }
+
+  const rep = resolution.replacementKey;
+  if (removed.kind === "initial" && !states.some((state) => state.kind === "initial")) {
+    const candidate = states.find((state) => state.key === rep);
+    if (candidate && candidate.kind !== "terminal" && !candidate.key.toLowerCase().includes("cancel")) {
+      states = states.map((state) => (state.key === rep ? { ...state, kind: "initial" } : state));
+    }
+  }
+  const terminalKeys = new Set(states.filter((state) => state.kind === "terminal").map((state) => state.key));
+  const seenPairs = new Set<string>();
+  const transitions: DraftTransition[] = [];
+  for (const t of definition.transitions) {
+    const from = t.from === key ? rep : t.from;
+    const to = t.to === key ? rep : t.to;
+    if (from === to) continue;
+    if (terminalKeys.has(from)) continue;
+    const pair = `${from}>${to}`;
+    if (seenPairs.has(pair)) continue;
+    seenPairs.add(pair);
+    transitions.push({ ...t, from, to });
+  }
+
+  const stages = definition.stages
+    ? ((definition.stages as StageShape[]).map((stage) => {
+        const mapped: string[] = [];
+        for (const k of stage.statusKeys) {
+          const nextKey = k === key ? rep : k;
+          if (!mapped.includes(nextKey)) mapped.push(nextKey);
+        }
+        const nextStageActions = stage.stageActions?.setStatusKey === key ? { ...stage.stageActions, setStatusKey: rep } : stage.stageActions;
+        return {
+          ...stage,
+          statusKeys: mapped,
+          ...(nextStageActions !== undefined ? { stageActions: nextStageActions } : {}),
+        };
+      }) as DraftDefinition["stages"])
+    : undefined;
+
+  const acceptanceGates = definition.acceptanceGates?.map((gate) =>
+    gate.point !== "order_start" && gate.point.stepKey === key ? { ...gate, point: { stepKey: rep } } : gate,
+  );
+
   return {
-    definition: { ...definition, states, transitions: stillUsed ? definition.transitions : definition.transitions.filter((t) => t.from !== removed.key && t.to !== removed.key) },
-    layout: { nodes: stillUsed ? layout.nodes : layout.nodes.filter((node) => node.key !== removed.key) },
+    definition: {
+      ...definition,
+      states,
+      transitions,
+      ...(stages !== undefined ? { stages } : {}),
+      ...(acceptanceGates !== undefined ? { acceptanceGates } : {}),
+    },
+    layout: { nodes: nextNodes },
   };
+}
+
+export function removeState(definition: DraftDefinition, layout: Layout, index: number): { definition: DraftDefinition; layout: Layout } {
+  return removeStateWithResolution(definition, layout, index, { mode: "remove" });
 }
 
 export function moveState(definition: DraftDefinition, index: number, delta: -1 | 1): DraftDefinition {

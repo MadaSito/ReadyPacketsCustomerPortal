@@ -19,9 +19,14 @@ export default function MaintenancePage() {
   const [expectedActive, setExpectedActive] = useState<boolean | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const status = query.data;
+  const status = query.data as
+    | (NonNullable<typeof query.data> & {
+        factoryReset?: { state: string; stage: string | null; stageIndex: number; stageCount: number } | null;
+      })
+    | undefined;
+  const factoryResetGate = status?.factoryReset ?? null;
   const awaitingTotal = awaitingQuery.data?.total ?? 0;
-  const blocked = Boolean(status?.active && (status.running || status.unresolved));
+  const blocked = Boolean((status?.active && (status.running || status.unresolved)) || (status?.active && factoryResetGate));
   const confirm = async () => {
     if (expectedActive === null) return;
     setError(null);
@@ -45,6 +50,24 @@ export default function MaintenancePage() {
     {query.isError ? <ErrorState error={query.error} onRetry={() => void query.refetch()} /> : null}
     {query.isPending ? <Skeleton lines={5} /> : null}
     {message ? <Callout tone="success" live="polite">{message}</Callout> : null}
+    {factoryResetGate ? (
+      <div className="mb-4">
+        <Callout title="Factory reset holds the system gate" tone="danger" live="polite">
+          <p>
+            {factoryResetGate.state === "scheduled"
+              ? "A factory reset is scheduled and holds the system gate. Maintenance mode cannot be ended until the reset finishes, is cancelled, or is abandoned."
+              : factoryResetGate.state === "unknown"
+                ? "Factory reset state could not be verified and holds the system gate. Maintenance mode stays on until the reset state is resolved."
+                : `A factory reset is ${factoryResetGate.state} at stage ${factoryResetGate.stageIndex} of ${factoryResetGate.stageCount}. Maintenance mode stays on until the reset finishes or is abandoned.`}
+          </p>
+          <div className="mt-3">
+            <Button asChild variant="secondary" size="sm">
+              <Link href="/admin/factory-reset">Open factory reset</Link>
+            </Button>
+          </div>
+        </Callout>
+      </div>
+    ) : null}
     {status ? <div className="grid min-w-0 gap-4">
       <Card title="Queue admission" actions={<Badge tone={status.active ? "warning" : "success"}>{status.active ? "Maintenance on" : "Open"}</Badge>}>
         <KeyValueList columns={2} items={[

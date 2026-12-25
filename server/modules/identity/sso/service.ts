@@ -1,5 +1,5 @@
 /**
- * Microsoft Entra ID single sign-on (increment 03, package I). Owner: identity engineer.
+ * Microsoft Entra ID single sign-on (increment 03, package I). Owner: identity maintainer.
  *
  * Flow (all state server-side; see API.md "Single sign-on"):
  *   sign-in   GET  /api/identity/sso/start?next=…            → pre-auth cookie + 303 to Entra
@@ -77,7 +77,7 @@ import {
 } from "./saml.js";
 import { createSamlAdmin, type SamlCertificateView } from "./samlAdmin.js";
 
-/** Egress purpose for login.microsoftonline.com (owned by integrations_engineer). */
+/** Egress purpose for login.microsoftonline.com (owned by integrations maintainer). */
 export const ENTRA_EGRESS_PURPOSE: EgressPurpose = "entra_oidc";
 export const SSO_CALLBACK_PATH = "/api/identity/sso/callback";
 export const SSO_START_PATH = "/api/identity/sso/start";
@@ -1270,6 +1270,8 @@ export function createSsoService(i: SsoInternals) {
       if (error instanceof DomainError && error.reasonCode === "SESSION_RESTRICTED") {
         throw refusal("SSO_RESTRICTED", String(error.details?.restriction ?? "SESSION_RESTRICTED"));
       }
+      // Increment 25 (L-K): the factory-reset gate (D10.3) is a recorded maintenance refusal, never a raw error.
+      if (error instanceof DomainError && error.reasonCode === "FACTORY_RESET_IN_PROGRESS") throw refusal("SSO_MAINTENANCE", "FACTORY_RESET_IN_PROGRESS");
       throw error;
     });
     const steps = await transitions.derive(user, { mfaVerifiedAt: mfaVerified ? t : null, mfaProof: mfaVerified ? "strong" : null, authMethod: "entra" }, tx);

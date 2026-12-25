@@ -1,4 +1,4 @@
-/** Customer order detail (/orders/:orderId). Owner: orders_engineer. */
+/** Customer order detail (/orders/:orderId). Owner: orders maintainer. */
 import { OrderDetailView } from "./OrderDetailView";
 
 export default function OrderDetailPage() {

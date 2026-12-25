@@ -1,6 +1,6 @@
 # Engagement module — API (v1)
 
-Owner: `engagement_engineer`  
+Owner: engagement maintainer  
 Paths: `server/modules/engagement/**`, `client/src/features/engagement/**`  
 Instance: `deps.services.engagement` (dereference inside methods or `init()`, never during factory construction).  
 Types: import from `server/modules/engagement/index.js`.
@@ -63,7 +63,7 @@ export interface EngagementModule extends ModuleLifecycle {
     input: { orderPublicIds: readonly string[]; afterPublicId?: string | null; limit: number },
   ): Promise<{ items: PortableOrderMessageItem[]; nextAfter: string | null }>;
 
-  /** Convenience alias matching portable_ops_engineer's narrow evidence signature. */
+  /** Convenience alias matching portable ops maintainer's narrow evidence signature. */
   portableEvidence(
     tx: DbOrTx,
     orderIds: readonly string[],
@@ -161,7 +161,7 @@ Categories: `"general" | "order" | "billing" | "technical" | "deliverable" | "ac
 
 ## 3. UI Exports for Shell Coordination (`client/src/features/engagement/shell.ts`)
 
-For `ui_foundation_engineer` (shell header bell & global search input) without cross-feature coupling:
+For UI foundation maintainer (shell header bell & global search input) without cross-feature coupling:
 - `useNotificationBellData()` → `{ unreadCount, items, isLoading, markRead, markAllRead }`
 - `NotificationBellPopover` → accessible bell button + popover panel + link to `/notifications`
 - `useBoundedSearch(query, options?)` → debounced bounded search hook calling `trpc.engagement.search.query`

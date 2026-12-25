@@ -1,4 +1,4 @@
-/** /admin/community/settings — switch, forum rules, word filters and categories. Owner: audit_engineer (package M). */
+/** /admin/community/settings — switch, forum rules, word filters and categories. Owner: audit maintainer (package M). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { useState, type FormEvent } from "react";

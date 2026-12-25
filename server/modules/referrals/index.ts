@@ -1,5 +1,5 @@
 /**
- * Referrals module — public service surface and factory. Owner: siem_engineer (Package G).
+ * Referrals module — public service surface and factory. Owner: SIEM maintainer (Package G).
  */
 import "./settings.js";
 import type { ModuleDeps } from "../../container.js";

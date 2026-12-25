@@ -18,19 +18,19 @@ across the wire, no secrets or personal data in logs). This file adds only what 
 
 - Branch `feat/increment-05` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the required trailer).
-- Never build or start servers (only `/root` and ui_foundation_engineer do). Verify with the FULL
+- Never build or start servers (only the lead and UI foundation maintainer do). Verify with the FULL
   `pnpm typecheck` (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and your tests
   one file at a time with `scripts/dev/test.sh <file>`.
-- `/root` generates `migrations/0005_increment_05.sql` once. Additive only (installed sites are upgraded in
+- The lead generates `migrations/0005_increment_05.sql` once. Additive only (installed sites are upgraded in
   place): new tables, new nullable columns or columns with defaults, new indexes. Declare your tables in
-  your module's `schema.ts`, then report "schema final" to `/root`. Do not run `drizzle-kit`.
-- Capabilities are already added by `/root` (see `shared/capabilities.ts`, block "increment 05").
-- New server modules are mounted by `/root` in `server/trpc/root.ts` and `server/container.ts`; new client
-  features in `client/src/app/registry.ts`. Tell `/root` the export names when the module compiles.
-- No new dependencies. Ask `/root` first if you believe one is needed.
+  your module's `schema.ts`, then report "schema final" to the lead. Do not run `drizzle-kit`.
+- Capabilities are already added by the lead (see `shared/capabilities.ts`, block "increment 05").
+- New server modules are mounted by the lead in `server/trpc/root.ts` and `server/container.ts`; new client
+  features in `client/src/app/registry.ts`. Tell the lead the export names when the module compiles.
+- No new dependencies. Ask the lead first if you believe one is needed.
 - Every feature is off by default behind a setting, switching it on is audited, and nothing breaks when it
   is off. Exception: the acceptance log centre is a read view over existing evidence and is always on.
-- Reports to `/root`: done / commits / not done / needs — at most 150 words. Publish interfaces in your
+- Reports to the lead: done / commits / not done / needs — at most 150 words. Publish interfaces in your
   module's `API.md`; keep messages to other owners short.
 
 ## 1. Decisions
@@ -175,22 +175,22 @@ across the wire, no secrets or personal data in logs). This file adds only what 
 
 | Package | Owner | Paths |
 | --- | --- | --- |
-| A1 workflow transfer, server | orders_engineer | `server/modules/orders/workflowTransfer*.ts`, router, tests, `API.md` |
-| A2 workflow transfer, client | files_engineer | `client/src/features/orders/pages/workflows/**` (export / import UI only) |
-| B cart upsell, server and client; code entry in the cart | recovery_ops_engineer | `server/modules/cart/**`, `client/src/features/cart/**` |
-| C1 promotions module, server | siem_engineer | `server/modules/promotions/**` |
-| C2 promotions, client (admin pages, shared `PromoCodeField`, link landing) | audit_engineer | `client/src/features/promotions/**` |
-| C3 order pricing hook and order wizard code entry | orders_engineer | `server/modules/orders/{ports,orderService,pricing,schema,router}.ts`, order wizard page |
-| C4 invoices show the code discount line | compliance_engineer | `server/modules/compliance/invoices*`, invoice views |
-| D1 acceptance log, server | compliance_engineer (read port for order gates with identity_engineer) | `server/modules/compliance/**` |
-| D2 acceptance log, client and customer tab | engagement_engineer | `client/src/features/compliance/pages/acceptances/**`, `customerTabs` entry |
-| E whole-data export / import and backups cover the new tables | portable_contract_engineer | `server/modules/portable/**` |
-| F upgrade job, installer and CI know migration 0005 | portable_ops_engineer | `deploy/**`, `.github/**`, `docs/operations/UPGRADE.md` |
-| G security review and abuse tests | http_security_engineer | review notes in `docs/security/`, tests in owners' folders by agreement |
-| H accessibility review (axe, keyboard, 320 px, both themes) | assurance_engineer | client tests, findings to owners |
-| I shared components and browser verification in the QA environment | ui_foundation_engineer | shared UI, QA scripts |
-| J ADRs 0042–0045, administrator guide, customer help, CHANGELOG | platform_engineer | `docs/**` |
-| K migration, capabilities, mounting, integration, release | /root | `migrations/**`, `shared/capabilities.ts`, registries |
+| A1 workflow transfer, server | orders maintainer | `server/modules/orders/workflowTransfer*.ts`, router, tests, `API.md` |
+| A2 workflow transfer, client | files maintainer | `client/src/features/orders/pages/workflows/**` (export / import UI only) |
+| B cart upsell, server and client; code entry in the cart | recovery ops maintainer | `server/modules/cart/**`, `client/src/features/cart/**` |
+| C1 promotions module, server | SIEM maintainer | `server/modules/promotions/**` |
+| C2 promotions, client (admin pages, shared `PromoCodeField`, link landing) | audit maintainer | `client/src/features/promotions/**` |
+| C3 order pricing hook and order wizard code entry | orders maintainer | `server/modules/orders/{ports,orderService,pricing,schema,router}.ts`, order wizard page |
+| C4 invoices show the code discount line | compliance maintainer | `server/modules/compliance/invoices*`, invoice views |
+| D1 acceptance log, server | compliance maintainer (read port for order gates with identity maintainer) | `server/modules/compliance/**` |
+| D2 acceptance log, client and customer tab | engagement maintainer | `client/src/features/compliance/pages/acceptances/**`, `customerTabs` entry |
+| E whole-data export / import and backups cover the new tables | portable contract maintainer | `server/modules/portable/**` |
+| F upgrade job, installer and CI know migration 0005 | portable ops maintainer | `deploy/**`, `.github/**`, `docs/operations/UPGRADE.md` |
+| G security review and abuse tests | HTTP security maintainer | review notes in `docs/security/`, tests in owners' folders by agreement |
+| H accessibility review (axe, keyboard, 320 px, both themes) | assurance maintainer | client tests, findings to owners |
+| I shared components and browser verification in the QA environment | UI foundation maintainer | shared UI, QA scripts |
+| J ADRs 0042–0045, administrator guide, customer help, CHANGELOG | platform maintainer | `docs/**` |
+| K migration, capabilities, mounting, integration, release | the lead | `migrations/**`, `shared/capabilities.ts`, registries |
 
 ## 3. Ports (signatures are binding; owners may add optional fields)
 
@@ -235,7 +235,7 @@ releaseForOrderInTx(tx: Tx, input: { orderPublicId: string; reason: "order_cance
   owner decides with the promotions owner), re-evaluates through `preview` whenever totals are computed,
   and passes the code to `createOrderFromCheckoutInTx`.
 - Compliance (acceptance log) reads order gate evidence through one read function agreed with
-  identity_engineer; customers are resolved through the identity port (name, customer ID, e-mail).
+  identity maintainer; customers are resolved through the identity port (name, customer ID, e-mail).
 
 ## 4. Abuse cases every owner tests
 
@@ -260,4 +260,4 @@ releaseForOrderInTx(tx: Tx, input: { orderPublicId: string; reason: "order_cance
    verified), an administrator-guide section and, where customers see the feature, a help article draft.
 4. Works at 320 px and in dark mode; no information in colour only; every control has an accessible name;
    focus is managed in dialogs; status changes are announced.
-5. Report to `/root` (≤150 words). Schema owners: "schema final" as early as possible.
+5. Report to the lead (≤150 words). Schema owners: "schema final" as early as possible.

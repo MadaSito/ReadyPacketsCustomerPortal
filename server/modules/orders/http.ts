@@ -1,5 +1,5 @@
 /**
- * Orders module — raw HTTP routes (uploads, downloads, signed webhooks). Owner: orders module engineer.
+ * Orders module — raw HTTP routes (uploads, downloads, signed webhooks). Owner: orders module maintainer.
  * Leave empty if the module needs none. Routes mount under /api/orders/… AFTER session resolution and
  * CSRF/origin enforcement, except routes registered through `registerRawRoutes` (signed webhooks only).
  */

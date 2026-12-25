@@ -1,4 +1,4 @@
-/** Order sharing management (owner, or staff with orders.manage). Owner: orders_engineer. */
+/** Order sharing management (owner, or staff with orders.manage). Owner: orders maintainer. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Users } from "lucide-react";
 import { useState, type FormEvent } from "react";

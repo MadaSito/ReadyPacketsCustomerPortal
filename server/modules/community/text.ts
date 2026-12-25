@@ -1,5 +1,5 @@
 /**
- * Community forum — server-side normalisation and validation of user text. Owner: audit_engineer (package M).
+ * Community forum — server-side normalisation and validation of user text. Owner: audit maintainer (package M).
  *
  * Bodies are constrained plain text (paragraphs, "> " quotes, "- " lists, `code`, https links), never HTML.
  * The server stores the normalised text; the client parses and renders it as React elements (no innerHTML).

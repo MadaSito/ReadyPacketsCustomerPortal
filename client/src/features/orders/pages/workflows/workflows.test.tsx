@@ -793,6 +793,7 @@ describe("increment 08 D7: persistent Publish and the drafts row action", () => 
   });
 
   it("row action: shown only for drafts that validate; publishes with the row's version and confirms (not default)", async () => {
+    handlers.set("orders.admin.workflows.drafts.get", () => ({ ...draftView([transition], []), rowVersion: 5 }));
     handlers.set("orders.admin.workflows.drafts.publish", () => ({ workflowPublicId: WF, versionNumber: 3, isDefault: false }));
     const user = userEvent.setup();
     const ok = { publicId: DRAFT, name: "Rush jobs", rowVersion: 5, newWorkflow: false, errorCount: 0 };
@@ -834,6 +835,7 @@ describe("increment 08 D7: persistent Publish and the drafts row action", () => 
   });
 
   it("row action: a server refusal is shown in the dialog without publishing", async () => {
+    handlers.set("orders.admin.workflows.drafts.get", () => ({ ...draftView([transition], []), rowVersion: 1 }));
     handlers.set("orders.admin.workflows.drafts.publish", () => {
       throw Object.assign(new Error("stale"), { data: { safe: { domainCode: "CONFLICT", reasonCode: "STALE_VERSION", safeMessage: "This draft was changed by someone else. Reload it and try again.", requestId: "r" } } });
     });

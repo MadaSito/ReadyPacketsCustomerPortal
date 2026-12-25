@@ -1,5 +1,5 @@
 /*
- * Global styles + design tokens. Owner: UI foundation engineer.
+ * Global styles + design tokens. Owner: UI foundation maintainer.
  * Source of truth: docs/brand/BRAND_GUIDE.md and docs/brand/*.css. Light values live in @theme; html.dark
  * overrides the same names. Feature code uses ONLY these semantic utilities (bg-surface, text-ink, …).
  * Mirrored as data in client/src/ui/tokens.ts (contrast unit test) — keep both in sync.

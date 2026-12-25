@@ -1,4 +1,4 @@
-/** Increment 10 (D1): resolved badge colours for workflow states (state colour, else catalogue colour, else tone). Owner: orders_engineer. */
+/** Increment 10 (D1): resolved badge colours for workflow states (state colour, else catalogue colour, else tone). Owner: orders maintainer. */
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useTRPC } from "@/lib/trpc";

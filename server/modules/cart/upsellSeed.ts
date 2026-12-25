@@ -1,6 +1,6 @@
 /**
  * Catalogue-driven starter upsell suggestion generator (Increment 06, Package D, Decision D3).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Builds deterministic, idempotent starter offers from the live active catalogue and bundle rule
  * (grounded in `docs/source-specs/increment-02/PRODUCT_MATRIX_v3.0.md` and `readypackets-offerings-v3.0.json`):

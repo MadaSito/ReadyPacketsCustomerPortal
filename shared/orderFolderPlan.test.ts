@@ -25,7 +25,7 @@ const format2: FolderPlanDefinition = {
   ],
 };
 const stage = (key: string, statusKeys: string[], extra: object = {}) => ({ key, staffLabel: `Stage ${key}`, statusKeys, ...extra });
-const format3 = (extra: Partial<FolderPlanDefinition> = {}, stages = [
+const format3 = (extra: Partial<FolderPlanDefinition> = {}, stages: NonNullable<FolderPlanDefinition["stages"]> = [
   stage("intake", ["new"], { fileSync: { originals: "conn-A", conversionStaging: "conn-A", intakeDelivery: "conn-B" } }),
   stage("work", ["work"], { folders: { documents: "{phase_key}/Docs/{order_number}", audio: "Audio/{yyyy}/{mm}" }, fileSync: { originals: "conn-A" } }),
   stage("done", ["completed"]),
@@ -416,5 +416,134 @@ describe("increment 18 (R26): route A refuses a customer ID that is not a usable
     }
     expect(resolveRouteAFileCopyPath(source, { stageKey: "intake", statusKey: "new", kind: "documents" }, { ...base, customer_ref: "CONTOSO" }))
       .toEqual(["customers", "CONTOSO", "orders", base.order_ref, "intake", "Docs"]);
+  });
+});
+
+describe("increment 26 (S1): per-phase Document and Audio folder creation switches", () => {
+  const ref = "RPCUS-ZEUGRE-12345678";
+  const order = "RP-CJJG-ZEUGRE-ICEQUE-001";
+  const anchor = ["customers", ref, "orders", order];
+  const baseValues = {
+    customer_ref: ref,
+    order_ref: order,
+    order_name: "Ice Queen",
+    customer_folder: "Zeus Greene-12345678",
+    order_number: order,
+    managed_root: anchor,
+    slot: "unslotted",
+    yyyy: "2026",
+    mm: "12",
+  };
+
+  it("keeps existing definition plan and hash byte-identical when switches are absent", () => {
+    const legacyDef = format3({}, [stage("intake", ["new"]), stage("review", ["done"])]);
+    const source = folderPlanSourceOf(legacyDef);
+    expect(source.phases.every((p) => p.createFolders === undefined)).toBe(true);
+    const plan = resolveOrderFolderPlan(source, baseValues);
+    expect(plan.orderFiles).toEqual([
+      [...anchor, "intake", "Docs"],
+      [...anchor, "intake", "Audio"],
+      [...anchor, "review", "Docs"],
+      [...anchor, "review", "Audio"],
+    ]);
+    // Explicit true behaves identically to absent.
+    const explicitTrueDef = format3({}, [
+      { ...stage("intake", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: true, createAudio: true } },
+      { ...stage("review", ["done"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: true, createAudio: true } },
+    ]);
+    const explicitPlan = resolveOrderFolderPlan(folderPlanSourceOf(explicitTrueDef), baseValues);
+    expect(explicitPlan.orderFiles).toEqual(plan.orderFiles);
+  });
+
+  it("omits switched-off phase folders on Route A and Route B while preserving lazy copy paths", () => {
+    const def = format3({}, [
+      {
+        ...stage("intake", ["new"]),
+        folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: true, createAudio: false },
+        fileSync: { originals: "conn-B" },
+      },
+      {
+        ...stage("work", ["done"]),
+        folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false, createAudio: true },
+      },
+    ]);
+    const source = folderPlanSourceOf(def);
+    const plan = resolveOrderFolderPlan(source, baseValues, undefined, { managedPhaseKeys: new Set(["intake"]) });
+    // Route A: work/Docs omitted, work/Audio present; intake is managed (Route B).
+    expect(plan.orderFiles).toEqual([[...anchor, "work", "Audio"]]);
+    // Route B: intake/Docs present, intake/Audio omitted.
+    expect(plan.managed).toEqual([{ connectionPublicId: "conn-B", paths: [["intake", "Docs"]], skippedInvalid: 0 }]);
+    // Lazy copy path for switched-off folders still resolves cleanly so upload creates on demand.
+    expect(resolveRouteAFileCopyPath(source, { stageKey: "work", statusKey: "done", kind: "documents" }, baseValues)).toEqual([
+      ...anchor,
+      "work",
+      "Docs",
+    ]);
+  });
+
+  it("still creates the order anchor folder on all routes when every phase folder is switched off", () => {
+    const allOffRouteA = format3({}, [
+      { ...stage("intake", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false, createAudio: false } },
+    ]);
+    const routeAPlan = resolveOrderFolderPlan(folderPlanSourceOf(allOffRouteA), baseValues);
+    // Route A (`order_files`) and folder-only (`order_folders`) receive the order anchor itself.
+    expect(routeAPlan.orderFiles).toEqual([anchor]);
+
+    // Admin Default folders still apply below the anchor when configured.
+    const withDefaultFolders = resolveOrderFolderPlan(folderPlanSourceOf(allOffRouteA), baseValues, [["Notes"]]);
+    expect(withDefaultFolders.orderFiles).toEqual([[...anchor, "Notes"]]);
+
+    // Route B (`phase_files`) with every phase folder off emits relative anchor `[]` (resolved to `anchor`).
+    const allOffRouteB = format3({}, [
+      {
+        ...stage("intake", ["new"]),
+        folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false, createAudio: false },
+        fileSync: { originals: "conn-B" },
+      },
+    ]);
+    const routeBSource = folderPlanSourceOf(allOffRouteB);
+    const routeBPlan = resolveOrderFolderPlan(routeBSource, baseValues, undefined, { managedPhaseKeys: new Set(["intake"]) });
+    expect(routeBPlan.managed).toEqual([{ connectionPublicId: "conn-B", paths: [[]], skippedInvalid: 0 }]);
+    expect(routeBPlan.managed[0]!.paths.map((p) => [...anchor, ...p])).toEqual([anchor]);
+  });
+
+  it("D3: workflowFolderSummaryOf honours createFolders identically to resolveOrderFolderPlan", () => {
+    const def = format3({}, [
+      { ...stage("both_on", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } },
+      { ...stage("docs_off", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false } },
+      { ...stage("audio_off", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createAudio: false } },
+      { ...stage("both_off", ["done"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio", createDocuments: false, createAudio: false } },
+    ]);
+    const source = folderPlanSourceOf(def);
+    const summary = workflowFolderSummaryOf({ publicId: "wf-1", name: "Four Phases" }, source);
+    expect(summary.phases).toEqual([
+      { key: "both_on", label: "Stage both_on", documents: "both_on/Docs", audio: "both_on/Audio" },
+      { key: "docs_off", label: "Stage docs_off", documents: "", audio: "docs_off/Audio" },
+      { key: "audio_off", label: "Stage audio_off", documents: "audio_off/Docs", audio: "" },
+      { key: "both_off", label: "Stage both_off", documents: "", audio: "" },
+    ]);
+    // Verify exact parity with resolveOrderFolderPlan: every non-empty summary folder appears in plan.orderFiles and no switched-off folder does.
+    const plan = resolveOrderFolderPlan(source, baseValues);
+    const expectedFromSummary = summary.phases.flatMap((phase) => [
+      ...(phase.documents ? [[...anchor, ...phase.documents.split("/")]] : []),
+      ...(phase.audio ? [[...anchor, ...phase.audio.split("/")]] : []),
+    ]);
+    expect(plan.orderFiles).toEqual(expectedFromSummary);
+  });
+
+  it("Increment 27 (H-27a.4 / R3): skips disabled phases so zero Route A or Route B folders are planned for them", () => {
+    const def = format3({}, [
+      { ...stage("intake", ["new"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" }, fileSync: { originals: "conn-1" } },
+      { ...stage("disabled_step", ["review"]), disabled: true, folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" }, fileSync: { originals: "conn-1" } },
+      { ...stage("delivery", ["done"]), folders: { documents: "{phase_key}/Docs", audio: "{phase_key}/Audio" } },
+    ]);
+    const source = folderPlanSourceOf(def);
+    expect(source.phases.map((p) => p.key)).toEqual(["intake", "delivery"]);
+
+    const plan = resolveOrderFolderPlan(source, baseValues, undefined, { managedPhaseKeys: new Set(["intake"]) });
+    expect(plan.orderFiles.every((segments) => !segments.includes("disabled_step"))).toBe(true);
+    expect(plan.managed).toEqual([
+      { connectionPublicId: "conn-1", paths: [["intake", "Docs"], ["intake", "Audio"]], skippedInvalid: 0 },
+    ]);
   });
 });

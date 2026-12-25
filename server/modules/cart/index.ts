@@ -1,6 +1,6 @@
 /**
  * Cart & Checkout module public surface and factory (Increments 04 & 05, Packages L & B).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  * See ./API.md for the cross-module contract, procedures, and security invariants.
  */
 import type { ModuleDeps } from "../../container.js";

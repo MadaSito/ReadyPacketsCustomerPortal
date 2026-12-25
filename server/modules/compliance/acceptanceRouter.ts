@@ -1,6 +1,6 @@
 /**
  * Order policy acceptance gateway — tRPC (package V). Mounted as `compliance.acceptance`.
- * Owner: identity_engineer. Inputs are strict and bounded; ids are public ULIDs.
+ * Owner: identity maintainer. Inputs are strict and bounded; ids are public ULIDs.
  */
 import { z } from "zod";
 import { protectedProcedure, router, staffProcedure } from "../../trpc/trpc.js";

@@ -1,5 +1,5 @@
 /**
- * Validated image path for sign-in slideshow uploads. Owner: platform engineer.
+ * Validated image path for sign-in slideshow uploads. Owner: platform maintainer.
  *
  * Accepts only PNG, JPEG and WebP identified by their actual structure (not the filename or the declared
  * content type), bounded size and dimensions. Metadata that commonly carries personal data (EXIF/XMP/text

@@ -1,5 +1,5 @@
 /**
- * Jobs module — Drizzle MySQL tables. Owner: jobs module engineer.
+ * Jobs module — Drizzle MySQL tables. Owner: jobs module maintainer.
  * Use the helpers in server/db/columns.ts. Table names are prefixed by domain where ambiguous.
  */
 import { bigint, boolean, char, index, int, json, mysqlEnum, mysqlTable, mediumtext, uniqueIndex, varchar } from "drizzle-orm/mysql-core";

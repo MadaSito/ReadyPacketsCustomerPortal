@@ -1,7 +1,7 @@
 /**
  * Increment 12 D6 — `/admin/onboarding` Welcome Wizard builder page.
  *
- * Owner: recovery_ops_engineer (`client/src/features/onboarding/admin/OnboardingAdminPage.tsx`).
+ * Owner: recovery ops maintainer (`client/src/features/onboarding/admin/OnboardingAdminPage.tsx`).
  *
  * Designed and tested against WCAG 2.2 AA (44 px minimum touch targets, single visible h1,
  * keyboard controls for every canvas drag operation, and responsive layout from 320 px).

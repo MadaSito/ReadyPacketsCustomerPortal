@@ -1,5 +1,5 @@
 /**
- * Typed settings / secrets / feature-flag declarations. Owner: platform engineer.
+ * Typed settings / secrets / feature-flag declarations. Owner: platform maintainer.
  *
  * Every module declares the settings it reads in a module-level file of its own; declarations register
  * on import (ES modules evaluate once per process). The database-backed store refuses writes to

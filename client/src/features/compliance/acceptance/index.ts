@@ -1,4 +1,4 @@
-/** Package V registry contributions (owner identity_engineer), spread by `../routes.tsx`. */
+/** Package V registry contributions (owner identity maintainer), spread by `../routes.tsx`. */
 import { lazy } from "react";
 import type { OrderBanner, OrderTab, RouteDef } from "@/lib/routes";
 import { AcceptancesTabLabel } from "./AcceptancesTab";

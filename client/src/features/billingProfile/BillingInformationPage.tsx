@@ -1,6 +1,6 @@
 /**
  * `/account/billing` — Customer "Billing information" account settings page (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type FormEvent } from "react";

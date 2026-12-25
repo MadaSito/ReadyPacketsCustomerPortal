@@ -356,6 +356,35 @@ describe("workflow transfer", () => {
     }]);
   });
 
+  it("disables draft action and shows plain-text reason when blockedActions blocks draft (STAGE_KEY_RETIRED_REUSE)", async () => {
+    const blockedMessage = 'Phase key "old_intake" was retired on this workflow and cannot be reused in a draft.';
+    handlers.set(`${transfer}.preview`, () => ({
+      ...plan,
+      workflows: plan.workflows.map((wf) => wf.key === "returns"
+        ? {
+            ...wf,
+            blockedActions: [{
+              action: "draft" as const,
+              severity: "error" as const,
+              code: "STAGE_KEY_RETIRED_REUSE",
+              key: "old_intake",
+              path: "definition.stages.0.key",
+              message: blockedMessage,
+            }],
+          }
+        : wf),
+    }));
+    renderPage();
+    await open();
+    await review();
+    expect(screen.getByText(blockedMessage)).toBeVisible();
+    const select = screen.getByLabelText("Action for Returns") as HTMLSelectElement;
+    const draftOption = Array.from(select.options).find((opt) => opt.value === "draft");
+    const createOption = Array.from(select.options).find((opt) => opt.value === "create");
+    expect(draftOption?.disabled).toBe(true);
+    expect(createOption?.disabled).toBe(false);
+  });
+
   pageA11y("Workflow export controls", async () => {
     renderPage();
     await screen.findByRole("button", { name: "Export all" });

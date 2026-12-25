@@ -1,6 +1,6 @@
 /**
  * RouteWrapper for `/orders/new` enabling "Add packet + tier from the order form" when `feature.cart` is enabled.
- * Owner: recovery_ops_engineer (Increment 04, Package L).
+ * Owner: recovery ops maintainer (Increment 04, Package L).
  *
  * Accessibility & zero-coupling invariants:
  *  - Renders `children` unmodified (zero queries) while `feature.cart` is disabled.

@@ -84,6 +84,7 @@ const detail = (patch: Partial<BackupDetail> = {}): BackupDetail => ({
   restores: [drill()],
   holds: [],
   remoteCopies: [],
+  storageFindings: null,
   ...patch,
 });
 const offsiteConfigDefault = () => ({
@@ -249,6 +250,79 @@ describe("Backup detail page", () => {
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getByText("Integrity checks passed")).toBeInTheDocument();
     expect(within(dialog).getByText("Sessions revoked")).toBeInTheDocument();
+  });
+
+  it("M-P16: explains in plain words that an older backup did not include knowledge article attachments", async () => {
+    const warned = drill({
+      integrity: { schemaMigrationsMatched: true, restoredMigrationCount: 12, expectedMigrationCount: 12, tablesChecked: 40, tableRowMismatches: [], objectsChecked: 3, objectHashMismatches: 0, passed: true, warnings: [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count: 2, articles: [{ publicId: "01J0000000000000000000KB01", slug: "preparing-exhibits" }], articlesMore: 3 }] },
+    });
+    handlers["backup.admin.detail"] = () => detail({
+      restores: [warned],
+      verifications: [verification({ reasonCode: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS" })],
+    });
+    const { container } = renderDetail();
+    // The verification table renders a desktop table and a mobile card list, so the text appears once in each.
+    expect((await screen.findAllByText(/This backup was made before files attached to knowledge articles were included/u)).length).toBeGreaterThanOrEqual(1);
+    await expectNoAxeViolations(container);
+    await userEvent.click(screen.getAllByRole("button", { name: /Report for restore drill/u })[0]!);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Integrity checks passed")).toBeInTheDocument();
+    expect(within(dialog).getByText("Knowledge article attachments were removed")).toBeInTheDocument();
+    expect(within(dialog).getByText("2 attachments were removed from their articles because their files were not in this backup. Upload them again.")).toBeInTheDocument();
+    expect(within(within(dialog).getByRole("list")).getByText("preparing-exhibits")).toBeInTheDocument();
+    expect(within(dialog).getByText("and 3 more")).toBeInTheDocument();
+    await expectNoAxeViolations(dialog);
+  });
+
+  it("LD-P4a: a backup refused for files missing on disk shows each table with counts and points to the runbook", async () => {
+    handlers["backup.admin.detail"] = () => detail({
+      archive: archive({ state: "failed", reasonCode: "MISSING_STORAGE_OBJECT" }),
+      verifications: [],
+      restores: [],
+      storageFindings: {
+        missing: 3, corrupted: 1,
+        tables: [{ table: "knowledge_article_attachments", missing: 3, corrupted: 0 }, { table: "order_files", missing: 0, corrupted: 1 }],
+        records: ["knowledge_article_attachments/01J0000000000000000000KA01"],
+        runbook: "docs/operations/BACKUP_AND_RESTORE.md, section 2a (files missing on disk)",
+      },
+    });
+    const { container } = renderDetail();
+    expect(await screen.findByText("Files missing on disk")).toBeInTheDocument();
+    expect(screen.getByText(/4 file\(s\) referenced by the database are missing on disk or do not match their record/u)).toBeInTheDocument();
+    const tables = screen.getByRole("list", { name: "Affected tables" });
+    expect(within(tables).getByText("knowledge_article_attachments")).toBeInTheDocument();
+    expect(within(tables).getByText(/3 missing/u)).toBeInTheDocument();
+    expect(within(tables).getByText(/1 altered/u)).toBeInTheDocument();
+    expect(screen.getByText("docs/operations/BACKUP_AND_RESTORE.md, section 2a (files missing on disk)")).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+  });
+
+  it("LD-P4a: without recorded counts the refusal still names the cause and the runbook; other failures show no panel", async () => {
+    handlers["backup.admin.detail"] = () => detail({ archive: archive({ state: "failed", reasonCode: "CORRUPTED_STORAGE_OBJECT" }), storageFindings: null });
+    const first = renderDetail();
+    expect(await screen.findByText("Files altered on disk")).toBeInTheDocument();
+    expect(screen.getByText(/STORAGE_FINDINGS_RUNBOOK|BACKUP_AND_RESTORE\.md, section 2a/u)).toBeInTheDocument();
+    first.unmount();
+    handlers["backup.admin.detail"] = () => detail({ archive: archive({ state: "failed", reasonCode: "BACKUP_EXECUTION_FAILED" }) });
+    renderDetail();
+    expect(await screen.findByRole("heading", { level: 1, name: "Backup" })).toBeInTheDocument();
+    expect(screen.queryByText("Files missing on disk")).toBeNull();
+    expect(screen.queryByText("Files altered on disk")).toBeNull();
+  });
+
+  it("M-P16: a drill report without the warning shows no knowledge callout", async () => {
+    renderDetail();
+    await userEvent.click((await screen.findAllByRole("button", { name: /Report for restore drill/u }))[0]!);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByText("Knowledge article attachments were removed")).toBeNull();
+  });
+
+  it("M-P16: verify of an older backup reports the warning instead of claiming every file checked out", async () => {
+    handlers["backup.admin.verify"] = vi.fn(() => verification({ reasonCode: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS" }));
+    renderDetail();
+    await userEvent.click(await screen.findByRole("button", { name: "Verify now" }));
+    expect(await screen.findByText("Backup verified, with a warning")).toBeInTheDocument();
+    expect(screen.queryByText("Backup verified")).toBeNull();
   });
 
   it("verifies on request", async () => {

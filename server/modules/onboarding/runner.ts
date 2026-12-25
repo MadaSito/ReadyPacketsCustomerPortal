@@ -2,7 +2,7 @@
  * Increment 12 (D2, D3, D4, D5, D7, D8, Security Rulings 1–10) — Customer runner service
  * (`services.onboarding.runner`).
  *
- * Owner: integrations_engineer (`server/modules/onboarding/runner.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/runner.ts`).
  *
  * Security & correctness invariants:
  *  - Every runner mutation executes `identity.transitions.assertCurrentStepInTx(principal,

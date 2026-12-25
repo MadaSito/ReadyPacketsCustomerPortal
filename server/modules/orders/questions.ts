@@ -1,19 +1,25 @@
 /** D4: pinned-phase questions. The order-row lock serializes writes and progression across both features. */
 import { alias } from "drizzle-orm/mysql-core";
 import { and, asc, count, desc, eq, isNull, lt, notExists } from "drizzle-orm";
+import { MAX_STAGE_TEMPLATE_QUESTIONS, normalizePlainQuestionText } from "../../../shared/workflowStages.js";
 import { conflict, notFound, validation } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
-import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
+import type { AuditEmitter, Clock, DbOrTx, FieldCrypto, SessionPrincipal, Tx } from "../../core/types.js";
 import { users } from "../identity/schema.js";
-import { lockBlocks } from "./policy.js";
+import { lockBlocks, ORDER_NOT_FOUND } from "./policy.js";
 import { canCustomerAnswer, createPhaseWorkAccess, stageNotOpen, type PhaseRef, type QuestionsDeps } from "./questionsAccess.js";
 import { orderQuestionAnswers as answers, orderQuestions as questions } from "./questionsSchema.js";
+import { orderPhaseLocks, orders, orderStageProgress } from "./schema.js";
+import { stageIndexOfStatus, stageModelOf } from "./stageModel.js";
+import type { BoundWorkflow } from "./workflows.js";
+import { findState } from "./workflowTypes.js";
 
 export const MAX_STAGE_QUESTIONS = 40;
 export const MAX_ANSWER_VERSION = 1_000;
 export const MAX_QUESTION_PROMPT_LENGTH = 2_000;
 export const MAX_QUESTION_ANSWER_LENGTH = 8_000;
 const HISTORY_PAGE_SIZE = 10;
+const TEMPLATE_UNIQUE_INDEX = "order_questions_template_uq";
 type QuestionRef = PhaseRef & { questionId: string };
 const answerActor = alias(users, "question_answer_actor");
 const askActor = alias(users, "question_ask_actor");
@@ -24,12 +30,177 @@ export const promptAad = (id: string) => `order_questions.prompt:${id}`;
 export const answerAad = (id: string) => `order_question_answers.body:${id}`;
 
 export function normalizeQuestionText(text: string, field: "prompt" | "body") {
-  const cleaned = text.normalize("NFC").replace(/\r\n?/gu, "\n").trim();
   const max = field === "prompt" ? MAX_QUESTION_PROMPT_LENGTH : MAX_QUESTION_ANSWER_LENGTH;
-  if (cleaned.length < 1 || cleaned.length > max || /\p{Cc}/u.test(cleaned.replace(/[\n\t]/gu, ""))) {
+  const cleaned = normalizePlainQuestionText(text, max);
+  if (cleaned === null) {
     throw validation("QUESTION_TEXT_INVALID", `Enter between 1 and ${max.toLocaleString("en-US")} characters of plain text.`, { field });
   }
   return cleaned;
+}
+
+/**
+ * Increment 26 (L-26b, N-26f): returns true ONLY for MySQL duplicate-entry errors (errno 1062 / ER_DUP_ENTRY)
+ * naming the phase-template unique index `order_questions_template_uq`. Any other 1062 (such as `public_id`) or
+ * non-1062 database error returns false so the caller rethrows and rolls back the enclosing transaction.
+ */
+export function isTemplateDuplicateError(error: unknown): boolean {
+  const candidates: unknown[] = [error];
+  if (error && typeof error === "object" && "cause" in error) {
+    candidates.push((error as { cause?: unknown }).cause);
+  }
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const rec = candidate as { errno?: unknown; code?: unknown; sqlMessage?: unknown; message?: unknown };
+    const isDup = rec.errno === 1062 || rec.code === "ER_DUP_ENTRY";
+    if (!isDup) continue;
+    const msg = typeof rec.sqlMessage === "string" ? rec.sqlMessage : typeof rec.message === "string" ? rec.message : "";
+    if (msg.includes(TEMPLATE_UNIQUE_INDEX)) return true;
+  }
+  return false;
+}
+
+export interface ApplyPhaseTemplatesDeps {
+  crypto: FieldCrypto;
+  clock: Clock;
+  audit: AuditEmitter;
+}
+
+export type PhaseTemplatesTrigger = "create" | "import" | "transition" | "reopen" | "review";
+
+export interface ApplyPhaseTemplatesInput {
+  orderId: number;
+  orderPublicId: string;
+  bound: BoundWorkflow;
+  statusKey: string;
+  lockState: string;
+  /** Which runtime path triggered template application (recorded in audit attributes, N-26v). */
+  trigger: PhaseTemplatesTrigger;
+  /** True when the status is classified as canceled by `isCanceledStatus` (N-26t, N-26y; required at every call site). */
+  canceled: boolean;
+  /** Optional explicit stage key (used by in-place phase reopen). Defaults to the stage mapped to `statusKey`. */
+  stageKey?: string;
+}
+
+export interface ApplyPhaseTemplatesResult {
+  applied: number;
+  skipped: number;
+}
+
+/**
+ * Increment 26 (W4, L-26b, L-26f, N-26f, N-26j, N-26t, N-26u, N-26v, LD-26-1): single helper that materializes
+ * workflow-defined phase question templates into `order_questions` inside the caller's transaction.
+ *
+ * - Serializes concurrent template writes itself by locking the target `orders` row `FOR UPDATE` as its first
+ *   database statement after the pure early returns (re-locking a row the caller already holds is a no-op; a
+ *   missing order fails with `ORDER_NOT_FOUND` rather than returning silently).
+ * - Runs only for format-3 workflows (`!model.derived`) on unlocked orders (`lockState === "none"`),
+ *   in a non-terminal, non-canceled status (`statusDef.kind !== "terminal" && !input.canceled`),
+ *   on an unlocked phase in a working state (`"open"` or `"reopened"`).
+ * - Idempotent via `order_questions_template_uq`: existing rows (including withdrawn ones) are skipped by index name;
+ *   any other DB error propagates and aborts the transaction.
+ * - Emits one `order.questions.phase_applied` audit event when `applied > 0` and sends zero per-question notifications.
+ */
+export async function applyPhaseTemplatesInTx(
+  tx: Tx,
+  deps: ApplyPhaseTemplatesDeps,
+  input: ApplyPhaseTemplatesInput,
+): Promise<ApplyPhaseTemplatesResult> {
+  if (input.lockState !== "none") return { applied: 0, skipped: 0 };
+  if (input.canceled) return { applied: 0, skipped: 0 };
+  const model = stageModelOf(input.bound.definition);
+  if (model.derived) return { applied: 0, skipped: 0 };
+  const statusDef = findState(input.bound.definition, input.statusKey);
+  if (!statusDef || statusDef.kind === "terminal") {
+    return { applied: 0, skipped: 0 };
+  }
+  const toIndex = input.stageKey
+    ? model.stages.findIndex((candidate) => candidate.key === input.stageKey)
+    : stageIndexOfStatus(model, input.statusKey);
+  if (toIndex < 0) return { applied: 0, skipped: 0 };
+  const stage = model.stages[toIndex]!;
+  if (!stage.questions?.length) return { applied: 0, skipped: 0 };
+
+  // LD-26-1: enforce order-row serialization inside the helper itself so concurrent callers cannot deadlock on
+  // `order_questions_template_uq` gap locks; re-locking an already-held row in the same tx is a no-op.
+  const [lockedOrder] = await tx
+    .select({ id: orders.id })
+    .from(orders)
+    .where(eq(orders.id, input.orderId))
+    .limit(1)
+    .for("update");
+  if (!lockedOrder) throw ORDER_NOT_FOUND();
+
+  const [activeLock] = await tx
+    .select({ id: orderPhaseLocks.id })
+    .from(orderPhaseLocks)
+    .where(and(eq(orderPhaseLocks.orderId, input.orderId), eq(orderPhaseLocks.phaseKey, stage.key), eq(orderPhaseLocks.state, "locked")))
+    .limit(1);
+  if (activeLock) return { applied: 0, skipped: 0 };
+
+  const [progress] = await tx
+    .select({ state: orderStageProgress.state })
+    .from(orderStageProgress)
+    .where(
+      and(
+        eq(orderStageProgress.orderId, input.orderId),
+        eq(orderStageProgress.workflowVersionId, input.bound.versionId),
+        eq(orderStageProgress.stageKey, stage.key),
+      ),
+    )
+    .limit(1);
+  if (progress && progress.state !== "open" && progress.state !== "reopened") {
+    return { applied: 0, skipped: 0 };
+  }
+
+  let applied = 0;
+  let skipped = 0;
+  for (const template of stage.questions) {
+    const askedAt = deps.clock.now();
+    const questionId = ulid(askedAt.getTime());
+    try {
+      // N-26u: On MySQL / InnoDB, a duplicate-key error (errno 1062 / ER_DUP_ENTRY) rolls back only this single
+      // INSERT statement and leaves the enclosing transaction active and usable without needing a savepoint.
+      await tx.insert(questions).values({
+        publicId: questionId,
+        orderId: input.orderId,
+        workflowVersionId: input.bound.versionId,
+        stageKey: stage.key,
+        templateKey: template.key,
+        promptEnc: deps.crypto.encrypt(template.prompt, promptAad(questionId)),
+        required: template.required,
+        askedByUserId: null,
+        askedAt,
+      });
+      applied += 1;
+    } catch (error) {
+      if (isTemplateDuplicateError(error)) {
+        skipped += 1;
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  if (applied > 0) {
+    await deps.audit.record(
+      {
+        category: "business",
+        eventName: "order.questions.phase_applied",
+        action: "create",
+        outcome: "completed",
+        actor: { role: "system" },
+        resource: { type: "order", publicId: input.orderPublicId },
+        attributes: {
+          stage_key: stage.key,
+          workflow_version_number: input.bound.versionNumber,
+          trigger: input.trigger,
+        },
+        safeCounts: { applied, skipped },
+      },
+      tx,
+    );
+  }
+  return { applied, skipped };
 }
 
 const inPhase = (orderId: number, workflowVersionId: number, stageKey: string) =>
@@ -68,6 +239,7 @@ export function createQuestionsService(deps: QuestionsDeps) {
   async function listQuestions(db: DbOrTx, orderId: number, versionId: number, stageKey: string, staff: boolean) {
     return db.select({
       questionPublicId: questions.publicId, promptEnc: questions.promptEnc, required: questions.required,
+      templateKey: questions.templateKey, askedByUserId: questions.askedByUserId,
       askedAt: questions.askedAt, withdrawnAt: questions.withdrawnAt, askedByPublicId: askActor.publicId,
       withdrawnByPublicId: withdrawActor.publicId,
       answer: { publicId: answers.publicId, bodyEnc: answers.bodyEnc, version: answers.version, answeredAt: answers.answeredAt },
@@ -81,7 +253,7 @@ export function createQuestionsService(deps: QuestionsDeps) {
       .leftJoin(withdrawActor, eq(questions.withdrawnByUserId, withdrawActor.id))
       .leftJoin(answerActor, eq(answers.answeredByUserId, answerActor.id))
       .where(and(inPhase(orderId, versionId, stageKey), staff ? undefined : isNull(questions.withdrawnAt)))
-      .orderBy(asc(questions.id)).limit(MAX_STAGE_QUESTIONS);
+      .orderBy(asc(questions.id)).limit(MAX_STAGE_QUESTIONS + MAX_STAGE_TEMPLATE_QUESTIONS);
   }
   type ListedQuestion = Awaited<ReturnType<typeof listQuestions>>[number];
   function customerProjection(row: ListedQuestion) {
@@ -107,8 +279,16 @@ export function createQuestionsService(deps: QuestionsDeps) {
           canManage: stage.answersEnabled && stage.staffQuestionsWritable && !lockBlocks(view.lockState, true, "order"),
           questions: rows.map((row) => {
             const projection = customerProjection(row);
+            const askedBy = row.askedByUserId === null
+              ? ({ kind: "workflow" } as const)
+              : ({ kind: "staff", publicId: row.askedByPublicId } as const);
             return {
-              ...projection, askedByPublicId: row.askedByPublicId, withdrawnAt: row.withdrawnAt, withdrawnByPublicId: row.withdrawnByPublicId,
+              ...projection,
+              templateKey: row.templateKey,
+              askedBy,
+              askedByPublicId: row.askedByPublicId,
+              withdrawnAt: row.withdrawnAt,
+              withdrawnByPublicId: row.withdrawnByPublicId,
               latestAnswer: projection.latestAnswer ? { ...projection.latestAnswer, answeredByPublicId: row.answeredByPublicId } : null,
             };
           }),
@@ -120,8 +300,9 @@ export function createQuestionsService(deps: QuestionsDeps) {
       return deps.db.transaction(async (tx) => {
         const { view, stage } = await resolve(principal, input, "staff", tx, true);
         if (!stage.answersEnabled || !stage.staffQuestionsWritable) throw stageNotOpen();
+        // Increment 26 (L-26c): the 40-question cap applies only to staff ad-hoc questions (`template_key IS NULL`).
         const [total] = await tx.select({ count: count() }).from(questions)
-          .where(inPhase(view.id, view.workflowVersionId, input.stageKey));
+          .where(and(inPhase(view.id, view.workflowVersionId, input.stageKey), isNull(questions.templateKey)));
         if (!total || total.count >= MAX_STAGE_QUESTIONS) throw conflict("QUESTION_LIMIT_REACHED", "This phase has reached its question limit.");
         const askedAt = deps.clock.now();
         const questionId = ulid(askedAt.getTime());

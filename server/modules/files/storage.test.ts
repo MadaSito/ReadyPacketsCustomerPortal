@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { link, lstat, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdtemp, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -107,4 +107,56 @@ it("sweeps only upload-owned staging keys and associated abandoned partials", as
   expect(await storage.sweepStaging(new Date(Date.now() + 60_000))).toBe(2);
   expect(await storage.stat(uploaded)).toBeNull();
   expect(await storage.stat(portable)).not.toBeNull();
+});
+
+it("sweepNamespace (factory reset) stays inside the namespace it is given and refuses any other name", async () => {
+  for (const bad of ["", ".", "..", "/", "backups", "files/..", "files/x"]) {
+    await expect(storage.sweepNamespace(bad as "files", async () => false)).rejects.toMatchObject({ reasonCode: "INVALID_OBJECT_KEY" });
+  }
+  const gone = storage.newKey("files");
+  const kept = storage.newKey("files");
+  const other = storage.newKey("exports");
+  for (const key of [gone, kept, other]) await storage.put(key, Buffer.from("synthetic"));
+  // Entries the sweep must never follow or remove: a root-level file, a symlink to it, a hard link, a subdirectory.
+  await writeFile(join(storageDir, "outside.txt"), "outside", { mode: 0o600 });
+  const linkLeaf = storage.newKey("files").split("/")[1]!;
+  await symlink(join(storageDir, "outside.txt"), join(storageDir, "files", linkLeaf));
+  const hardLeaf = storage.newKey("files").split("/")[1]!;
+  await link(join(storageDir, "outside.txt"), join(storageDir, "files", hardLeaf));
+  const result = await storage.sweepNamespace("files", async (key) => key === kept);
+  expect(result).toMatchObject({ removed: 1, kept: 1, more: false });
+  expect(result.refused).toBeGreaterThanOrEqual(2);
+  expect(await storage.stat(gone)).toBeNull();
+  expect(await storage.stat(kept)).not.toBeNull();
+  expect(await storage.stat(other)).not.toBeNull();
+  expect((await lstat(join(storageDir, "outside.txt"))).isFile()).toBe(true);
+  expect((await readdir(join(storageDir, "files"))).sort()).toEqual([hardLeaf, linkLeaf, kept.split("/")[1]!].sort());
+});
+
+it("sweepNamespace resumes from a sorted cursor (each entry examined once, N-u) and keeps objects modified after the floor (N-v)", async () => {
+  const keys = Array.from({ length: 5 }, () => storage.newKey("files"));
+  const old = new Date(Date.now() - 60 * 60_000);
+  for (const key of keys) {
+    await storage.put(key, Buffer.from("synthetic"));
+    await utimes(join(storageDir, key), old, old);
+  }
+  const recent = storage.newKey("files");
+  await storage.put(recent, Buffer.from("written mid-run"));
+  const floor = new Date(Date.now() - 5 * 60_000);
+  const asked: string[] = [];
+  let after: string | undefined;
+  let removed = 0;
+  let kept = 0;
+  for (let i = 0; i < 10; i += 1) {
+    const result = await storage.sweepNamespace("files", async (key) => { asked.push(key); return false; }, { limit: 2, after, modifiedBefore: floor });
+    removed += result.removed;
+    kept += result.kept;
+    after = result.last ?? after;
+    if (!result.more) break;
+  }
+  expect(removed).toBe(5);
+  expect(kept).toBe(1);
+  expect(asked.sort()).toEqual([...keys, recent].sort()); // once each, never rescanned
+  expect(await storage.stat(recent)).not.toBeNull();
+  for (const key of keys) expect(await storage.stat(key)).toBeNull();
 });

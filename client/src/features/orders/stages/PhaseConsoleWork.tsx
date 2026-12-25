@@ -85,7 +85,13 @@ function StaffQuestion({ question, scope, canManage, refresh }: {
         <h4 ref={heading} id={questionLabelId} tabIndex={-1} className="min-w-0 flex-1 whitespace-pre-wrap break-words font-medium text-ink">{question.prompt}</h4>
         <Badge tone="neutral">{question.withdrawnAt ? "Withdrawn" : question.required ? "Required" : "Optional"}</Badge>
       </div>
-      <p className="text-sm text-muted">Asked <DateTime value={question.askedAt} />{question.withdrawnAt ? <> · Withdrawn <DateTime value={question.withdrawnAt} /></> : null}</p>
+      <p className="text-sm text-muted">
+        {(question as Question & { askedBy?: { kind: "workflow" } | { kind: "staff"; publicId: string | null } }).askedBy?.kind === "workflow" ? (
+          <>Workflow · </>
+        ) : null}
+        Asked <DateTime value={question.askedAt} />
+        {question.withdrawnAt ? <> · Withdrawn <DateTime value={question.withdrawnAt} /></> : null}
+      </p>
       {question.latestAnswer ? (
         <div className="min-w-0 rounded-[var(--radius-control)] bg-surface-sunken p-3">
           <p className="text-sm font-medium text-ink">Latest answer, version {question.latestAnswer.version} · <DateTime value={question.latestAnswer.answeredAt} /></p>

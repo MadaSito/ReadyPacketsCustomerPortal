@@ -1,5 +1,5 @@
 /**
- * Integrations module — tRPC router (mounted at `trpc.integrations.*`). Owner: integrations module engineer.
+ * Integrations module — tRPC router (mounted at `trpc.integrations.*`). Owner: integrations module maintainer.
  */
 import { z } from "zod";
 import { adminProcedure, publicProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";

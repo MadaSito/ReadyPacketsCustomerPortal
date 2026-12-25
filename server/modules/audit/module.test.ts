@@ -2,8 +2,8 @@
  * Audit center service tests on real MySQL with the REAL durable emitter (self-auditing is observable).
  * Synthetic identities only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { and, eq, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, desc, eq, sql } from "drizzle-orm";
 import type { Readable } from "node:stream";
 import { DomainError } from "../../core/errors.js";
 import type { AuditCategory, SessionPrincipal } from "../../core/types.js";
@@ -276,6 +276,54 @@ describe("audit center (real MySQL, real emitter)", () => {
       await mod.recordDownloadResult(admin, id, "completed");
       expect(await countEvents("audit.export.downloaded")).toBe(1);
       expect(await countEvents("audit.export.completed")).toBe(1);
+    });
+
+    it("N-P20: a completed export whose object is absent (restored from a backup) fails as unavailable, with no download attempt recorded", async () => {
+      await emit(2);
+      const { id } = await mod.requestExport(admin, { format: "jsonl", profile: "external", query: window() });
+      const [result] = await h.jobs.runAll("audit.export.generate");
+      expect(result).toMatchObject({ outcome: "completed" });
+      const [row] = await t.db.select().from(auditSchema.auditExports).where(eq(auditSchema.auditExports.publicId, id));
+      await h.deps.storage.delete(row!.objectKey!);
+      const attempts = await countEvents("audit.export.download_attempted");
+      const failedBefore = await countEvents("audit.export.downloaded");
+      const warn = vi.spyOn(h.deps.logger, "warn");
+      try {
+        const error = await mod.openExportDownload(admin, id).then(() => null, (e: unknown) => e);
+        expect(error).toBeInstanceOf(DomainError);
+        expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+        // LD-P2c: the cause is logged at warn with the export public id, never the object key.
+        expect(warn).toHaveBeenCalledWith("audit export bytes unavailable", {
+          export_id: id, reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE", cause: "Error",
+        });
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(row!.objectKey!);
+      } finally {
+        warn.mockRestore();
+      }
+      expect(await countEvents("audit.export.download_attempted")).toBe(attempts);
+      // ... and the failure is audited, as FILE_BYTES_UNAVAILABLE is.
+      expect(await countEvents("audit.export.downloaded")).toBe(failedBefore + 1);
+      const [failed] = await t.db.select().from(auditEvents).where(eq(auditEvents.eventName, "audit.export.downloaded")).orderBy(desc(auditEvents.id)).limit(1);
+      expect(failed).toMatchObject({ outcome: "failed", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+
+      // N-P30: when that failed-download audit write itself throws, it is logged with the reason code and the
+      // caller still gets the ORIGINAL unavailable error, never the audit error.
+      const original = h.deps.audit.record.bind(h.deps.audit);
+      const record = vi.spyOn(h.deps.audit, "record").mockImplementation(async (event, tx) => {
+        if (event.eventName === "audit.export.downloaded" && event.outcome === "failed") throw new Error("synthetic audit outage");
+        return original(event, tx);
+      });
+      const logged = vi.spyOn(h.deps.logger, "error");
+      try {
+        const error = await mod.openExportDownload(admin, id).then(() => null, (e: unknown) => e);
+        expect(error).toMatchObject({ code: "UNAVAILABLE", reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE" });
+        expect(logged).toHaveBeenCalledWith("audit export failed-download audit write failed", {
+          export_id: id, reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE", errorName: "Error",
+        });
+      } finally {
+        record.mockRestore();
+        logged.mockRestore();
+      }
     });
 
     it("cancels the job if the requester is no longer an active admin", async () => {

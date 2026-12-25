@@ -1,5 +1,5 @@
 /**
- * Trash participant port (Increment 09, Decision D2.5). Owner: recovery_ops_engineer.
+ * Trash participant port (Increment 09, Decision D2.5). Owner: recovery ops maintainer.
  * Shape fixed by docs/engineering/INCREMENT_09_CONTRACT.md; every module that holds data about an order or a
  * customer registers one participant from its `init()` through `services.trash.register(participant)`.
  */

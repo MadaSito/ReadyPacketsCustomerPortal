@@ -1,5 +1,5 @@
 /**
- * Community forum — service. Owner: audit_engineer (package M).
+ * Community forum — service. Owner: audit maintainer (package M).
  *
  * Zero-trust rules applied on every call:
  *  - the feature flag is read inside the transaction; when off, member procedures fail as NOT_FOUND;

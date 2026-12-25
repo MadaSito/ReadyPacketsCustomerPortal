@@ -1,6 +1,6 @@
 # Cart, Cart Suggestions & Discount Codes — Verification Record (Increments 04–07)
 
-Owner: `recovery_ops_engineer` (`server/modules/cart/**`, `client/src/features/cart/**`)
+Owner: recovery ops maintainer (`server/modules/cart/**`, `client/src/features/cart/**`)
 
 ## 1. Commands Executed & Verified on `feat/increment-07`
 

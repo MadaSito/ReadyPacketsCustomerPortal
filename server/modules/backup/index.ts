@@ -1,7 +1,8 @@
 /**
  * Backup & disaster-recovery module — public service surface and factory.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  */
+import { assertFactoryResetNotHeld, factoryResetInProgress, heldRun, retryOnDeadlock } from "../factoryReset/gate.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -20,7 +21,14 @@ import { isFlagEnabled, readSetting, writeSetting } from "../platform/index.js";
 import { assertBackupActorInTx, assertBackupPrincipalPrecheck } from "./actorGuard.js";
 import { createBackupConfigImportHook } from "./configImportHook.js";
 import { registerConfigImportHook } from "../platform/configImportHooks.js";
-import { createBackupBundleStream, readAndValidateBackupBundle, sealManifest, type BundleObjectSource } from "./bundle.js";
+import {
+  BACKUP_MANIFEST_V2,
+  type BackupManifestVersion,
+  createBackupBundleStream,
+  readAndValidateBackupBundle,
+  sealManifest,
+  type BundleObjectSource,
+} from "./bundle.js";
 import { reconcileAndVerifyIsolatedRestore } from "./continuity.js";
 import { decryptBackupStream, encryptBackupStream } from "./crypto.js";
 import { requireBackupKeyring, resolveBackupKeyring, type BackupKeySourceOptions } from "./keys.js";
@@ -34,6 +42,8 @@ import {
 } from "./mysqlCli.js";
 import {
   executeIsolatedCliRestore,
+  knowledgeWarningAttributes,
+  knowledgeWarningCounts,
   reserveIsolatedStorageDirectory,
   type IsolatedRestoreExecutionResult,
 } from "./offlineRestore.js";
@@ -53,6 +63,7 @@ import {
   type OffHostCopyStatus,
   type StoredContinuityReport,
   type StoredIntegrityReport,
+  ARCHIVE_MISSING_KNOWLEDGE_OBJECTS,
 } from "./schema.js";
 import {
   BACKUP_OFFHOST_ENABLED,
@@ -82,6 +93,15 @@ import {
   type RemoteCopyJobPayload,
   type UpdateOffsiteBackupConfigInput,
 } from "./offsite.js";
+import { auditEvents } from "../audit/schema.js";
+import {
+  StorageFindingsError,
+  storageFindingsAuditAttributes,
+  storageFindingsAuditCounts,
+  createStorageFindingsCollector,
+  storageFindingsFromAudit,
+  type BackupStorageFindingsView,
+} from "./storageFindings.js";
 
 export {
   BACKUP_JOB_REMOTE_COPY,
@@ -186,6 +206,13 @@ export interface BackupModuleOptions extends BackupKeySourceOptions {
   databaseUrlOverride?: string;
   /** Optional dedicated scratch/recovery MySQL URL (`RP_RECOVERY_DATABASE_URL`) for isolated scratch verification & CLI drills. */
   recoveryDatabaseUrlOverride?: string;
+  /**
+   * Unit tests only (M-P16): override what the archive writer emits so the reader's compatibility paths run against
+   * real archives. `{ manifestVersion: "rp.backup.manifest/1", collectKnowledgeAttachments: false }` is exactly the
+   * pre-M-P16 writer; the other combinations are archives no released writer produces. Never set in the application
+   * container or the backup CLI; `createBackupModule` refuses it in production (LD-P2b).
+   */
+  writerInTestOnly?: { manifestVersion: BackupManifestVersion; collectKnowledgeAttachments: boolean };
 }
 
 export interface BackupModule extends ModuleLifecycle {
@@ -208,11 +235,28 @@ export interface BackupModule extends ModuleLifecycle {
     restores: RestoreDrillSummary[];
     holds: BackupLegalHoldView[];
     remoteCopies: readonly BackupRemoteCopySummary[];
+    /** LD-P4a: for a backup refused by MISSING_/CORRUPTED_STORAGE_OBJECT, the tables and counts it reported. */
+    storageFindings: BackupStorageFindingsView | null;
   }>;
   enqueueBackup(
     principal: SessionPrincipal,
     input?: { trigger?: "manual" | "pre_upgrade" },
   ): Promise<{ backupPublicId: string; jobId: string }>;
+  /**
+   * Increment 25 (D12, option ii): the factory-reset runner's only entry point into this module. Named and single
+   * purpose, not a flag: it acts only while the run `runPublicId` is `running` at stage `backups` and the caller's
+   * fence (run id, fencing token, lease owner) still holds. It deletes the local archive objects in two phases
+   * (intent, unlink, clear `storage_key`), as retention does. A held archive refuses the whole call. Off-host copies
+   * are not touched. No backup is taken.
+   */
+  readonly factoryReset: {
+    deleteLocalArchives(input: {
+      runPublicId: string;
+      stage: "backups";
+      assertFence: (tx: Tx) => Promise<void>;
+      limit?: number;
+    }): Promise<{ removed: number; failed: number; done: boolean }>;
+  };
   runBackupDirect(options?: {
     trigger?: BackupTrigger;
     actorUserId?: number | null;
@@ -295,6 +339,12 @@ export interface BackupModule extends ModuleLifecycle {
   ): Promise<boolean>;
 }
 
+/**
+ * Q25-1: the files module's `backupFiles` pages are bounded by its `boundedLimit` rule (1 to 100 per page, refused
+ * with INVALID_FILE_LIMIT above that; files/index.ts). Backup asks for exactly that maximum and follows the cursor.
+ */
+export const BACKUP_FILES_PAGE_LIMIT = 100;
+
 interface FilesBackupCollectorLike {
   backupFiles(
     tx: Tx,
@@ -325,11 +375,18 @@ function decodeCursor(cursor: string): { createdAt: Date; id: number } {
   }
 }
 
+/** Increment 25 (N-25p): unlinks between two fence re-checks in deleteLocalArchives. */
+export const ARCHIVE_UNLINK_BATCH = 25;
+
 export function expectedRestoreConfirmationText(backupPublicId: string, targetDatabaseName: string): string {
   return `RESTORE ${backupPublicId} TO ${targetDatabaseName}`;
 }
 
 export function createBackupModule(deps: ModuleDeps, options: BackupModuleOptions = {}): BackupModule {
+  // LD-P2b: the test-only writer can produce an archive that skips knowledge attachments; never in production.
+  if (options.writerInTestOnly && (deps.config.deploymentProfile === "production" || deps.config.nodeEnv === "production")) {
+    throw new DomainError("FORBIDDEN", "BACKUP_TEST_WRITER_FORBIDDEN", "The test-only backup writer is not available in production.");
+  }
   // Increment 24 (C10.2): configuration import writes the off-site policy only through this hook.
   registerConfigImportHook(createBackupConfigImportHook(deps));
   const effectiveDatabaseUrl = () => options.databaseUrlOverride ?? deps.config.databaseUrl;
@@ -358,6 +415,29 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       map.set(r.backupId, Number(r.cnt));
     }
     return map;
+  }
+
+  /**
+   * LD-P4a: the admin detail of a backup refused because referenced objects are missing or altered shows the tables
+   * and counts its `backup.archive.failed` event recorded (the archive row holds only the reason code).
+   */
+  async function loadStorageFindings(row: typeof backupArchives.$inferSelect): Promise<BackupStorageFindingsView | null> {
+    if (row.state !== "failed" || (row.reasonCode !== "MISSING_STORAGE_OBJECT" && row.reasonCode !== "CORRUPTED_STORAGE_OBJECT")) {
+      return null;
+    }
+    const conditions = [
+      eq(auditEvents.eventName, "backup.archive.failed"),
+      eq(auditEvents.resourceType, "backup_archive"),
+      eq(auditEvents.resourcePublicId, row.publicId),
+    ];
+    if (row.correlationId) conditions.push(eq(auditEvents.correlationId, row.correlationId));
+    const [event] = await deps.db
+      .select({ safeCounts: auditEvents.safeCounts, attributes: auditEvents.attributes })
+      .from(auditEvents)
+      .where(and(...conditions))
+      .orderBy(desc(auditEvents.occurredAt), desc(auditEvents.id))
+      .limit(1);
+    return event ? storageFindingsFromAudit(event.safeCounts, event.attributes) : null;
   }
 
   async function computeLastKnownGoodId(tx?: Tx): Promise<string | null> {
@@ -481,6 +561,26 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           }
         }
 
+        // M-P16 (LD-P1): every knowledge article attachment row, soft-deleted included. Soft-delete keeps the object
+        // and there is no purge, so every row's object must still exist after a restore.
+        if (existingTables.has("knowledge_article_attachments") && (options.writerInTestOnly?.collectKnowledgeAttachments ?? true)) {
+          const [kRows] = await conn.query(
+            "SELECT `public_id` AS publicId, `storage_key` AS storageKey, `byte_size` AS byteSize, `sha256` FROM `knowledge_article_attachments` ORDER BY `id` ASC",
+          );
+          for (const r of kRows as { publicId: string; storageKey: string; byteSize: number; sha256: string }[]) {
+            if (!collected.has(r.storageKey)) {
+              collected.set(r.storageKey, {
+                storageKey: r.storageKey,
+                expectedSize: Number(r.byteSize),
+                expectedSha256: String(r.sha256),
+                sourceTable: "knowledge_article_attachments",
+                recordPublicId: String(r.publicId),
+                open: () => deps.storage.get(r.storageKey),
+              });
+            }
+          }
+        }
+
         if (existingTables.has("platform_presentation_images")) {
           const [imgRows] = await conn.query(
             "SELECT `public_id` AS publicId, `storage_key` AS storageKey, `byte_size` AS byteSize, `sha256` FROM `platform_presentation_images` WHERE `deleted_at` IS NULL ORDER BY `id` ASC",
@@ -505,13 +605,14 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       await conn.end().catch(() => {});
     }
 
-    // Also include any custom files collector registered in unit harnesses
+    // Also walk the files module's own backup traversal when it is registered (the application container does; the
+    // backup CLI runtime does not). Q25-1: pages of BACKUP_FILES_PAGE_LIMIT, the files module's maximum.
     const filesMod = deps.services.files as unknown as Partial<FilesBackupCollectorLike> | undefined;
     if (filesMod && typeof filesMod.backupFiles === "function") {
       let cursor: string | undefined;
       while (true) {
         const page = await deps.db.transaction((tx) =>
-          filesMod.backupFiles!(tx, { ...(cursor ? { after: cursor } : {}), limit: 250 }),
+          filesMod.backupFiles!(tx, { ...(cursor ? { after: cursor } : {}), limit: BACKUP_FILES_PAGE_LIMIT }),
         );
         for (const item of page.items) {
           if (!collected.has(item.storageKey)) {
@@ -530,23 +631,34 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       }
     }
 
-    // Pre-verify every referenced object exists and matches its recorded digest before sealing archive stream
+    // Pre-verify every referenced object exists and matches its recorded digest before sealing archive stream.
+    // LD-P4a: every object is checked and all findings are reported at once (counts per source table, the first few
+    // record public ids, the runbook), never the storage key or file name. Any stat error other than "not found"
+    // propagates unchanged: it is never counted as an absent object.
+    // Item 7: counts per table plus the first few examples, never one entry per bad object.
+    const findings = createStorageFindingsCollector();
     for (const item of collected.values()) {
       const stat = await deps.storage.stat(item.storageKey);
+      findings.checked();
       if (!stat) {
-        throw new DomainError(
-          "UNAVAILABLE",
-          "MISSING_STORAGE_OBJECT",
-          "A private storage object referenced by the database is missing on disk; backup refused to prevent silent partial evidence.",
-        );
+        findings.add({ kind: "missing", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
+      } else if (stat.size !== item.expectedSize || stat.sha256 !== item.expectedSha256) {
+        findings.add({ kind: "corrupted", sourceTable: item.sourceTable, recordPublicId: item.recordPublicId ?? "unknown" });
       }
-      if (stat.size !== item.expectedSize || stat.sha256 !== item.expectedSha256) {
-        throw new DomainError(
-          "UNAVAILABLE",
-          "CORRUPTED_STORAGE_OBJECT",
-          "A private storage object digest did not match its database record; backup refused.",
-        );
-      }
+    }
+    const findingsSummary = findings.summary();
+    if (findingsSummary) {
+      deps.logger.warn("backup refused: referenced private objects are missing or altered", {
+        reason_code: findingsSummary.reasonCode,
+        objects_missing: findingsSummary.missing,
+        objects_altered: findingsSummary.corrupted,
+        storage_tables: findingsSummary.tables.map((t) => `${t.table}:${String(t.missing)}:${String(t.corrupted)}`).join(","),
+        storage_records: findingsSummary.examples.join(","),
+        storage_records_more: findingsSummary.examplesMore,
+        storage_all_absent: findingsSummary.allAbsent,
+        runbook: findingsSummary.runbook,
+      });
+      throw new StorageFindingsError(findingsSummary);
     }
 
     return {
@@ -566,6 +678,8 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     } = {},
   ): Promise<BackupArchiveSummary> {
     const now = deps.clock.now();
+    // Increment 25 (D10.4, D12): no backup starts while a factory reset holds the gate.
+    await assertFactoryResetNotHeld(deps.db, now);
     const trigger = runOpts.trigger ?? "manual";
     const correlationId = runOpts.correlationId ?? getRequestContext()?.correlationId ?? ulid(now.getTime());
     const archivePublicId = runOpts.backupPublicId ?? ulid(now.getTime());
@@ -625,7 +739,10 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     const activeKey = keyring.keys.get(keyring.currentKeyId)!;
 
     // Ensure `backup_archives` row exists in `running` state BEFORE snapshot, fenced inside tx!
-    await deps.db.transaction(async (tx) => {
+    let heldByReset = false;
+    // N-25n: a deadlock with a confirming reset (D12) retries this whole transaction, then a retryable CONFLICT.
+    await retryOnDeadlock(() => deps.db.transaction(async (tx) => {
+      heldByReset = false;
       await runOpts.assertFence?.(tx);
       const [existing] = await tx
         .select({ id: backupArchives.id })
@@ -658,7 +775,20 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           updatedAt: now,
         });
       }
-    });
+      // Increment 25 (D12): decided again after the running row exists, with a locking read. A reset confirmed in
+      // between is seen here; a confirm after this commit sees this running row (its BACKUP_RUNNING locking read).
+      if (await heldRun(tx, deps.clock.now(), "share")) {
+        // N-25o: marked failed in the same transaction, so no `running` row can outlive this refusal.
+        heldByReset = true;
+        await tx.update(backupArchives).set({
+          state: "failed", reasonCode: "FACTORY_RESET_IN_PROGRESS", completedAt: deps.clock.now(), updatedAt: deps.clock.now(),
+        }).where(and(eq(backupArchives.publicId, archivePublicId), eq(backupArchives.state, "running")));
+      }
+    }), "BACKUP_BUSY");
+    if (heldByReset) {
+      deps.logger.warn("A factory reset is in progress; backup skipped.", { backupPublicId: archivePublicId });
+      throw factoryResetInProgress();
+    }
 
     // Unique per-attempt storage key so concurrent or retried workers never overwrite one another's object!
     const storageKey = deps.storage.newKey("backups");
@@ -706,7 +836,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
         }),
         buildManifest: (facts) => {
           const manifest = sealManifest({
-            manifestVersion: "rp.backup.manifest/1",
+            manifestVersion: options.writerInTestOnly?.manifestVersion ?? BACKUP_MANIFEST_V2,
             backupPublicId: archivePublicId,
             installationId: deps.config.installationId,
             releaseRef: deps.config.releaseRef,
@@ -901,7 +1031,11 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
               actor: runOpts.actorUserId ? { userId: runOpts.actorUserId, role: "admin" } : { role: "system" },
               resource: { type: "backup_archive", publicId: archivePublicId },
               correlationId,
-              attributes: { trigger },
+              ...(error instanceof StorageFindingsError ? { safeCounts: storageFindingsAuditCounts(error.summary) } : {}),
+              attributes: {
+                trigger,
+                ...(error instanceof StorageFindingsError ? storageFindingsAuditAttributes(error.summary) : {}),
+              },
             },
             tx,
           );
@@ -975,6 +1109,8 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
       // Optional isolated scratch-target restore + continuity + semantic integrity check when dedicated scratch
       // recovery credentials (`RP_RECOVERY_DATABASE_URL(_FILE)`) are configured!
       let verificationScope: "byte_and_manifest" | "scratch_restore_verified" = "byte_and_manifest";
+      // M-P16: the `/1` knowledge warning from the scratch restore (non-blocking; never set for a `/2` archive).
+      let knowledgeIntegrity: StoredIntegrityReport | null = null;
       const scratchRecoveryUrl = configuredScratchRecoveryUrl();
       if (scratchRecoveryUrl) {
         const scratchDbName = `rp_vfy_${verificationPublicId.slice(-16).toLowerCase()}`;
@@ -1031,6 +1167,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
             );
           }
           verificationScope = "scratch_restore_verified";
+          knowledgeIntegrity = integrity;
         } finally {
           if (reservedScratchDb) {
             const cleanupConn = await openValidatedMysqlConnection(scratchRecoveryUrl, { withoutDatabase: true }).catch(
@@ -1060,7 +1197,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           publicId: verificationPublicId,
           backupId: archive.id,
           state: "completed",
-          reasonCode: null,
+          reasonCode: knowledgeWarningAttributes(knowledgeIntegrity).warning ? ARCHIVE_MISSING_KNOWLEDGE_OBJECTS : null,
           authenticatedBytes: decStats.authenticatedBytes,
           chunksVerified: decStats.chunksVerified,
           sqlSha256Matched: true,
@@ -1097,10 +1234,12 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
               authenticated_bytes: decStats.authenticatedBytes,
               chunks: decStats.chunksVerified,
               objects: parsedBundle.objectsRead.size,
+              ...knowledgeWarningCounts(knowledgeIntegrity),
             },
             attributes: {
               key_readiness: keyReadiness,
               verification_scope: verificationScope,
+              ...knowledgeWarningAttributes(knowledgeIntegrity),
             },
           },
           tx,
@@ -2019,6 +2158,7 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
           releasedAt: hold.releasedAt,
         })),
         remoteCopies,
+        storageFindings: await loadStorageFindings(row),
       };
     },
 
@@ -2096,6 +2236,64 @@ export function createBackupModule(deps: ModuleDeps, options: BackupModuleOption
     },
 
     runBackupDirect,
+
+    factoryReset: {
+      async deleteLocalArchives(input) {
+        if (input.stage !== "backups") throw new DomainError("CONFLICT", "INVALID_STATE", "Not at the backups stage.");
+        const limit = Math.min(Math.max(input.limit ?? 50, 1), 200);
+        const assertRun = async (tx: Tx) => {
+          const [run] = (await tx.execute(sql`SELECT state, stage FROM factory_reset_runs
+            WHERE public_id = ${input.runPublicId} AND active_slot = 1 FOR SHARE`) as unknown as [{ state: string; stage: string | null }[]])[0];
+          if (!run || run.state !== "running" || run.stage !== "backups") {
+            throw new DomainError("CONFLICT", "INVALID_STATE", "The factory reset is not at the backups stage.");
+          }
+          await input.assertFence(tx);
+        };
+        // Phase 1: intent, under the fence. A held archive refuses (precondition BACKUP_HELD, re-checked here).
+        const targets = await deps.db.transaction(async (tx) => {
+          await assertRun(tx);
+          const [held] = (await tx.execute(sql`SELECT COUNT(*) AS n FROM backup_legal_holds h
+            WHERE h.released_at IS NULL`) as unknown as [{ n: unknown }[]])[0];
+          if (Number(held?.n ?? 0) > 0) throw new DomainError("CONFLICT", "BACKUP_HELD", "A backup is under a legal hold.");
+          const rowsToDelete = await tx.select({ id: backupArchives.id, publicId: backupArchives.publicId, storageKey: backupArchives.storageKey })
+            .from(backupArchives).where(sql`${backupArchives.storageKey} IS NOT NULL`).orderBy(backupArchives.id).limit(limit).for("update");
+          if (rowsToDelete.length > 0) {
+            await tx.update(backupArchives).set({ reasonCode: "FACTORY_RESET_PURGE_PENDING", updatedAt: deps.clock.now() })
+              .where(inArray(backupArchives.id, rowsToDelete.map((r) => r.id)));
+          }
+          return rowsToDelete;
+        });
+        // Phase 2: unlink outside the transaction; a failed unlink keeps the key for a retry. N-25p: the run row and
+        // the fence are checked again before each batch of unlinks, so a host abandon or a lease takeover between
+        // phases stops the deletion at the next batch. A missing object (ENOENT) counts as deleted (storage.delete).
+        const succeeded: number[] = [];
+        let failed = 0;
+        for (const [index, target] of targets.entries()) {
+          if (index % ARCHIVE_UNLINK_BATCH === 0) await deps.db.transaction(assertRun);
+          try {
+            if (target.storageKey) await deps.storage.delete(target.storageKey);
+            succeeded.push(target.id);
+          } catch {
+            failed += 1;
+          }
+        }
+        // Phase 3: clear the keys of unlinked objects, under the fence again.
+        if (succeeded.length > 0) {
+          await deps.db.transaction(async (tx) => {
+            await assertRun(tx);
+            const t = deps.clock.now();
+            await tx.update(backupArchives).set({ storageKey: null, purgedAt: t, reasonCode: "FACTORY_RESET_PURGED", updatedAt: t })
+              .where(inArray(backupArchives.id, succeeded));
+          });
+        }
+        if (failed > 0) {
+          // L-25af: the caller counts the archives this call did purge (details.removed) before the step fails.
+          throw new DomainError("UNAVAILABLE", "BACKUP_DELETE_PARTIAL", "Some backup files could not be deleted; the next step retries.",
+            { removed: succeeded.length, failed });
+        }
+        return { removed: succeeded.length, failed, done: targets.length < limit };
+      },
+    },
 
     async verifyBackup(principal, backupPublicId) {
       assertBackupPrincipalPrecheck(principal, "backup.verify", deps.clock.now());

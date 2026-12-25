@@ -1,6 +1,6 @@
 /**
- * Public bootstrap + client feature switches (increment 04, package J). Owner: platform_engineer (new file in
- * @/lib by agreement with ui_foundation_engineer).
+ * Public bootstrap + client feature switches (increment 04, package J). Owner: platform maintainer (new file in
+ * @/lib by agreement with UI foundation maintainer).
  *
  * One public query (`platform.bootstrap`) returns the on/off state of flags their owners marked
  * `clientVisible`, plus the consent configuration. Hiding navigation is UX only: every server procedure

@@ -1,6 +1,6 @@
 /**
  * Trash retention clean-up settings (Increment 09, Decision D2.4 & D2.8).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Keys follow `SETTING_KEY_PATTERN` (`lowercase.snake_case`), default to automatic clean-up ON at 30 days
  * for both orders and customers (`1..3650`), and set `ownerWriteOnly: true` (`exportable: false`) so generic

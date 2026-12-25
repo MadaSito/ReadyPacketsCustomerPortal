@@ -1,6 +1,6 @@
 /**
- * Cookie-consent store (increment 04, package J). Owner: platform_engineer (new file in @/lib by agreement
- * with ui_foundation_engineer).
+ * Cookie-consent store (increment 04, package J). Owner: platform maintainer (new file in @/lib by agreement
+ * with UI foundation maintainer).
  *
  * The single client authority for "may this optional tool run?". Nothing optional runs until a choice is
  * made: `has()` is false for every optional category until the feature is on AND a choice exists for the
@@ -70,7 +70,7 @@ const openListeners = new Set<() => void>();
 function storageAvailable(): Storage | null {
   if (RUNTIME.preview || typeof window === "undefined") return null;
   try {
-    // eslint-disable-next-line no-restricted-properties -- stores only the cookie choice (random id, flags, policy version, time): strictly necessary to honour it; no session material. Approved by /root.
+    // eslint-disable-next-line no-restricted-properties -- stores only the cookie choice (random id, flags, policy version, time): strictly necessary to honour it; no session material. Approved by the lead.
     return window.localStorage;
   } catch {
     return null;
@@ -203,7 +203,7 @@ export function removeVendorData(category: "analytics" | "session_replay"): void
 
 function safeSession(): Storage | null {
   try {
-    // eslint-disable-next-line no-restricted-properties -- sessionStorage is only read to REMOVE withdrawn vendor keys; nothing is written. Approved by /root.
+    // eslint-disable-next-line no-restricted-properties -- sessionStorage is only read to REMOVE withdrawn vendor keys; nothing is written. Approved by the lead.
     return typeof window === "undefined" ? null : window.sessionStorage;
   } catch {
     return null;

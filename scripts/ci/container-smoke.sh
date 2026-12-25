@@ -135,6 +135,7 @@ for service in web worker; do
     if docker inspect -f '{{json .Config.Env}}' "$container" | grep -Eq 'mysql://|PASSWORD=|KEYRING=|_KEY='; then
         fail "$service has a secret in its environment"
     fi
+    expect "$service installation kind" "$(docker exec "$container" printenv RP_INSTALL_KIND)" docker
     expect "$service published ports" "$(docker port "$container")" ""
 done
 expect "database published ports" "$(docker port readypackets-db-1)" ""

@@ -1,6 +1,6 @@
 # Knowledge Base & Help Centre — API (Package F, Increment 04)
 
-Owner: `engagement_engineer` (`server/modules/knowledge/**`, `client/src/features/knowledge/**`).
+Owner: engagement maintainer (`server/modules/knowledge/**`, `client/src/features/knowledge/**`).
 
 Decision 7 & §2.F apply:
 - **Ships disabled** (`feature.knowledge = false` by default). Enabling or disabling requires `platform.settings.manage` (administrator + fresh MFA step-up + in-transaction actor guard) and is durably audited (`knowledge.settings.updated`).
@@ -10,7 +10,7 @@ Decision 7 & §2.F apply:
 
 ---
 
-## 1. Exports (for `/root` to mount)
+## 1. Exports (for the lead to mount)
 
 | Where | Export | Mount Target |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ Decision 7 & §2.F apply:
 
 ### 2.4 Attachments via `files` (`server/modules/knowledge/http.ts`)
 - `POST /api/knowledge/articles/:articlePublicId/attachments` (full session + CSRF + `knowledge.manage`): streams multipart `files` through `services.files.stageUpload` (magic-byte classification, AV scan, `FileRules` limits) and commits immutable objects under `files/<32hex>`.
-- `POST /api/knowledge/attachments/download` (full session + CSRF): redeems a single-use 60-second SHA-256 hashed ticket issued by `trpc.knowledge.attachments.issueDownloadTicket` via `sendPrivateDownload`.
+- `POST /api/knowledge/attachments/download` (full session + CSRF): redeems a single-use 60-second SHA-256 hashed ticket issued by `trpc.knowledge.attachments.issueDownloadTicket` via `sendPrivateDownload`. The file is opened before the `knowledge.attachment.downloaded` audit is written. If the attachment row has no file (for example after restoring a backup made before attachments were backed up, M-P16), the call fails with `UNAVAILABLE` / `ATTACHMENT_BYTES_UNAVAILABLE` (503). No "completed" download audit is written. Because the transaction rolls back, the ticket is not spent; a `knowledge.attachment.downloaded` event with outcome `failed` and reason `ATTACHMENT_BYTES_UNAVAILABLE` (attachment public id and `article_public_id` only, no storage key or file name) is then recorded outside it, as the files module does for `FILE_BYTES_UNAVAILABLE` (LD-P3). Any storage read failure (not only a missing file) maps to this error, and its cause is logged at warn with the attachment public id and the Node error code only (never the storage key); the logger adds the request correlation.
 
 ---
 

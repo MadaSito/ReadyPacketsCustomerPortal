@@ -1,6 +1,6 @@
 /**
  * Increment 12 D7: every customer-facing text of the welcome wizard runner and the signed-out page, in one place
- * so docs (platform_engineer) and tests quote the same words. Plain words; no internal codes.
+ * so docs (platform maintainer) and tests quote the same words. Plain words; no internal codes.
  */
 export const WELCOME_COPY = {
   routeTitle: "Welcome",

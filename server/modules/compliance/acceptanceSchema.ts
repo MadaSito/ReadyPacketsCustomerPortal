@@ -1,6 +1,6 @@
 /**
- * Order policy acceptance evidence (increment 04 part B, package V, ADR 0039). Owner: identity_engineer
- * (inside the compliance module, module owner compliance_engineer).
+ * Order policy acceptance evidence (increment 04 part B, package V, ADR 0039). Owner: identity maintainer
+ * (inside the compliance module, module owner compliance maintainer).
  *
  * APPEND-ONLY: the service inserts rows and never updates or deletes them (no updated_at / version).
  * One row per (order, acting user, policy version, gate, pinned workflow version). The row binds the exact text shown (SHA-256 of

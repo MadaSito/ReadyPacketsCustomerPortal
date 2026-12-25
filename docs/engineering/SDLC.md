@@ -146,12 +146,33 @@ A change is done when:
 | `.github/workflows/ci.yml` | push to `main`, pull requests, manual | frozen install; TypeScript 7 typecheck; ESLint; node and jsdom tests against a MySQL 8.4 service; standard and preview builds; migration drift (`db:generate` must not change `migrations/`); portable golden fixture and JSON Schemas regenerate byte-identically and verify with the standalone CLI |
 | `.github/workflows/security.yml` | push to `main`, pull requests, weekly, manual | CodeQL (`security-extended`); dependency review (PRs, fail on high); `pnpm audit --prod` (fail on high); gitleaks over full history; CycloneDX SBOM artifact (non-PR runs) |
 | `.github/workflows/native-install.yml` | push to `main`, pull requests, manual | prepares disposable Ubuntu 26.04 amd64/arm64 runners; exercises first install, repeat install, host validation and self-signed TLS; a separate local Pebble ACME job exercises certificate issuance, renewal and switching modes. Verification uses synthetic data and masks the temporary admin password in CI output. It does not exercise the live Let's Encrypt service. |
+| `.github/workflows/ci-preflight-retry.yml` | a native-install run on this repository ends in failure (attempt 1 only) | re-runs, once, jobs whose pre-flight port check refused the runner (see the note on pre-flight refusals below) |
 
-Workflows use `contents: read` by default (CodeQL additionally `security-events: write`), never persist
+Workflows use `contents: read` by default (CodeQL additionally `security-events: write`; the pre-flight retry
+workflow has only `actions: write` and no checkout), never persist
 checkout credentials and need no repository secrets.
 
 Notes on how the checks behave on this repository:
 
+- **Pre-flight refusals.** Some hosted runners hold port 443 on a loopback address with their own
+  outbound-proxy. `scripts/ci/runner-port-check.sh` then stops the job with exit 75 and prints a fixed marker
+  line. `ci-preflight-retry.yml` treats a failed job as eligible only when the failed step is the pre-flight
+  step, every earlier step succeeded, every later step (apart from diagnostics and cleanup) was skipped, the
+  complete log has the marker line and the run is on attempt 1. If every failed job is eligible, the failed jobs
+  are re-run once on fresh runners; if any failure is not eligible, only the first eligible job is re-run and
+  the rest stay red. GitHub's re-run endpoints also re-run any job that depends on a re-run job;
+  native-install has no dependent jobs today (no `needs:`), and a unit test fails if one is added. A missing or
+  incomplete log means no re-run. The decision is
+  `scripts/ci/preflight-retry-decide.mjs`, with unit tests. Forks and Dependabot runs are skipped. The token
+  can only manage Actions runs; no code is checked out. Any other failure, and a second refusal, is handled by
+  hand. Results then name the attempt, for example "green on attempt 2 after pre-flight refusal on attempt 1
+  (log saved)"; the attempt-1 log stays on GitHub and is saved as before. The first live refusal (PR #105,
+  2026-12-24) was not re-run because the log fetch failed (`gh api` will not write a response with terminal escape
+  sequences, which job logs contain, so the missing log failed closed); the fetch now passes
+  `--allow-escape-sequences`, and `scripts/ci/preflight-retry-offline.mjs` runs the step's own run block offline from
+  saved inputs with a default-deny `gh` stub that never calls GitHub, because the checks before merge had not used the
+  workflow's own fetch command. Attempt 2 of that run was caused by an earlier replay tool (a wrapper around the real
+  gh, which the shell environment put behind the real gh on PATH) and is recorded as operator-caused, not as a retry.
 - **MySQL client tools.** The test job installs the Oracle MySQL 8.4 client from the vendor APT repository
   (signing key fingerprint checked before it is trusted), because the backup module calls `mysqldump` /
   `mysql` 8.4 and the hosted runner image ships 8.0. This mirrors the install requirement in

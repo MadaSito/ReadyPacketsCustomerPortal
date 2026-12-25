@@ -1,7 +1,7 @@
 /**
  * automations feature — editor draft model and pure helpers.
- * Owner: siem_engineer (Increment 07 Package G client).
- * Server contract: server/modules/automations/contracts.ts (engagement_engineer). The server re-validates everything;
+ * Owner: SIEM maintainer (Increment 07 Package G client).
+ * Server contract: server/modules/automations/contracts.ts (engagement maintainer). The server re-validates everything;
  * these checks give immediate, field-level feedback.
  *
  * One draft is edited by both the wizard and the canvas; the canvas is a projection of the same data

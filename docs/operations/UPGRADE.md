@@ -179,6 +179,7 @@ the table below.
 | `Usage:` text, then the prompt returns (exit code 64; `echo $?` prints `64`) | No commit was passed to `deploy/upgrade.sh`, usually because `TARGET_SHA` was empty. Nothing was changed. | Set `TARGET_SHA` with `sudo git` as in step 4, check that `printf` prints 40 characters, and run the upgrader again. |
 | `there are N unresolved 'unknown' job attempt(s) in job_runs; reconcile them in Administration -> Jobs (/admin/jobs) before upgrading`, followed (from increment 20) by one indented line per job type, for example `audit.chain.seal: 6`, and `(unrecognised type): N` for type names that are not only lower-case letters, digits, `_` and `.` | Background jobs were interrupted (often by a restart or reboot) and their outcome is unknown. The script stopped at this check, before it fenced anything: nothing was stopped, traffic was not fenced, and no backup or migration ran. From increment 20 the check runs before the build and again after it. If it stopped before the build, nothing was built; if it stopped after the build, the new release is built and is reused next time. | Sign in as an administrator; recording a reconciliation needs the maintenance permission (`maintenance.manage`). From increment 22, open **Jobs** and press **Awaiting reconciliation (N)**: it lists only unknown-outcome jobs with no reconciliation recorded, the same jobs this check counts. For a job that reaches another system (see the list below), check that system first. Tick the jobs, or press **Select all N awaiting reconciliation** (at most 100 per request, oldest first; run it again for the rest), then press **Record reconciliation for N selected**. The dialog groups the jobs by type and marks each type **External effect** or **Housekeeping**; when any type has an external effect, tick **I have checked the other systems for the job types listed**. Type `RECONCILED`, press **Record reconciliation**, and confirm in **Confirm it's you** with your **Password** and **6-digit code**. The result lists any job that was not recorded and gives an **Audit reference** for the Audit Centre. If the portal still runs a release before increment 22 (for example while you upgrade to increment 22), it has no bulk action: set **Job status** to **Unknown outcome**, press **Details** on each job whose **Reconciliation recorded** is empty, and use **Record reconciliation** there with the same word and confirmation. Either way this re-runs, retries and resends nothing, and the jobs cannot be retried afterwards; redo a missing effect through its own feature instead. The upgrade check itself is unchanged and cannot be bypassed. Then start Maintenance (section 3), wait for **Queue drained**, and run the same upgrade command again. |
 | `queue is not cleanly drained after stopping services (running=N, unknown=M); inspect job_runs before upgrading` | Traffic is fenced and the services are stopped (`phase=draining`). Jobs were still running, or became unknown, when the worker stopped. No backup or migration ran. | Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way), then reconcile as in the row above. To prevent it, start Maintenance and wait for **Queue drained** before a `--yes` run. With `--yes` and Maintenance off, the script does not wait for running jobs, and stopping the worker during a job can create a new unknown outcome. |
+| `a factory reset is open on this installation; finish or abandon it before upgrading. …` (from increment 25), sometimes preceded by `a factory reset was confirmed while the upgrade was preparing. The old release was started again and public traffic is open; no backup was taken and no migration ran.` | A factory reset is open. Without the first line, the check ran before the services stopped and nothing was changed: the portal is still running. With it, the reset was confirmed while the upgrade waited; the script started the old release again, removed the fence and the state file, and took no backup and ran no migration. Either way the portal is running. | Open **Administration → Factory reset** (`/admin/factory-reset`) and cancel a scheduled reset, or let a started one finish or abandon it there. Use `sudo bash deploy/factory-reset-release.sh` only for a started reset the portal cannot continue. Then run the same upgrade command again. There is no bypass. Details and the other factory-reset messages: [Increment 25: factory reset and the upgrade](#increment-25-factory-reset-and-the-upgrade). |
 | `fatal: detected dubious ownership in repository at '/opt/readypackets-src'` | `git` ran as your own user in the root-owned clone. | Repeat the command with `sudo`, as in sections 2 and 4. Do not change the clone's owner: `deploy/upgrade.sh` refuses a clone that does not belong to root. |
 | `checked-out HEAD (…) does not match target commit (…)` | The clone is at a different commit from the one you passed. Nothing was changed. | Repeat section 2, then step 4. |
 | `current` points to the new commit, but the portal looks unchanged | The new release runs; an open browser tab or an installed app may still show the old page. | Reload the page (or reopen the installed app once). Increment 18 notes: see [After upgrading to increment 18](#after-upgrading-to-increment-18). |
@@ -247,9 +248,9 @@ Migration `0005_increment_05` is additive. It adds eight tables: one workflow im
 
 ## Increment 07 and migration `0007`
 
-<!-- platform_engineer with http_security_engineer. Counts from /root at f4fa798; lead QA 2026-11-25. A reverse proxy with TLS on a VPS and the Docker image build were not verifiable in the QA environment. -->
+<!-- platform maintainer with HTTP security maintainer. Counts from the lead at f4fa798; lead QA 2026-11-25. A reverse proxy with TLS on a VPS and the Docker image build were not verifiable in the QA environment. -->
 
-`0007_increment_07` is additive: new tables, nullable columns or columns with defaults, new indexes and enum widening. It drops and renames nothing. Seeding and backfill run in code at start-up and are idempotent; the migration contains no data SQL. It has 16 new tables, 40 new columns on 11 existing tables and one widened enum (`payment_webhook_events.status`) in 96 statements, with no `DROP`. Reported by /root at `f4fa798`: it applied cleanly on a copy of an increment 06 database (189 → 205 tables, 8 migrations), and existing orders got `payment_state = not_required` and `attention = none`. The schema is frozen for increment 07; any further change would need `0008`.
+`0007_increment_07` is additive: new tables, nullable columns or columns with defaults, new indexes and enum widening. It drops and renames nothing. Seeding and backfill run in code at start-up and are idempotent; the migration contains no data SQL. It has 16 new tables, 40 new columns on 11 existing tables and one widened enum (`payment_webhook_events.status`) in 96 statements, with no `DROP`. Reported by the lead at `f4fa798`: it applied cleanly on a copy of an increment 06 database (189 → 205 tables, 8 migrations), and existing orders got `payment_state = not_required` and `attention = none`. The schema is frozen for increment 07; any further change would need `0008`.
 
 - **New tables:** `order_stage_progress`, `order_status_catalog`, `order_questions`, `order_question_answers`, `order_admin_tasks`, `order_stage_runs`, `order_completion_jobs`, `operational_alerts`, `file_playback_grants`, `file_archives`, `file_archive_tickets`, `storage_managed_order_roots`, `storage_managed_file_copies`, `payment_webhook_rejections`, `sso_saml_certificates` and `sso_role_mappings`.
 - **New columns:** `orders` (7: progress, completion, attention and payment state), `sso_configuration` (8, SAML), `integration_webhook_deliveries` (7), `integration_production_dispatches` (6), `sso_auth_requests` (3), `file_access_log` (2), `storage_connections` (2), `payment_webhook_events` (2), and one each on `order_files` (`stage_key`), `integration_webhook_subscriptions` (`signing_enabled`) and `automations` (`sort_order`).
@@ -302,9 +303,119 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 25: factory reset and the upgrade
+
+Increment 25 adds one additive migration, `0023_increment_25_factory_reset`: a new table `factory_reset_runs` and its
+index. It changes no existing table. After the upgrade, 24 migrations are applied (`0000` to `0023`).
+
+<!-- Facts from deploy/upgrade.sh (factory_reset_gate, restore_old_release_after_refusal), deploy/factory-reset-release.sh, deploy/docker/rp-docker.sh, scripts/ops/lib/factoryResetRelease.ts, server/modules/factoryReset/{manifest,runner}.ts and server/modules/backup/index.ts (deleteLocalArchives) on feat/increment-25-factory-reset at fec7549f. Contract: docs/engineering/INCREMENT_25_CONTRACT.md (L-25x, N-25w). -->
+
+From increment 25, `deploy/upgrade.sh` refuses to upgrade while a factory reset is open. There is no bypass:
+`--yes` does not skip it, and no flag, setting or file turns it off. Finish, cancel or abandon the reset first.
+
+Do not start an upgrade while a factory reset is scheduled: cancel it, or let it finish, first. The upgrade refuses in
+that case anyway (see below).
+
+### What the check looks at
+
+The check reads the `factory_reset_runs` table. A reset is open when it holds the active slot and has started, or is
+scheduled with a start deadline that has not passed. A scheduled reset whose deadline has passed does not hold the
+upgrade. Before increment 25 the table does not exist, and the check passes.
+
+The check runs three times:
+
+1. before the new release is built, while the portal is running;
+2. after the build, while the portal is still running;
+3. after the portal and the worker are stopped and the queue is drained, and before the pre-upgrade backup. A reset
+   can still be confirmed in the portal while the `DRAINED` question waits.
+
+### Refusal messages and the state they leave
+
+Every message starts with `ReadyPackets:`, and the script exits 1.
+
+| Message | Where | State of the server afterwards | Steps back |
+| --- | --- | --- | --- |
+| `a factory reset is open on this installation; finish or abandon it before upgrading. See it in Administration -> Factory reset (/admin/factory-reset). A started reset that cannot be continued from the portal can be released on this server only, from an interactive root terminal: sudo bash deploy/factory-reset-release.sh (see docs/operations/UPGRADE.md)` | check 1 or 2 | The portal, the worker and the backup timer keep running. Traffic is not fenced and there is no state file. After check 2 the new release stays built on disk and is reused next time. | Deal with the reset (below), then run the same `sudo bash deploy/upgrade.sh "$TARGET_SHA"` again. |
+| The line `a factory reset was confirmed while the upgrade was preparing. The old release was started again and public traffic is open; no backup was taken and no migration ran.`, then the message above | check 3 | The script has started the old release again: worker and portal started, local health and readiness checked, both units enabled, the backup timer enabled again if it was enabled before, and `/etc/nginx/readypackets-maintenance` and `/etc/readypackets/upgrade-state` removed. No backup was taken and no migration ran. Maintenance in the portal stays as you set it. | Deal with the reset (below), then run the same upgrade command again. |
+| `could not check for the factory_reset_runs table; the upgrade stops because an open factory reset cannot be ruled out` | any check | At check 1 or 2: everything keeps running, as in the first row. At check 3: traffic stays fenced and the services and the timer stay stopped and disabled (`phase=draining`); the script also prints `Upgrade interrupted (draining)`. | Check that the database is up and reachable (`sudo journalctl -u mysql -n 50 --no-pager`). At check 1 or 2, run the upgrade again. At check 3, first follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in [section 6](#6-recovery-if-an-upgrade-stops-mid-way). |
+| `unexpected answer while checking for the factory_reset_runs table` | any check | As the row above. | As the row above. |
+| `could not read factory_reset_runs; the upgrade stops because an open factory reset cannot be ruled out` | any check | As the row above. | As the row above. |
+| `unexpected answer while reading factory_reset_runs` | any check | As the row above. | As the row above. |
+
+If starting the old release again fails at check 3 (for example `local health/readiness or worker active check
+failed`), the run stays fenced at `phase=draining` and prints `Upgrade interrupted (draining)`. Some services may be
+running but are not enabled. Follow **Stopped at `BACKUP-VERIFIED` (the same applies to `phase=draining`)** in
+[section 6](#6-recovery-if-an-upgrade-stops-mid-way): its steps are the same ones the script tried.
+
+### Docker installs: no check, check by hand
+
+The check above is in the native `deploy/upgrade.sh` only. The Docker update command (`rp-docker.sh up`) does not
+check for an open factory reset, and it does not check for attempts left 'unknown', drain the queue or take a backup
+either. Before updating a Docker install, check by hand:
+
+1. Administration -> Factory reset (/admin/factory-reset): no reset is scheduled or started. If one is, deal with it
+   first (below).
+2. /admin/jobs: no attempt is left 'unknown'; reconcile any that are.
+3. Maintenance is on and the queue shows 'Queue drained', and a backup is taken (see the
+   [Docker README](../../deploy/docker/README.md#upgrading-an-existing-stack)).
+
+### Dealing with the open reset
+
+- **Scheduled, not started:** cancel it in **Administration → Factory reset** (`/admin/factory-reset`), or let its
+  start deadline pass. If an upgrade changed the factory-reset manifest while a reset was scheduled and **Start**
+  refuses with `MANIFEST_CHANGED`, cancel that scheduled reset from **Administration → Factory reset** (allowed even
+  after the 10-minute cancel window has ended) and then start again with a new preview.
+- **Started:** let it finish, or abandon it from the same page.
+- **Started, and the portal cannot continue it:** release it from an interactive root terminal on this server only:
+  - native: `sudo bash deploy/factory-reset-release.sh`
+  - Docker: `sudo bash deploy/docker/rp-docker.sh factory-reset-release` (the database container must be running)
+
+  The tool shows the open reset and asks you to retype the portal host and the word `ABANDON`. The reset is marked
+  abandoned, its partial report is kept, and administrators are told by e-mail. The tool does not turn maintenance
+  off, and it deletes, restores and starts nothing. A scheduled reset cannot be released this way; cancel it in the
+  portal. The tool refuses piped input or redirected output. The Docker command takes no deploy lock: run it from one
+  terminal only, and do not run another `rp-docker.sh` command at the same time.
+
+### What "delete local backup archives" removes
+
+The reset option **Delete local backup archives** deletes the archive files of every backup the portal lists on this
+server, for every trigger, including pre-upgrade backups. Their rows stay in the backup list, marked purged, with no
+file. The option is refused while any backup legal hold is in force.
+
+Kept: the backup list rows, backup history, legal holds, restore-drill and verification records, and the records of
+off-server copies. Never touched: off-server copies and copies you made outside the portal; they may still hold the
+erased customers and orders, and you deal with them separately. Restore-drill scratch databases are dropped when each
+drill ends, not by the reset. The upgrade refusal itself takes no backup and deletes none.
+
+## Increment 26: migration `0022`
+
+<!-- Facts from migrations/0022_increment_26.sql, shared/workflowStages.ts, shared/orderStageFileSync.ts, server/modules/orders/questions.ts and workflowTransfer.ts, and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73. Final head and verification: see STATUS.md (increment 26). -->
+
+Increment 26 adds one additive migration, `0022_increment_26`, to the `order_questions` table:
+
+- a new column `template_key` (up to 48 characters, empty for questions a team member asks);
+- `asked_by_user_id` may now be empty (questions added by a workflow have no team member as their author);
+- a new unique index `order_questions_template_uq` on order, workflow version, phase and `template_key`, so a
+  workflow question is added to an order only once.
+
+After the upgrade, 23 migrations are applied (`0000` to `0022`).
+
+- **Downgrade:** an older release ignores `template_key` and already reads questions with no author. Questions that
+  a workflow added stay on their orders and show without a "Workflow" label.
+
+What changes for administrators after the upgrade:
+
+- **Existing workflows and orders.** Nothing changes by itself. Stored workflows parse and save unchanged, and their
+  exports keep the same format version. Orders keep the workflow version they started on.
+- **Phase questions** reach only orders that started on a workflow version published with them, and only when a
+  phase becomes current (or is reopened). Orders started before the upgrade never receive them.
+- **Workflow files.** A workflow that uses phase questions or turns a phase folder switch off exports as format
+  version 6. An installation from before this release refuses that file (`PACKAGE_FORMAT_UNSUPPORTED`); upgrade it
+  first or remove those settings before exporting.
+
 ## Increment 24: migration `0021`
 
-<!-- delivery_builder: facts from migrations/0021_increment_24.sql and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1 with "Deviations and clarifications") on feat/increment-24-portable-selection-config. Final head and verification: see STATUS.md (increment 24). -->
+<!-- Facts from migrations/0021_increment_24.sql and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1 with "Deviations and clarifications") on feat/increment-24-portable-selection-config. Final head and verification: see STATUS.md (increment 24). -->
 
 Increment 24 adds one additive migration, `0021_increment_24`. It appends the value `records` to
 `portable_exports.selection` and changes nothing else. After the upgrade, 22 migrations are applied (`0000` to
@@ -329,7 +440,7 @@ What changes for administrators after the upgrade:
 
 ## Increment 23: migration `0020`
 
-<!-- delivery_builder: facts from feat/increment-23-mfa-self-choice (migrations/0020_increment_23.sql, server/modules/identity/mfaMethod.ts, settings.ts, server/modules/assurance/factors.ts, methodChange.ts, server/modules/siem/catalogue.ts, client/src/features/platform/pages/SignInVerificationPage.tsx) and docs/engineering/INCREMENT_23_CONTRACT.md. Final head and verification: see STATUS.md (increment 23). -->
+<!-- Facts from feat/increment-23-mfa-self-choice (migrations/0020_increment_23.sql, server/modules/identity/mfaMethod.ts, settings.ts, server/modules/assurance/factors.ts, methodChange.ts, server/modules/siem/catalogue.ts, client/src/features/platform/pages/SignInVerificationPage.tsx) and docs/engineering/INCREMENT_23_CONTRACT.md. Final head and verification: see STATUS.md (increment 23). -->
 
 **Nothing changes for anyone until an administrator opts in** on **Settings** → **Sign-in verification**. After the
 upgrade every account signs in exactly as before.
@@ -396,7 +507,7 @@ Increment 23 lets customers choose their sign-in verification method at first si
 
 ## Increment 22: no migration
 
-<!-- delivery_builder: facts from feat/increment-22-bulk-reconcile at 29f203dc (server/modules/jobs/admin.ts, router.ts, queue.ts, API.md, server/modules/siem/catalogue.ts, client/src/features/jobs/**, package.json) and docs/engineering/INCREMENT_22_CONTRACT.md. -->
+<!-- Facts from feat/increment-22-bulk-reconcile at 29f203dc (server/modules/jobs/admin.ts, router.ts, queue.ts, API.md, server/modules/siem/catalogue.ts, client/src/features/jobs/**, package.json) and docs/engineering/INCREMENT_22_CONTRACT.md. -->
 
 **Upgrading TO increment 22: the first upgrade still uses the one-by-one path.** The unknown-jobs check runs while the
 old release is still live, and the old release has no bulk action. If the refusal appears, record the reconciliations
@@ -445,7 +556,7 @@ each job. It has **no database migration and no schema change**: 20 migrations s
 
 ## Increment 21: migrations `0017`, `0018` and `0019`
 
-<!-- delivery_builder: facts from feat/increment-21-policies-order-flow (migrations/0017-0019, server/modules/orders/*, files/*, compliance/*, opsAlerts/schema.ts, platform/settings.ts, shared/customerNav.ts) and docs/engineering/INCREMENT_21_CONTRACT.md. -->
+<!-- Facts from feat/increment-21-policies-order-flow (migrations/0017-0019, server/modules/orders/*, files/*, compliance/*, opsAlerts/schema.ts, platform/settings.ts, shared/customerNav.ts) and docs/engineering/INCREMENT_21_CONTRACT.md. -->
 
 **Orders already in progress: read this first.** From increment 21 a customer can no longer move an order out of a phase
 that your team reviews until the team has accepted the submission. Before, a customer could sometimes move such an order
@@ -547,7 +658,7 @@ Sections 2–5 are unchanged. After the upgrade:
 
 ## Increment 20: no migration
 
-<!-- delivery_builder: facts from feat/increment-20-job-interruptions at 0e3a6e5a (deploy/upgrade.sh, deploy/lib.sh, server/modules/jobs/housekeeping.ts, queue.ts, admin.ts, server/modules/siem/catalogue.ts, server/modules/audit/envelope.ts, client/src/features/jobs/**) and docs/engineering/INCREMENT_20_CONTRACT.md. -->
+<!-- Facts from feat/increment-20-job-interruptions at 0e3a6e5a (deploy/upgrade.sh, deploy/lib.sh, server/modules/jobs/housekeeping.ts, queue.ts, admin.ts, server/modules/siem/catalogue.ts, server/modules/audit/envelope.ts, client/src/features/jobs/**) and docs/engineering/INCREMENT_20_CONTRACT.md. -->
 
 Increment 20 stops interrupted scheduled housekeeping jobs from blocking the next upgrade, and makes the upgrade
 safer on small servers. It has **no database migration and no schema change**: 17 migrations stay applied (`0000` to
@@ -612,7 +723,7 @@ safer on small servers. It has **no database migration and no schema change**: 1
 
 ## Increment 19: no migration
 
-<!-- delivery_builder: facts from feat/increment-19-sharepoint-folder-link at c640293d (server/modules/storage/orderFolderLinks.ts, shared/workflowStages.ts, server/modules/orders/stages.ts, stageRuntime.ts; client/src/features/storage/OrderSharePointFolderLink.tsx). -->
+<!-- Facts from feat/increment-19-sharepoint-folder-link at c640293d (server/modules/storage/orderFolderLinks.ts, shared/workflowStages.ts, server/modules/orders/stages.ts, stageRuntime.ts; client/src/features/storage/OrderSharePointFolderLink.tsx). -->
 
 Increment 19 adds an **Open SharePoint folder** link for staff and administrators on the order page and fixes the step
 order of older-format workflows. It has **no database migration**: 17 migrations stay applied (`0000` to `0016`).
@@ -644,7 +755,7 @@ order of older-format workflows. It has **no database migration**: 17 migrations
 
 ## Increment 18 and migration `0016`
 
-<!-- delivery_builder: migration read from migrations/0016_increment_18.sql (d83907e0) at 438cd069. -->
+<!-- Migration read from migrations/0016_increment_18.sql (d83907e0) at 438cd069. -->
 
 Increment 18 changes the order flow for customers, lets customers remove their own files before they submit a phase,
 and changes the SharePoint and OneDrive folder names for new orders. It has **one database migration**,
@@ -690,7 +801,7 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
 
 - **Rollback** (not tested). The supported install is single-node; there is no rolling or mixed-version mode. Don't
   drop the new columns or table by hand; increment 17 ignores them.
-  <!-- delivery_builder: wording agreed with identity_builder (2026-12-10, 8:14 PM EST); order checked against deploy/upgrade.sh lines 237-242 and the exit trap (lines 172-182) at 8b922a92. -->
+  <!-- Wording agreed with identity maintainer (2026-12-10, 8:14 PM EST); order checked against deploy/upgrade.sh lines 237-242 and the exit trap (lines 172-182) at 8b922a92. -->
   - **What the script does on failure.** `deploy/upgrade.sh` never rolls back by itself.
     - If it stops at or before `BACKUP-VERIFIED`, no migration has run and the old release is still current. Follow
       the [section 6](#6-recovery-if-an-upgrade-stops-mid-way) row for the question or message where it stopped.
@@ -712,7 +823,7 @@ and changes the SharePoint and OneDrive folder names for new orders. It has **on
 
 ### After upgrading to increment 18
 
-<!-- delivery_builder: labels read from client/src/features/orders/pages/AdminWorkflowsPage.tsx and workflows/PublishDraftDialog.tsx, rules from server/modules/orders/stageStartup.ts, workflows.ts, files/index.ts and storage/index.ts at 8f1464c6. -->
+<!-- Labels read from client/src/features/orders/pages/AdminWorkflowsPage.tsx and workflows/PublishDraftDialog.tsx, rules from server/modules/orders/stageStartup.ts, workflows.ts, files/index.ts and storage/index.ts at 8f1464c6. -->
 
 If the upgrade applied ([Did the upgrade apply?](#did-the-upgrade-apply)) but customers see no change, check which
 workflow their orders use. **Remove**, the new step order in a phase and the customer-ID-only order folders for phase
@@ -734,7 +845,7 @@ file sync apply only to orders on a **phases workflow** (format 3).
 
 ## Increment 17 and migration `0015`
 
-<!-- delivery_builder: migration read from migrations/0015_increment_17.sql on feat/increment-17-email-mfa. -->
+<!-- Migration read from migrations/0015_increment_17.sql on feat/increment-17-email-mfa. -->
 
 Increment 17 lets an administrator set an account to sign in with an e-mail code as its second step. It has **one
 database migration**, `0015_increment_17`. After the upgrade, 16 migrations are applied (`0000` to `0015`).
@@ -761,7 +872,7 @@ database migration**, `0015_increment_17`. After the upgrade, 16 migrations are 
 
 ## Increment 16 and migration `0014`
 
-<!-- platform_engineer: Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
+<!-- Migration from d3c587f (orders); anchor helpers a790b7e and 31a7a28 (identity). The first draft said "no migration"; corrected after d3c587f. -->
 
 Increment 16 builds new customer IDs from the customer's name. It has **one database migration**, `0014_increment_16` (at `d3c587f`), with one additive statement: `ALTER TABLE orders ADD owner_ref_history_id bigint unsigned`. The column is nullable, with no backfill, no index and no foreign key. It records which customer ID applies to each order and holds no ID text. The customer ID columns already hold 32 characters, so the new 22-character IDs need no change there. After the upgrade, 15 migrations are recorded as applied (`0000` to `0014`).
 
@@ -790,7 +901,7 @@ Increment 15 makes order files visible through the whole order flow. It has **no
 
 ## Increment 14: no migration
 
-<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. -->
+<!-- From INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. -->
 
 Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours and font. It has **no database migration**: the setting lives in the settings registry. After the upgrade, 14 migrations are still recorded as applied (`0000` to `0013`).
 
@@ -809,7 +920,7 @@ Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours an
 
 ## Increment 13 and migration `0013`
 
-<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Migration details confirmed by portable_ops_engineer (d7c9de9). -->
+<!-- From INCREMENT_13_CONTRACT.md with A1–A3. Migration details confirmed by portable ops maintainer (d7c9de9). -->
 
 `0013_increment_13` (at `d7c9de9`) is additive only: three statements, two `CREATE TABLE` and one `CREATE INDEX` on the existing folder ledger `storage_order_folder_sets` (used to check how much folder work is waiting). There is no backfill. It adds two tables: `storage_order_folder_templates` (the saved versions of the default folder list) and `storage_order_folder_runs` (the runs of **Create folders for existing orders**; the database allows only one run in progress at a time). No default folder list is created. Nothing is dropped or renamed. After the upgrade, 14 migrations are recorded as applied (`0000` to `0013`).
 
@@ -827,7 +938,7 @@ Increment 14 brands every outgoing e-mail with the ReadyPackets logo, colours an
 
 ## Increment 12 and migration `0012`
 
-<!-- platform_engineer, increment 12. Migration details from integrations_engineer (7f5eb3f). -->
+<!-- platform maintainer, increment 12. Migration details from integrations maintainer (7f5eb3f). -->
 
 `0012_increment_12` (at `7f5eb3f`, 18 SQL statements) is additive only. It adds the welcome wizard tables (`onboarding_wizard`, `onboarding_wizard_draft`, `onboarding_wizard_versions`, `onboarding_progress`) and the decline record `policy_declines`. It also adds `policy_documents.kind`, with the default `standard`, and widens `policy_acceptances.context` to include `onboarding`. Nothing is dropped or renamed. After the upgrade, 13 migrations are recorded as applied (`0000` to `0012`).
 
@@ -993,6 +1104,7 @@ Never delete `/etc/readypackets/upgrade-state` or `/etc/nginx/readypackets-maint
 - **`phase=draining` or `phase=backup` (before `migration_started`)**:
   - Database migrations have **not** started and `/opt/readypackets/current` still points to the old release.
   - Inspect `sudo journalctl -u readypackets-portal.service -u readypackets-worker.service -u readypackets-backup@pre_upgrade.service -n 80 --no-pager` and resolve the cause.
+  - **Pre-upgrade backup failed with `MISSING_STORAGE_OBJECT` for `knowledge_article_attachments`** (the journal line names the table and count): knowledge attachment rows whose file is absent block every backup. Restart the existing release as in the next step, then follow [`BACKUP_AND_RESTORE.md` section 2a](BACKUP_AND_RESTORE.md#2a-files-missing-on-disk-block-backups-missing_storage_object): `sudo bash deploy/knowledge-orphans.sh` (dry run), then `--apply`, then a new backup. The command runs with the installed release; no upgrade is needed, and the portal may be running or stopped. Then run the upgrade again. For any other table, or for `CORRUPTED_STORAGE_OBJECT`, the command does not apply: see the same section.
   - Restart the existing release while still fenced (`sudo systemctl start readypackets-worker.service readypackets-portal.service`), verify `/readyz`, re-enable the units (`sudo systemctl enable readypackets-worker.service readypackets-portal.service`), and remove `/etc/nginx/readypackets-maintenance` and `/etc/readypackets/upgrade-state` once healthy (or re-run `upgrade.sh` after clearing those two files once the prior release is confirmed active and clean).
 - **`phase=migration_started` or `phase=verifying`**:
   - Keep public traffic fenced (`/etc/nginx/readypackets-maintenance` present) and services stopped.

@@ -1,5 +1,5 @@
 /**
- * Backup & disaster-recovery Drizzle MySQL tables. Owner: recovery_ops_engineer.
+ * Backup & disaster-recovery Drizzle MySQL tables. Owner: recovery ops maintainer.
  *
  * Conventions:
  *  - `id` BIGINT UNSIGNED auto-increment (installation-local)
@@ -57,6 +57,28 @@ export interface StoredIntegrityReport {
   objectsChecked: number;
   objectHashMismatches: number;
   passed: boolean;
+  /**
+   * M-P16 (LD-P1, LD-P2): named, non-blocking findings. Only `ARCHIVE_MISSING_KNOWLEDGE_OBJECTS` exists: a
+   * `rp.backup.manifest/1` archive (written before knowledge attachments were backed up) restored a database whose
+   * knowledge attachment rows have no object. The restore's reconcile step removed those rows (with their download
+   * tickets) from the restored copy, so later backups are not blocked; `count` is the number of rows removed.
+   * Never set for a `/2` archive, whose missing objects count in `objectHashMismatches`. Absent on reports stored
+   * before this field existed.
+   */
+  warnings?: RestoreIntegrityWarning[];
+}
+
+export const ARCHIVE_MISSING_KNOWLEDGE_OBJECTS = "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
+/** LD-P2: at most this many affected articles are listed; the rest are counted in `articlesMore`. */
+export const KNOWLEDGE_WARNING_ARTICLE_CAP = 50;
+export interface RestoreIntegrityWarning {
+  code: typeof ARCHIVE_MISSING_KNOWLEDGE_OBJECTS;
+  /** Attachment rows removed from the restored copy because their files were not in the archive. */
+  count: number;
+  /** Affected articles (public id + slug only; never file names or storage keys), capped at 50, in id order. */
+  articles?: { publicId: string; slug: string }[];
+  /** Affected articles beyond the listed ones. */
+  articlesMore?: number;
 }
 
 export const backupArchives = mysqlTable(

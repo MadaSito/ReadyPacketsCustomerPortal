@@ -1,6 +1,6 @@
 /**
  * Schema contract: the release's Drizzle migration journal must match the database's applied migrations
- * exactly (same count, same order, same content hashes). Owner: platform engineer.
+ * exactly (same count, same order, same content hashes). Owner: platform maintainer.
  *
  * Drizzle's mysql2 migrator records each applied migration in `__drizzle_migrations` as
  * (hash = sha256(file contents), created_at = journal `when`). We recompute the same identities from the

@@ -72,12 +72,13 @@ describe("decisionMessage: package format (R16, R30)", () => {
   });
 
   it("an installation that reads only versions 1-4 refuses a version 5 file cleanly (same version check)", () => {
-    // Increment 10-17 installations ship TRANSFER_READABLE_VERSIONS = [1, 2, 3, 4]; this one adds 5 only.
-    expect(TRANSFER_READABLE_VERSIONS).toEqual([1, 2, 3, 4, 5]);
+    // Increment 10-17 installations ship TRANSFER_READABLE_VERSIONS = [1, 2, 3, 4]; Inc 21 added 5, Inc 26 added 6
+    // and Inc 27 adds 7.
+    expect(TRANSFER_READABLE_VERSIONS).toEqual([1, 2, 3, 4, 5, 6, 7]);
     const formatFourReader = TRANSFER_READABLE_VERSIONS.filter((version) => version <= 4);
     expect(formatFourReader.includes(5)).toBe(false);
     // The next unknown version takes exactly the path a format-4 reader takes for version 5.
-    expect(code(refusal(() => parsePackage(packageText(stages(), 6))))).toBe("VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
+    expect(code(refusal(() => parsePackage(packageText(stages(), 8))))).toBe("VALIDATION:PACKAGE_FORMAT_UNSUPPORTED");
   });
 });
 

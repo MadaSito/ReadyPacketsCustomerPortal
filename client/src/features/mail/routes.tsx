@@ -1,6 +1,6 @@
 /**
  * E-mail delivery administration feature (`client/src/features/mail/**`).
- * Owner: siem_engineer (Increment 03, Package E).
+ * Owner: SIEM maintainer (Increment 03, Package E).
  */
 import { lazy } from "react";
 import { MailCheck, Palette } from "lucide-react";

@@ -1,12 +1,12 @@
 # Community forum — API (package M, increment 04)
 
-Owner: audit_engineer. Status: ports published first; the implementation follows in this folder.
+Owner: audit maintainer. Status: ports published first; the implementation follows in this folder.
 
 Decision 7 applies: the forum is **off by default**. Members post under a display name they choose, never an
 e-mail address or legal name. Posts are rate-limited, can be reported and are moderated (hide, lock, pin,
 remove), with an audit trail. Community pages are `noindex`.
 
-## Exports (for /root to mount)
+## Exports (for the lead to mount)
 
 | Where | Export |
 |---|---|

@@ -1,6 +1,6 @@
 # Backup & Disaster Recovery Module — API (v1)
 
-Owner: `recovery_ops_engineer`. Owned paths: `server/modules/backup/**`, `scripts/ops/{backup,restore}/**`, `docs/operations/BACKUP_AND_RESTORE.md` (`deploy/**` owned by `files_engineer`, `.github/**` by `portable_contract_engineer`, `client/src/features/backup/**` by `audit_engineer`).
+Owner: recovery ops maintainer. Owned paths: `server/modules/backup/**`, `scripts/ops/{backup,restore}/**`, `docs/operations/BACKUP_AND_RESTORE.md` (`deploy/**` owned by files maintainer, `.github/**` by portable contract maintainer, `client/src/features/backup/**` by audit maintainer).
 
 Status markers: **[impl]** implemented + tested against MySQL 8.4.
 
@@ -70,7 +70,7 @@ export interface RestoreContinuityReport {
   sessionsRevoked: number;
   singleUseTokensRetired: number;
   ephemeralChallengesCleared: number;
-  downloadTicketsCleared: number;
+  downloadTicketsCleared: number; // N-P29: file_download_tickets + knowledge_attachment_tickets + file_archive_tickets
   totpWatermarksAdvanced: number;
   passkeyCountersReconciled: number;
   recoveryCodesReconciled: number;
@@ -90,6 +90,18 @@ export interface RestoreIntegrityReport {
   objectsChecked: number;
   objectHashMismatches: number;
   passed: boolean;
+  /**
+   * M-P16 / LD-P2: only for a `/1` archive whose restored database had knowledge attachment rows without files. Those
+   * rows were removed from the restored copy; `count` is how many. Non-blocking.
+   */
+  warnings?: readonly {
+    code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS";
+    count: number;
+    /** Affected articles, public id + slug only, at most 50. */
+    articles?: readonly { publicId: string; slug: string }[];
+    /** Affected articles beyond the listed ones. */
+    articlesMore?: number;
+  }[];
 }
 
 export interface RestoreDrillSummary {
@@ -137,6 +149,10 @@ export interface BackupModule extends ModuleLifecycle {
     verifications: BackupVerificationSummary[];
     restores: RestoreDrillSummary[]; // Populated by operator CLI drills (`restore-isolated.ts --record-drill` / `--backup-id`)
     holds: BackupLegalHoldView[];
+    remoteCopies: readonly BackupRemoteCopySummary[];
+    // LD-P4a: for a backup refused with MISSING_/CORRUPTED_STORAGE_OBJECT, the counts its backup.archive.failed audit
+    // event recorded; null otherwise (or when that event is no longer kept).
+    storageFindings: { missing: number; corrupted: number; tables: { table: string; missing: number; corrupted: number }[]; records: string[]; runbook: string } | null;
   }>;
   enqueueBackup(principal: SessionPrincipal, input?: { trigger?: "manual" | "pre_upgrade" }): Promise<{ backupPublicId: string; jobId: string }>;
   runBackupDirect(options?: {
@@ -190,7 +206,7 @@ export interface BackupModule extends ModuleLifecycle {
 
 - **Mandatory TLS Enforcement (`server/db/connectionOptions.ts`)**: Every MySQL driver connection, connection pool, `mysqldump`, and `mysql` child process in `mysqlCli.ts`, `continuity.ts`, `offlineRestore.ts`, `index.ts`, and `scripts/ops/**` validates its URL exclusively via `connectionOptionsFromUrl(url)`. Child processes use `--defaults-file=<0600-temp-file> --no-login-paths` (never `--defaults-extra-file`), `protocol=TCP`, `local-infile=0`, and isolated empty `HOME`/`MYSQL_HOME`, translating `?tls=required` + `&tlsCaFile=...` into `ssl-mode=VERIFY_IDENTITY`, `tls-version=TLSv1.2,TLSv1.3`, and `ssl-ca=<path>` (or `ssl-mode=DISABLED` only when `?tls=off`).
 - **Consistent Database Snapshot Boundary**: `mysqldump` runs with `--single-transaction --quick --skip-triggers --skip-events --skip-routines --hex-blob --set-gtid-purged=OFF --no-tablespaces`. Table names, exact per-table row counts, and `__drizzle_migrations` count/hash are parsed directly from `mysqldump`'s own stdout byte stream (`StreamingDumpInspector`), guaranteeing zero skew between `manifest.databaseDump` and `sql/database.sql.gz` even under heavy concurrent writes.
-- **Object Inventory Boundary**: Immediately after `mysqldump` starts its snapshot, private object references (`order_files WHERE purged_at IS NULL` and `platform_presentation_images WHERE deleted_at IS NULL`) are read inside a single `REPEATABLE READ` `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` transaction, and each immutable content-addressed file on disk is pre-verified (`size` + `sha256`) before sealing the archive. Because MySQL 8.4 cannot export an InnoDB snapshot descriptor into a spawned `mysqldump` process without `FLUSH TABLES WITH READ LOCK` (which would stall live portal writes), an upload committed in the narrow millisecond window between `mysqldump`'s `START TRANSACTION` and the read-only inventory `START TRANSACTION` may appear as an extra content-addressed object in `objects/*`; `continuity.ts` verifies every row referenced by the restored SQL dump exists in `isolatedStorage` with matching SHA-256 and refuses if any referenced object is missing or corrupted.
+- **Object Inventory Boundary**: Immediately after `mysqldump` starts its snapshot, private object references (`order_files WHERE purged_at IS NULL`, `platform_presentation_images WHERE deleted_at IS NULL` and, since manifest `rp.backup.manifest/2` (M-P16), every `knowledge_article_attachments` row, soft-deleted included: the rule is every row whose object must still exist) are read inside a single `REPEATABLE READ` `START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY` transaction, and each immutable content-addressed file on disk is pre-verified (`size` + `sha256`) before sealing the archive. Because MySQL 8.4 cannot export an InnoDB snapshot descriptor into a spawned `mysqldump` process without `FLUSH TABLES WITH READ LOCK` (which would stall live portal writes), an upload committed in the narrow millisecond window between `mysqldump`'s `START TRANSACTION` and the read-only inventory `START TRANSACTION` may appear as an extra content-addressed object in `objects/*`; `continuity.ts` verifies every row referenced by the restored SQL dump exists in `isolatedStorage` with matching SHA-256 and refuses if any referenced object is missing or corrupted.
 
 ## 4. tRPC Procedures (`trpc.backup.admin.*`) **[impl]**
 
@@ -199,7 +215,7 @@ Router mounted at `trpc.backup` (`server/modules/backup/router.ts`). **There is 
 | Procedure | Type | Capability | Step-up | Exact Input | Exact Output |
 | --- | --- | --- | --- | --- | --- |
 | `backup.admin.list` | `query` | `backup.read` | No | `{ cursor?: string; limit?: number /* 1..100 */; state?: OperationState } \| undefined` | `{ items: BackupArchiveSummary[]; nextCursor: string \| null; keyConfigured: boolean; keyCustodyWarning: string \| null; offHostStatusNote: string }` |
-| `backup.admin.detail` | `query` | `backup.read` | No | `{ backupPublicId: string }` | `{ archive: BackupArchiveSummary; verifications: BackupVerificationSummary[]; restores: RestoreDrillSummary[]; holds: BackupLegalHoldView[]; remoteCopies: BackupRemoteCopySummary[] }` |
+| `backup.admin.detail` | `query` | `backup.read` | No | `{ backupPublicId: string }` | `{ archive: BackupArchiveSummary; verifications: BackupVerificationSummary[]; restores: RestoreDrillSummary[]; holds: BackupLegalHoldView[]; remoteCopies: BackupRemoteCopySummary[]; storageFindings: BackupStorageFindingsView \| null }` |
 | `backup.admin.offsiteConfig` | `query` | `backup.read` | No | `void` | `OffsiteBackupConfigView` (`autoCopyAfterVerify`, `windowDays`, `destinations`, `status321`) |
 | `backup.admin.updateOffsiteConfig` | `mutation` | `backup.retention.manage` + `storage.manage` | **Yes** | `{ autoCopyAfterVerify: boolean; windowDays: number /* 1..90 */; destinations: { connectionPublicId: string; assigned: boolean; enabled: boolean; retentionNote?: string }[] /* max 8 assigned */ }` | `OffsiteBackupConfigView` |
 | `backup.admin.copyOffsiteNow` | `mutation` | `backup.run` | **Yes** | `{ backupPublicId: string; connectionPublicId?: string }` | `{ queued: BackupRemoteCopySummary[] }` |
@@ -240,3 +256,24 @@ Router mounted at `trpc.backup` (`server/modules/backup/router.ts`). **There is 
 - A backup dumps every base table, including `trash_purge_runs` and the trash columns on `users` and `orders`. Bytes of files that are already purged (`order_files.purged_at`) are not collected.
 - **Permanently deleted data remains in the backups taken before the deletion until those backups expire under the retention policy.** A legal hold keeps them longer. Purging does not rewrite existing backups.
 - **Restoring an older backup brings deleted items back**: anything trashed or purged after that backup returns in the state it had then. The restored `trash_purge_runs` table is also from that time. After a restore, look up the purges made after the backup was taken in an audit copy kept outside the restored database (the SIEM or syslog destination), and purge those items again before reopening the portal.
+
+## Manifest versions and knowledge attachments (M-P16, LD-P1, LD-P2)
+
+- The writer emits `rp.backup.manifest/2`: the object inventory covers knowledge article attachments (`sourceTable: "knowledge_article_attachments"`). The reader accepts `/1` and `/2`. A `/1` manifest that lists knowledge attachment objects is refused as `ARCHIVE_MALFORMED`. An older portal refuses any `/2` archive as `ARCHIVE_MALFORMED` (fail closed).
+- `/2`: a restored knowledge attachment row without its file counts in `objectHashMismatches`, so the restore fails (`INTEGRITY_CHECK_FAILED`) like any other missing object.
+- `/1`, attachment rows present: the restore completes. Its reconcile step (which runs in every continuity mode, on the restored copy only, before the integrity check) removes every `knowledge_article_attachments` row whose file is absent, with the `knowledge_attachment_tickets` that name it, in one transaction. Left in place, those rows would make every later backup of the restored portal fail with `MISSING_STORAGE_OBJECT`, and an administrator could not remove them (removing an attachment only soft-deletes it). The expected row counts are adjusted for the removal.
+  - `integrity.warnings = [{ code: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS", count, articles, articlesMore }]`: `count` attachments were removed; `articles` lists the affected articles (public id and slug, at most 50, in id order) and `articlesMore` counts the rest. File names (encrypted) and storage keys are never included.
+  - The `backup.restore.completed` audit event has `safeCounts.knowledge_attachments_removed` and `knowledge_articles_affected`, `attributes.warning`, and `attributes.knowledge_article_ids` with at most the first 4 article public ids (audit attribute strings are capped at 128 characters). The drill report shows the count and the article list in plain words.
+  - A scratch-restore verification does the same removal in its throwaway scratch copy (the live database is not touched) and completes with `reasonCode: "ARCHIVE_MISSING_KNOWLEDGE_OBJECTS"`; the counts and ids are in the `backup.verify.completed` audit event, because the verification row has no count column.
+  - No other finding is downgraded to a warning, and nothing is removed for a `/2` archive.
+- `/1`, no attachment rows: identical to before.
+- The backup refuses (`MISSING_STORAGE_OBJECT`) when a knowledge attachment row's file is missing on disk, as for order files.
+- LD-P4a: the pre-verify checks every referenced object and reports all findings at once (`StorageFindingsError`, a `DomainError` with code `UNAVAILABLE`). The reason is `MISSING_STORAGE_OBJECT` when any object is absent, otherwise `CORRUPTED_STORAGE_OBJECT`. `details`: `missing_count`, `corrupted_count`, `source_tables`, `table_counts` (`table:missing:altered`), `record_public_ids` (first 5, `table/public_id`, absent ones first), `records_more`, `runbook`. The same counts go to a warn log line, to `backup.archive.failed` (`safeCounts.objects_missing` / `objects_altered`; attributes `storage_tables`, `storage_records` with the first 4) and to `backup.admin.detail.storageFindings`. Never a storage key or a file name. A stat error other than "not found" is not a finding: it fails the backup as before. Any corrupted object in any table still blocks backups (recorded as N-P31).
+- LD-P4b: `scripts/ops/backup/knowledge-orphans.ts` (`dist/ops/knowledge-orphans.js`, wrapper `deploy/knowledge-orphans.sh`) lists, and with `--apply` plus the typed `REMOVE <count>` removes, the live `knowledge_article_attachments` rows whose file is absent, with their tickets, using the same removal as the `/1` restore (`knowledgeOrphans.ts`). Runbook: `docs/operations/BACKUP_AND_RESTORE.md` section 2a.
+- LD-P5 / L-P36: the apply needs a witness. That is a present `files/` object (knowledge attachment, order file or presentation image, never a backup archive) whose row's `created_at` is no later than the oldest absent knowledge attachment row's. Otherwise the command refuses with `STORAGE_PRESENCE_UNPROVEN` / `STORAGE_OBJECTS_ALL_ABSENT`. `--assert-storage-mounted` (apply, TTY only, a second phrase `MOUNTED <dir> REMOVE <n>`) replaces only that witness. The root and `files/` lstat checks (`STORAGE_ROOT_*`, `STORAGE_NAMESPACE_*`) and `STORAGE_STAT_FAILED` always refuse. N-P37: the removal is preceded by a durable `attempted` audit event and refused if that write fails.
+- L-P40: the assertion prints the mount of `RP_STORAGE_DIR` from `/proc/self/mountinfo`: mount point, source, filesystem type, device (`major:minor`), root field, and the device of `/`. Warnings: the device equals that of `/` (or the mount point is `/`), no `/` entry was found, a line could not be parsed, or the mount could not be determined. A root field other than `/` is information only. Audit: `storage_mount_device` and `storage_mount_warnings` (count). N-P41: with no absent row, `--apply` reports `Nothing to remove.` even without a witness. N-P45: the report has `absentCreatedAt` (`oldest` / `newest` `created_at` of the absent rows, or `null`). A stale or rolled-back volume passes the witness proof, so the runbook tells the operator to compare the dry run with what they expect.
+- LD-P4a / N-P38: when every referenced object is absent, the refusal message adds that storage is probably not mounted or is the wrong directory (`details.all_absent`). N-P42: this needs at least 2 objects checked and all of them absent. Findings are accumulated as per-table counts plus the first 5 examples of each kind.
+- N-P29: restore step 4 also deletes every `knowledge_attachment_tickets` and `file_archive_tickets` row (expected row counts adjusted), so no download ticket issued before the backup survives a restore.
+- `BackupModuleOptions.writerInTestOnly` exists for unit tests only. It is never set by the application container or the CLI, and `createBackupModule` refuses it (`FORBIDDEN / BACKUP_TEST_WRITER_FORBIDDEN`) when `RP_DEPLOYMENT_PROFILE` or `NODE_ENV` is `production`.
+- The archive row does not store the manifest version, so the archive list and detail cannot mark a `/1` archive without decrypting it; the warning appears only when a scratch-restore verification runs (recovery credentials configured) or on restore. Recorded as N-P22.
+

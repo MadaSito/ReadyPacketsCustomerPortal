@@ -1,4 +1,4 @@
-/** /admin/automations/:automationId — summary, controls and run history with per-step results. Owner: audit engineer. */
+/** /admin/automations/:automationId — summary, controls and run history with per-step results. Owner: audit maintainer. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useLocation, useParams } from "wouter";

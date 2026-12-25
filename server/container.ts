@@ -1,5 +1,5 @@
 /**
- * COMPOSITION ROOT. Owner: integrator (/root). Do not edit; ask /root for changes.
+ * COMPOSITION ROOT. Owner: integrator (the lead). Do not edit; ask the lead for changes.
  *
  * Construction order (each layer may use only the layers above it):
  *   1. config, clock, logger, database
@@ -57,6 +57,7 @@ import { createOpsAlertsModule, type OpsAlertsModule } from "./modules/opsAlerts
 import { createFileArchivesModule, type FileArchivesModule } from "./modules/files/archives.js";
 import { createTrashModule, type TrashModule } from "./modules/trash/index.js";
 import { createOnboardingModule, type OnboardingModule } from "./modules/onboarding/index.js";
+import { createFactoryResetModule, type FactoryResetModule } from "./modules/factoryReset/index.js";
 
 export interface ModuleRegistry {
   identity: IdentityModule;
@@ -94,6 +95,8 @@ export interface ModuleRegistry {
   trash: TrashModule;
   /** Increment 12: configurable customer welcome wizard (builder, versions, runner, transition port). */
   onboarding: OnboardingModule;
+  /** Increment 25: factory reset (central gate, run). Constructed last; calls other modules lazily. */
+  factoryReset: FactoryResetModule;
 }
 
 /** Everything a request handler can reach: infrastructure + every module. */
@@ -177,6 +180,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
   services.fileArchives = createFileArchivesModule(deps);
   services.trash = createTrashModule(deps);
   services.onboarding = createOnboardingModule(deps);
+  services.factoryReset = createFactoryResetModule(deps);
   services.sessionResolver = {
     // Late-bound so the identity module owns session truth without the container knowing its shape.
     resolve: (credentials) => services.identity.sessionResolver.resolve(credentials),
@@ -216,6 +220,7 @@ export function createContainer(config: AppConfig, overrides: ContainerOverrides
     services.onboarding,
     // Last: every participant has registered by the time the trash coordinator initialises.
     services.trash,
+    services.factoryReset,
   ];
   services.allModules = modules;
   for (const module of modules) module.init?.();

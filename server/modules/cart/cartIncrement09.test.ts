@@ -46,8 +46,10 @@ import type { CartCheckoutAmountEvaluation, CartPaymentsPort } from "./ports.js"
 import * as cartTables from "./schema.js";
 import { CART_FEATURE_FLAG } from "./settings.js";
 import { createCartTrashParticipant } from "./trash.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const testSchema = {
+  factoryResetRuns, // Increment 25 D10.3: real sessions read the reset gate
   ...identityTables,
   ...orderTables,
   ...complianceTables,

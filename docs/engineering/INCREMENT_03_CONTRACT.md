@@ -22,22 +22,22 @@ lock rules, client conventions, shared-machine discipline). This file adds what 
 
 - Branch `feat/increment-03` is checked out in the shared tree. Nobody switches branches or pushes.
 - Commit only your own paths with `scripts/dev/commit.sh`, early and often. One test file at a time
-  (`scripts/dev/test.sh <file>`). Only `/root` and ui_foundation_engineer run builds or browsers.
-- **Migrations:** do not create any. Change your `schema.ts`; tell `/root` when it is final. `/root`
+  (`scripts/dev/test.sh <file>`). Only the lead and UI foundation maintainer run builds or browsers.
+- **Migrations:** do not create any. Change your `schema.ts`; tell the lead when it is final. The lead
   generates `migrations/0002_*.sql` once. Every change must be additive and safe on a database that already
   holds data (a real installation exists and will be upgraded): new tables, new nullable columns or columns
   with defaults; no renames, no drops, no tightening of existing columns.
-- **Dependencies:** ask `/root` first (package, licence, why no built-in), then `scripts/dev/add-dep.sh` and a
+- **Dependencies:** ask the lead first (package, licence, why no built-in), then `scripts/dev/add-dep.sh` and a
   row in `DEPENDENCIES.md`. Cloud SDKs are not acceptable where a signed HTTPS request through our egress
   policy does the job (they bring their own HTTP stack and bypass it).
-- **Capabilities** already added by `/root`: `mail.manage`, `mail.content.read`, `automations.read`,
+- **Capabilities** already added by the lead: `mail.manage`, `mail.content.read`, `automations.read`,
   `automations.manage`, `storage.manage`, `identity.sso.manage` (all admin; all but `automations.read`
   require step-up). `workflows.manage` and `integrations.manage` exist.
 - **Shared files** (`server/core/types.ts`, `server/container.ts`, `client/src/app/registry.ts`, navigation):
   make the smallest possible edit for your own lines and commit that file at once, alone.
 - **Outbound network:** every request to another host goes through `server/modules/integrations/egress.ts`
   (allow-list rule, https only, pinned resolution, no redirects, bounded size and time). No direct `fetch`,
-  no SDK transport. integrations_engineer owns new purposes and provider presets; ask them.
+  no SDK transport. Integrations maintainer owns new purposes and provider presets; ask them.
 - **Secrets** (client secrets, access keys, refresh tokens, connection strings): encrypted with field
   crypto, write-only in the API (return "configured" plus at most the last 4 characters), never in logs,
   audit attributes, exports or error messages. Changing them requires step-up and is audited.
@@ -45,10 +45,10 @@ lock rules, client conventions, shared-machine discipline). This file adds what 
 - **Nothing here has been or can be tested against the real provider** in this sandbox (no tenant, no
   bucket, no mailbox). Test against local protocol fakes, say so in your `VERIFICATION.md`, and give the
   administrator a "Test connection" action that reports a safe, specific result.
-- Report to `/root` in at most 150 words: what is done, commits, what is not done, what you need.
-  Talk to other owners directly for interface details; copy `/root` only on decisions that change this file.
+- Report to the lead in at most 150 words: what is done, commits, what is not done, what you need.
+  Talk to other owners directly for interface details; copy the lead only on decisions that change this file.
 
-## 1. Decisions (ADRs 0024–0028, written by /root)
+## 1. Decisions (ADRs 0024–0028, written by the lead)
 
 1. **SSO is OpenID Connect against one Microsoft Entra tenant** (authorization code + PKCE, confidential
    client), not SAML. The SAML scaffold stays disabled and is labelled as not offered.
@@ -80,7 +80,7 @@ lock rules, client conventions, shared-machine discipline). This file adds what 
 
 ## 2. Work packages
 
-### A. Settings forms — platform_engineer
+### A. Settings forms — platform maintainer
 Server: expose for every non-secret structured setting a field description derived from its Zod schema
 (type, enum values, min/max, required, default, label, help text; nested objects; arrays of scalars), so
 the client can render a form. Add optional per-field labels / help to `defineSetting`. Client
@@ -89,7 +89,7 @@ the same value with the same server validation; field errors map to fields. Secr
 Group the long settings page (search box, collapsible groups). Hide or relabel settings superseded by the
 pages of packages B–D, G, I (link to the page instead of a raw JSON row).
 
-### B. Mail engine — jobs_engineer
+### B. Mail engine — jobs maintainer
 In `server/modules/jobs` (+ `client/src/features/jobs`):
 - **Sender identity** as its own setting (from address, from name, reply-to), used by every transport.
 - **Transports** behind one interface `MailTransport { key: "smtp" | "graph"; isConfigured(); send(...) →
@@ -105,7 +105,7 @@ In `server/modules/jobs` (+ `client/src/features/jobs`):
 - Publish the transport registration and the template-store port in `server/modules/jobs/API.md` on day one
   so C and D can build against them.
 
-### C. Microsoft Graph core and Graph mail — integrations_engineer
+### C. Microsoft Graph core and Graph mail — integrations maintainer
 In `server/modules/integrations/graph/**`: one Graph client used by mail, SharePoint / OneDrive and
 nothing else — client-credentials token (tenant id, client id, client secret; cached until shortly before
 expiry; never logged), requests through the egress policy with a `graph` purpose and a preset allow-list
@@ -114,7 +114,7 @@ permission `Mail.Send`; document how to restrict the app to one mailbox). Settin
 SMTP and Graph (send a test message to the signed-in administrator only). Also owns: egress purposes and
 presets for storage providers and for the OIDC endpoints of package I.
 
-### D. E-mail template centre — compliance_engineer (rich editor component from ui_foundation_engineer)
+### D. E-mail template centre — compliance maintainer (rich editor component from UI foundation maintainer)
 New module `server/modules/mailTemplates` + `client/src/features/mailTemplates`. Tables for templates and
 versions: key, name, description, category, format (`html` | `text`), subject, body, declared variables,
 state (draft / published), `system` flag. Every built-in template (registered through
@@ -127,13 +127,13 @@ window notice. Editor: format choice (rich HTML or plain text), variable palette
 data, "Send test to me", version history, restore. HTML is sanitised on the server on save and again on
 render; a text alternative is always produced. Capability `mail.manage`.
 
-### E. Mail and storage administration pages — siem_engineer
+### E. Mail and storage administration pages — SIEM maintainer
 `client/src/features/mail` ("E-mail delivery": sender, SMTP form, Graph form, primary / secondary, audit
 copy, retention, test buttons, clear state badges) and `client/src/features/storage` ("Storage
 connections": list, an add / edit wizard per provider with the provider's own field names, test, enable,
 assignments of package G; "SharePoint order sync" settings of package H). Forms, not JSON.
 
-### F. Order workflow designer — orders_engineer (canvas component from ui_foundation_engineer)
+### F. Order workflow designer — orders maintainer (canvas component from UI foundation maintainer)
 Server: draft workflows (create from the standard workflow, from a copy, or blank), save draft, validate
 with precise messages, publish (new version), "install the standard workflow now" (today it appears only
 with the first order). Client: the Workflows page gets a **wizard** (statuses → transitions → who may move
@@ -142,33 +142,33 @@ transitions as arrows, side panel for properties) editing the same draft, plus a
 read-only view of the published version. The wizard is the fully keyboard- and screen-reader-operable
 path; the canvas must still be keyboard-reachable.
 
-### G. Storage connections — files_engineer (+ portable_ops_engineer, portable_contract_engineer)
+### G. Storage connections — files maintainer (+ portable ops maintainer, portable contract maintainer)
 New module `server/modules/storage`. Table of connections (provider kind, display name, non-secret
 configuration, encrypted credentials, enabled, last test result) and of assignments (purpose →
-connection). Adapter interface, final names by files_engineer on day one:
+connection). Adapter interface, final names by files maintainer on day one:
 `test()`, `ensureFolder(path[])`, `put({ path[], name, size, sha256, contentType, body, signal }) →
 { remoteId, size }`, `remove(remoteId)` — all through the egress policy.
-- files_engineer: registry, API (`storage.connections.*`, `storage.assignments.*`), **S3-compatible**
+- Files maintainer: registry, API (`storage.connections.*`, `storage.assignments.*`), **S3-compatible**
   adapter (SigV4; presets Amazon S3, Wasabi, Backblaze B2, custom endpoint; bucket, region, prefix) and
   **Azure Blob** adapter (account, container, prefix; shared key or SAS), and the **order-file copy**
   pipeline: when an order file is accepted, a fenced job copies it to each connection assigned to "order
   files", verifies size and digest where the provider reports them, records state per file and connection,
   retries with backoff, and never deletes remote objects on its own.
-- portable_ops_engineer: **Dropbox** and **Google Drive** adapters, including the administrator's
+- Portable ops maintainer: **Dropbox** and **Google Drive** adapters, including the administrator's
   "Connect" consent flow (authorization code with PKCE and `state`, refresh token stored encrypted, exact
   redirect URI shown for the provider's app registration).
-- portable_contract_engineer: **Microsoft Graph drive** adapter (SharePoint document library and OneDrive
+- Portable contract maintainer: **Microsoft Graph drive** adapter (SharePoint document library and OneDrive
   for Business) on the Graph client of package C: site-address discovery, drive and folder selection,
   upload sessions for large files; and package H.
 
-### H. SharePoint order-data sync — portable_contract_engineer
+### H. SharePoint order-data sync — portable contract maintainer
 One list item per order in a SharePoint list chosen (or created) by the administrator: reference, customer
 reference, status, packets / tiers, totals, dates, link to the order in the portal. Updated when the order
 changes, through a fenced outbox job; idempotent by order public id. Folder labels for order files follow
 the master prompt (first two characters of the first name, full last name, customer reference, safe order
 label; Unicode, length and collision handling); labels are display metadata only and never logged.
 
-### I. Microsoft Entra ID sign-in — identity_engineer (assurance: assurance_engineer)
+### I. Microsoft Entra ID sign-in — identity maintainer (assurance: assurance maintainer)
 Server (`server/modules/identity/sso/**`): settings (enabled, tenant id — a single tenant GUID, `common`
 and `organizations` refused —, client id, client secret, button label, allowed e-mail domains, trust Entra
 MFA yes / no, just-in-time provisioning off / customers / staff with an Entra app-role mapping); the
@@ -182,19 +182,19 @@ Deactivated portal users cannot sign in through SSO. Client: a full-width **"Sig
 the sign-in page (shown only when enabled; label from the setting), the callback / refusal pages, the
 link / unlink controls, the "Single sign-on" administration page with a **Test sign-in** action, and the
 sign-in method on the staff and customer lists.
-assurance_engineer: decision 3 and 4 in code and tests — session assurance from `amr`, fallback to the
+Assurance maintainer: decision 3 and 4 in code and tests — session assurance from `amr`, fallback to the
 local factor, step-up for accounts without a local password (fresh re-authentication at Entra with
 `max_age=0` and a checked `auth_time`, or a local passkey / TOTP), the break-glass invariant, and the
 negative tests (replayed state, wrong tenant, wrong audience, unsigned / `none` token, stale `auth_time`,
 unlinked identity, deactivated user, e-mail collision without link).
 
-### J. Automations — engagement_engineer (server), audit_engineer (client and trigger catalogue)
+### J. Automations — engagement maintainer (server), audit maintainer (client and trigger catalogue)
 New module `server/modules/automations` + `client/src/features/automations`.
 - Model: automation = name, enabled, one **trigger** (event from the catalogue, or "manual" / "schedule"),
   optional **conditions** (field, operator, value — all-of / any-of groups, no expressions), ordered
   **actions**; versioned on save; runs table (trigger event id, state, per-action result, timings,
   correlation id).
-- Trigger catalogue (audit_engineer, with each owning module): a curated list of event names with a
+- Trigger catalogue (audit maintainer, with each owning module): a curated list of event names with a
   human label, the fields available to conditions and templates, and the people that can be addressed
   (for example the order owner, the acting user, administrators). Start with: account registered /
   activated, password reset requested / changed, order created / status changed / assigned, file uploaded,
@@ -213,16 +213,16 @@ New module `server/modules/automations` + `client/src/features/automations`.
   with per-action results; enable / disable; duplicate; starter recipes (order confirmation e-mail,
   invoice receipt, new-ticket notice to staff, backup-failed alert).
 
-### K. Shared interface components — ui_foundation_engineer
+### K. Shared interface components — UI foundation maintainer
 `client/src/ui`: **FlowCanvas** (nodes, edges, pan / zoom, keyboard operation, reduced motion, works under
 our CSP — no inline `<style>` injection, no `unsafe-inline`), **RichTextEditor** for HTML e-mail bodies
 (headings, bold / italic, lists, links, images by https URL, buttons, variables as chips; output goes
 through the server sanitiser), **Wizard / Stepper** if the existing one does not fit, the **SSO button**
 style, and the console navigation for the new pages (E-mail delivery, E-mail templates, Automations,
-Storage connections, Single sign-on, Workflows). Propose the two libraries to `/root` first.
+Storage connections, Single sign-on, Workflows). Propose the two libraries to the lead first.
 Also: run the browser checks for packages D, F and J at 1440 px and 390 px when owners ask.
 
-### L. Backups to a storage connection — recovery_ops_engineer
+### L. Backups to a storage connection — recovery ops maintainer
 Server: after a backup is verified, copy the encrypted archive to the connection assigned to "backups"
 (package G), record the result next to the backup, show it in the backup page. Never upload anything
 unencrypted; never delete remote copies automatically. And the **upgrade path**, which the first real
@@ -230,26 +230,26 @@ installation now depends on: make `deploy/upgrade.sh` usable for this release an
 job that installs the previous release (`d964a3b`), creates data, upgrades to the commit under test and
 runs the smoke checks. Report any step an operator cannot reasonably perform.
 
-### M. Security review — http_security_engineer (reviews, does not author)
-Read-only review, findings to the owner and `/root`: the OIDC flow and session issuance (I), every new
+### M. Security review — HTTP security maintainer (reviews, does not author)
+Read-only review, findings to the owner and the lead: the OIDC flow and session issuance (I), every new
 outbound destination and its egress rule (C, G, H, J), HTML sanitisation and the inert preview (B, D),
 webhook and template injection (J), secret handling everywhere, CSP changes (K). Update the threat model.
 
 ### N. Documents — owners for their module (`API.md`, `VERIFICATION.md`, admin-guide section);
-compliance_engineer for the draft privacy notice (new recipients: Microsoft Graph, the chosen storage
-providers); `/root` for ADRs, status, application context, requirements register and session log.
+compliance maintainer for the draft privacy notice (new recipients: Microsoft Graph, the chosen storage
+providers); the lead for ADRs, status, application context, requirements register and session log.
 
 ## 3. Ports between packages (owners publish exact types in their `API.md` on day one)
 
 | Port | Provider | Consumers |
 | --- | --- | --- |
-| `MailTransport` registration; `MailTemplateStore.resolve(key)` | jobs_engineer | C, D |
-| `GraphClient` | integrations_engineer | B (through C), G / H |
-| `StorageAdapter`, `storage.copy(...)`, assignment purposes `order_files`, `backups`, `order_data` | files_engineer | portable_ops, portable_contract, L, J |
-| `registerAutomationAction`, `registerAutomationTrigger` (catalogue entry + context resolver) | engagement_engineer | D, G, H, engagement, orders, compliance, backup |
-| audit tap (in-transaction, name + safe attributes) | audit_engineer | J |
-| draft workflow API | orders_engineer | client of F |
-| setting field descriptions | platform_engineer | E, I (optional reuse of the form renderer) |
+| `MailTransport` registration; `MailTemplateStore.resolve(key)` | jobs maintainer | C, D |
+| `GraphClient` | integrations maintainer | B (through C), G / H |
+| `StorageAdapter`, `storage.copy(...)`, assignment purposes `order_files`, `backups`, `order_data` | files maintainer | portable ops maintainer, portable contract maintainer, L, J |
+| `registerAutomationAction`, `registerAutomationTrigger` (catalogue entry + context resolver) | engagement maintainer | D, G, H, engagement, orders, compliance, backup |
+| audit tap (in-transaction, name + safe attributes) | audit maintainer | J |
+| draft workflow API | orders maintainer | client of F |
+| setting field descriptions | platform maintainer | E, I (optional reuse of the form renderer) |
 
 ## 4. Security requirements that reviewers will check
 
@@ -268,7 +268,7 @@ providers); `/root` for ADRs, status, application context, requirements register
 - Accessibility: every new page passes the axe checks used by the existing feature tests, works at 320 px,
   and is operable by keyboard; drag-only interactions always have a non-drag alternative.
 
-### 4.1 Review gates added after the design review (http_security_engineer, accepted by /root)
+### 4.1 Review gates added after the design review (HTTP security maintainer, accepted by the lead)
 
 - **I (SSO):** `state` is consumed atomically and is bound to its purpose (sign-in, link, step-up, test),
   the browser (pre-auth cookie) and, for link / step-up, the session. Enforce verifier, nonce, an explicit
@@ -306,4 +306,4 @@ providers); `/root` for ADRs, status, application context, requirements register
 
 Types and lint clean for your paths; tests for the service rules and the negative cases; component tests
 with axe for each page; `API.md` and `VERIFICATION.md` updated, stating plainly what was tested against a
-fake and what has never touched the real provider; schema final and reported; report to `/root`.
+fake and what has never touched the real provider; schema final and reported; report to the lead.

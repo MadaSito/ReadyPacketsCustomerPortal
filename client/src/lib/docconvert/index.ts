@@ -1,6 +1,6 @@
 /**
  * Public barrel for browser-only document conversion & import helpers (`@/lib/docconvert`).
- * Owner: Package C (`integrations_engineer`). Never import from `server/`.
+ * Owner: Package C (integrations maintainer). Never import from `server/`.
  */
 export {
   DEFAULT_CONVERT_TIMEOUT_MS,

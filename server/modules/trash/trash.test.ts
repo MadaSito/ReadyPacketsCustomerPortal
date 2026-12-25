@@ -1,5 +1,5 @@
 /**
- * Scoped tests for `server/modules/trash` (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Scoped tests for `server/modules/trash` (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  *
  * Uses synthetic fixtures only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`).
  */
@@ -81,8 +81,10 @@ import {
   TRASH_RETENTION_DEFAULT_DAYS,
   TRASH_RETENTION_ORDER_DAYS,
 } from "./settings.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 const schema = {
+  factoryResetRuns, // Increment 25 D10.4: the purge reads the reset gate
   users,
   customerRefReservations,
   customerRefHistory,

@@ -309,7 +309,7 @@ describe("sharepoint order sync (local fakes only)", () => {
     await changeOrder();
     await h.jobs.runAll(SYNC_JOB);
     const before = { ...[...items().values()][0]!.fields };
-    // orders.console.rename sets updatedAt and emits { kind: "updated" } in the rename tx (orders_engineer).
+    // orders.console.rename sets updatedAt and emits { kind: "updated" } in the rename tx (orders maintainer).
     renamedAt = new Date("2026-11-03T09:30:00Z");
     await changeOrder();
     expect(await h.jobs.runAll(SYNC_JOB)).toEqual([{ outcome: "completed", safeCounts: { updated: 1 } }]);

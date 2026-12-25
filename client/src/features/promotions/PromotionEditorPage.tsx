@@ -1,5 +1,5 @@
 /**
- * /admin/promotions/new and /admin/promotions/:promotionId/edit — every control of contract D3. Owner: audit engineer.
+ * /admin/promotions/new and /admin/promotions/:promotionId/edit — every control of contract D3. Owner: audit maintainer.
  * Client checks are for fast, specific feedback; the server validates everything again (and decides).
  * After creation the code is shown once (masked, with Show) together with its link; it can be revealed again later.
  */
@@ -183,7 +183,7 @@ function PromotionForm({ existing, limits }: { existing: PromotionView | undefin
           />
           {f.scopeKind === "products" ? <div id={fieldId("scopeProducts")} tabIndex={-1}><TagInput label="Product IDs" value={f.scopeProducts} onValueChange={(v) => set("scopeProducts", v)} max={200} maxLength={26} normalize={(t) => t.trim().toUpperCase()} error={err("scopeProducts")} /></div> : null}
           {f.scopeKind === "tiers" ? (
-            <fieldset id={fieldId("scopeTiers")} className="space-y-2" aria-describedby={err("scopeTiers") ? `${fieldId("scopeTiers")}-error` : undefined}>
+            <fieldset id={fieldId("scopeTiers")} className="space-y-3" aria-describedby={err("scopeTiers") ? `${fieldId("scopeTiers")}-error` : undefined}>
               <legend className="text-sm font-medium text-ink">Tiers</legend>
               {PROMO_TIER_KEYS.map((tier) => (
                 <Checkbox key={tier} label={tier} checked={f.scopeTiers.includes(tier)} onCheckedChange={(on) => set("scopeTiers", on ? [...f.scopeTiers, tier] : f.scopeTiers.filter((t) => t !== tier))} />

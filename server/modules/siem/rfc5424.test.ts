@@ -2594,6 +2594,73 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
   });
 
+  it("projects Increment 26 workflow clone source IDs and order.questions.phase_applied counts while stripping prompt text", () => {
+    const appliedEntry = findSiemCatalogueEntry("order.questions.phase_applied");
+    expect(appliedEntry).not.toBeNull();
+    expect(appliedEntry?.category).toBe("business");
+    expect(appliedEntry?.increment).toBe("26");
+    expect(appliedEntry?.forwardedAttributes).toEqual(["stage_key", "workflow_version_number", "trigger"]);
+    expect(appliedEntry?.forwardedSafeCounts).toEqual(["applied", "skipped"]);
+
+    const draftEntry = findSiemCatalogueEntry("workflow.draft.changed");
+    expect(draftEntry?.forwardedAttributes).toContain("source_version_public_id");
+    expect(draftEntry?.forwardedAttributes).toContain("source_draft_public_id");
+
+    const sourceDraftId = "01J26DRAFT0000000000000001";
+    const cloned = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "workflow.draft.changed",
+        action: "create",
+        outcome: "completed",
+        resource_type: "order_workflow_draft",
+      }),
+      attributes: {
+        existing_workflow: false,
+        source_draft_public_id: sourceDraftId,
+        prompt: "Secret question text must be stripped",
+      },
+    });
+    expect(cloned.attributes).toEqual({ existing_workflow: false, source_draft_public_id: sourceDraftId });
+    expect(cloned.dropped_attributes).toBe(1);
+
+    // Non-ULID value in source_draft_public_id is rejected by SAFE_ULID_RE.
+    const badClone = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "workflow.draft.changed",
+        action: "create",
+        outcome: "completed",
+        resource_type: "order_workflow_draft",
+      }),
+      attributes: { source_draft_public_id: "not-a-ulid-prompt-text" },
+    });
+    expect(badClone.attributes).toEqual({});
+    expect(badClone.dropped_attributes).toBe(1);
+
+    const applied = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "business",
+        event_name: "order.questions.phase_applied",
+        action: "apply",
+        outcome: "completed",
+        resource_type: "order",
+        actor_role: "system",
+      }),
+      attributes: {
+        stage_key: "phase_1_intake",
+        workflow_version_number: 3,
+        trigger: "transition",
+        order_public_id: "01JORDER000000000000000001",
+        prompt: "Never forward prompt text",
+      },
+      safe_counts: { applied: 4, skipped: 1 },
+    });
+    expect(applied.attributes).toEqual({ stage_key: "phase_1_intake", workflow_version_number: 3, trigger: "transition" });
+    expect(applied.safe_counts).toEqual({ applied: 4, skipped: 1 });
+    expect(applied.dropped_attributes).toBe(2);
+  });
+
   it("catalogues and projects Increment 24 portable_transfer and platform.config.* events with closed token-list validation", () => {
     const expected: Array<[string, string, string]> = [
       ["portable.authorization.denied", "security", "WARN"],
@@ -2765,5 +2832,343 @@ describe("RFC 5424 & RFC 5425 golden vectors", () => {
     });
     expect(badTokens.attributes).toEqual({});
     expect(badTokens.dropped_attributes).toBe(3);
+  });
+
+  it("Increment 25: factory reset catalogue, closed stage/evidence_channel enums, category counts, and run_public_id withholding", () => {
+    const adminEvents = [
+      "platform.factory_reset.previewed",
+      "platform.factory_reset.confirmed",
+      "platform.factory_reset.refused",
+      "platform.factory_reset.cancelled",
+      "platform.factory_reset.started",
+      "platform.factory_reset.continued",
+      "platform.factory_reset.abandoned",
+    ];
+    const systemEvents = [
+      "platform.factory_reset.stage_completed",
+      "platform.factory_reset.stage_failed",
+      "platform.factory_reset.expired",
+      "platform.factory_reset.completed",
+      "platform.factory_reset.evidence_sent",
+    ];
+
+    for (const name of [...adminEvents, ...systemEvents]) {
+      const entry = findSiemCatalogueEntry(name);
+      expect(entry, `missing catalogue entry for ${name}`).not.toBeNull();
+      expect(entry!.increment).toBe("25");
+      expect(entry!.resourceType).toBe("factory_reset_run");
+      expect(entry!.forwardable).toBe(true);
+      expect(entry!.withheldLocalKeys).toContain("run_public_id");
+      expect(entry!.forwardedAttributes).not.toContain("run_public_id");
+      expect(entry!.category).toBe(adminEvents.includes(name) ? "admin" : "system");
+    }
+
+    expect(findSiemCatalogueEntry("platform.factory_reset.previewed")!.description).toContain(
+      "customers erased in place",
+    );
+    expect(findSiemCatalogueEntry("platform.factory_reset.completed")!.description).toContain(
+      "customers erased in place",
+    );
+    expect(findSiemCatalogueEntry("platform.factory_reset.confirmed")!.forwardedAttributes).toContain(
+      "evidence_independent",
+    );
+
+    const confirmed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.factory_reset.confirmed",
+        severity_text: "WARN",
+        action: "transition",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+        evidence_independent: true,
+        run_public_id: "01JRESET000000000000000002",
+      },
+    });
+    expect(confirmed.attributes).toEqual({
+      option_staff: false,
+      option_backups: true,
+      option_configuration: false,
+      evidence_independent: true,
+    });
+    expect(confirmed.dropped_attributes).toBe(1);
+
+    // Q25-14 (LD-25-22): platform.factory_reset.cancelled accepts reason_code MANIFEST_CHANGED with 0 dropped attributes and unchanged forwarded fields.
+    const cancelledManifest = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.factory_reset.cancelled",
+        severity_text: "INFO",
+        action: "transition",
+        outcome: "completed",
+        reason_code: "MANIFEST_CHANGED",
+        actor_role: "admin",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: false,
+        option_backups: false,
+        option_configuration: true,
+      },
+    });
+    expect(cancelledManifest.reason_code).toBe("MANIFEST_CHANGED");
+    expect(cancelledManifest.attributes).toEqual({
+      option_staff: false,
+      option_backups: false,
+      option_configuration: true,
+    });
+    expect(cancelledManifest.dropped_attributes).toBe(0);
+
+    // Valid stage, options, reason_code, category safe_counts pass; run_public_id and unknown stage/channel are withheld.
+    const r21ReasonCodes = [
+      "MANIFEST_CHANGED",
+      "HOST_RELEASE",
+      "EVIDENCE_PENDING",
+      "AUDIT_SEAL_INCOMPLETE",
+      "EVIDENCE_NOT_INDEPENDENT",
+      "STALE_RUNNING",
+    ];
+    for (const code of r21ReasonCodes) {
+      const refused = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "admin",
+          event_name: "platform.factory_reset.refused",
+          severity_text: "WARN",
+          action: "refuse",
+          outcome: "refused",
+          reason_code: code,
+          actor_role: "admin",
+          resource_type: "factory_reset_run",
+        }),
+        attributes: {
+          reason_code: code,
+          stage: "revoke_sessions",
+          option_staff: false,
+          option_backups: true,
+          option_configuration: false,
+          run_public_id: "01JRESET000000000000000001",
+        },
+      });
+      expect(refused.reason_code).toBe(code);
+      expect(refused.attributes).toEqual({
+        reason_code: code,
+        stage: "revoke_sessions",
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+      });
+      expect("run_public_id" in refused.attributes).toBe(false);
+      expect(refused.dropped_attributes).toBe(1);
+    }
+
+    const rejectedEnums = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "system",
+        event_name: "platform.factory_reset.evidence_sent",
+        severity_text: "INFO",
+        action: "send",
+        outcome: "completed",
+        actor_role: "system",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        stage: "not_a_real_stage",
+        evidence_channel: "webhook",
+      },
+      safe_counts: {
+        mail_sent: 2,
+        mail_failed: 0,
+        siem_delivered: 1,
+        siem_failed: 0,
+        siem_skipped: 1,
+      },
+    });
+    expect(rejectedEnums.attributes).toEqual({});
+    expect(rejectedEnums.dropped_attributes).toBe(2);
+    expect(rejectedEnums.safe_counts).toEqual({
+      mail_sent: 2,
+      mail_failed: 0,
+      siem_delivered: 1,
+      siem_failed: 0,
+      siem_skipped: 1,
+    });
+
+    const completed = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "system",
+        event_name: "platform.factory_reset.completed",
+        severity_text: "WARN",
+        action: "complete",
+        outcome: "completed",
+        actor_role: "system",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: true,
+        option_backups: false,
+        option_configuration: true,
+      },
+      safe_counts: {
+        removed_customers: 4,
+        removed_staff_erased_in_place: 1,
+        not_removed_external_copy_records: 2,
+        not_removed_referrals_promotions: 0,
+      },
+    });
+    expect(completed.safe_counts).toEqual({
+      removed_customers: 4,
+      removed_staff_erased_in_place: 1,
+      not_removed_external_copy_records: 2,
+      not_removed_referrals_promotions: 0,
+    });
+
+    // L-25bx: SIEM catalogue & projection preserve part_index, part_total, and inventory_sha256 with dropped_attributes = 0.
+    for (const chunkedEvent of [
+      "platform.factory_reset.previewed",
+      "platform.factory_reset.completed",
+      "platform.factory_reset.abandoned",
+      "platform.factory_reset.stage_completed",
+      "platform.factory_reset.stage_failed",
+    ]) {
+      const attrs = findSiemCatalogueEntry(chunkedEvent)!.forwardedAttributes;
+      expect(attrs, `${chunkedEvent} part_index`).toContain("part_index");
+      expect(attrs, `${chunkedEvent} part_total`).toContain("part_total");
+    }
+    expect(findSiemCatalogueEntry("platform.factory_reset.previewed")!.forwardedAttributes).toContain("inventory_sha256");
+    expect(findSiemCatalogueEntry("platform.factory_reset.confirmed")!.forwardedAttributes).toContain("inventory_sha256");
+
+    // 2-part completed event projected to SIEM: part markers survive and dropped_attributes is 0.
+    for (const partIndex of [1, 2]) {
+      const part = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "system",
+          event_name: "platform.factory_reset.completed",
+          severity_text: "WARN",
+          action: "complete",
+          outcome: "completed",
+          actor_role: "system",
+          resource_type: "factory_reset_run",
+        }),
+        attributes: {
+          option_staff: false,
+          option_backups: true,
+          option_configuration: false,
+          backups_outcome: "deleted",
+          part_index: partIndex,
+          part_total: 2,
+        },
+        safe_counts: partIndex === 1
+          ? { removed_customers: 4, removed_orders: 9 }
+          : { not_removed_external_copy_records: 2, not_removed_referrals_promotions: 0 },
+      });
+      expect(part.attributes).toEqual({
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+        backups_outcome: "deleted",
+        part_index: partIndex,
+        part_total: 2,
+      });
+      expect(part.dropped_attributes).toBe(0);
+    }
+
+    // 2-part host-release abandoned event projected to SIEM: part markers and safe_counts survive and dropped_attributes is 0.
+    for (const partIndex of [1, 2]) {
+      const part = sanitizeProjectedEvent({
+        ...sampleEvent({
+          category: "admin",
+          event_name: "platform.factory_reset.abandoned",
+          severity_text: "WARN",
+          action: "abandon",
+          outcome: "completed",
+          reason_code: "HOST_RELEASE",
+          actor_role: "admin",
+          resource_type: "factory_reset_run",
+        }),
+        attributes: {
+          stage: "orders",
+          reason_code: "HOST_RELEASE",
+          backups_outcome: "kept",
+          part_index: partIndex,
+          part_total: 2,
+        },
+        safe_counts: partIndex === 1
+          ? { removed_customers: 3, removed_orders: 5 }
+          : { not_removed_external_copy_records: 1, not_removed_backups: 2 },
+      });
+      expect(part.attributes).toEqual({
+        stage: "orders",
+        reason_code: "HOST_RELEASE",
+        backups_outcome: "kept",
+        part_index: partIndex,
+        part_total: 2,
+      });
+      expect(part.dropped_attributes).toBe(0);
+    }
+
+    // previewed and confirmed carry inventory_sha256 (64-char hex digest) with dropped_attributes = 0.
+    const digest = "a".repeat(64);
+    const previewPart = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.factory_reset.previewed",
+        severity_text: "INFO",
+        action: "read",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: false,
+        option_backups: false,
+        option_configuration: false,
+        inventory_sha256: digest,
+        part_index: 1,
+        part_total: 2,
+      },
+      safe_counts: { removed_customers: 2 },
+    });
+    expect(previewPart.attributes).toEqual({
+      option_staff: false,
+      option_backups: false,
+      option_configuration: false,
+      inventory_sha256: digest,
+      part_index: 1,
+      part_total: 2,
+    });
+    expect(previewPart.dropped_attributes).toBe(0);
+
+    const confirmedWithDigest = sanitizeProjectedEvent({
+      ...sampleEvent({
+        category: "admin",
+        event_name: "platform.factory_reset.confirmed",
+        severity_text: "WARN",
+        action: "transition",
+        outcome: "completed",
+        actor_role: "admin",
+        resource_type: "factory_reset_run",
+      }),
+      attributes: {
+        option_staff: false,
+        option_backups: false,
+        option_configuration: false,
+        evidence_independent: true,
+        inventory_sha256: digest,
+      },
+    });
+    expect(confirmedWithDigest.attributes).toEqual({
+      option_staff: false,
+      option_backups: false,
+      option_configuration: false,
+      evidence_independent: true,
+      inventory_sha256: digest,
+    });
+    expect(confirmedWithDigest.dropped_attributes).toBe(0);
   });
 });

@@ -1,6 +1,6 @@
 /**
  * Payments module — Drizzle MySQL tables (Increment 04, Package K).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  *
  * Additive tables only:
  *  - `payment_attempts`: Hosted Stripe Checkout Session / Square Payment Link lifecycle (`created -> redirected -> paid | failed | expired | cancelled`) with compare-and-set `version` and encrypted redirect capability URL.

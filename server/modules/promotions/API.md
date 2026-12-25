@@ -1,6 +1,6 @@
 # Promotions Module — Server Port & tRPC API Contract (Increment 05 & Increment 06 D5)
 
-Owner: `siem_engineer` (`server/modules/promotions/**`)
+Owner: SIEM maintainer (`server/modules/promotions/**`)
 
 ## Module Exports (for `server/container.ts` & `server/trpc/router.ts`)
 

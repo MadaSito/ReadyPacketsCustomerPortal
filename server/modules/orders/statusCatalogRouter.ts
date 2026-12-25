@@ -1,7 +1,7 @@
 /**
  * Increment 07 (D2) — Order status catalogue tRPC sub-router (`trpc.orders.statusCatalog.*`).
  *
- * Owner: recovery_ops_engineer (Package C).
+ * Owner: recovery ops maintainer (Package C).
  * Authz:
  *  - `list` & `attentionCounts`: `staffProcedure.use(requireCapability("orders.read_all"))` before `.input(...)`
  *  - `create`, `update`, `reorder`, `retire`, `restore`: `adminProcedure.use(requireCapability("orders.statuses.manage"))`
@@ -17,6 +17,7 @@ import {
   statusCatalogLabelSchema,
   validateStatusCancelCategoryRule,
 } from "../../../shared/orderStatusCatalog.js";
+import { roleHasCapability } from "../../../shared/capabilities.js";
 import { adminProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 
 const expectedVersionSchema = z.number().int().min(1).max(2_147_483_647);
@@ -76,7 +77,12 @@ export const statusCatalogRouter = router({
   list: staffProcedure
     .use(requireCapability("orders.read_all"))
     .input(listInputSchema)
-    .query(({ ctx, input }) => ctx.services.orders.statusCatalog.list(input)),
+    .query(({ ctx, input }) =>
+      ctx.services.orders.statusCatalog.list({
+        ...input,
+        includeBlockingDrafts: roleHasCapability(ctx.session.role, "workflows.manage"),
+      }),
+    ),
 
   attentionCounts: staffProcedure
     .use(requireCapability("orders.read_all"))

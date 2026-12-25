@@ -130,7 +130,7 @@ export const orderFileCustomerVersions = mysqlTable("order_file_customer_version
  * Increment 18 (R5-R6, R27-R29): one row per customer removal of an own upload before phase submission. It is the
  * stored outcome for idempotent replay (key scoped to actor; the row binds order and file), the "Removed by customer"
  * marker for staff (row exists and the file is still deleted), and the base of the per-order cap on customer-removed,
- * not yet purged files. No file names, paths or addresses. Migration 0016 (storage_sync_builder generates it).
+ * not yet purged files. No file names, paths or addresses. Migration 0016 (storage sync maintainer generates it).
  */
 export const orderFileCustomerRemovals = mysqlTable("order_file_customer_removals", {
   id: idColumn(),

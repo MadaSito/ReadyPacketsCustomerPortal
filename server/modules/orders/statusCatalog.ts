@@ -1,18 +1,18 @@
 /**
  * Increment 07 (D2) — Admin-managed order status catalogue (`order_status_catalog`).
  *
- * Owner: recovery_ops_engineer (Package C).
+ * Owner: recovery ops maintainer (Package C).
  * Consumers:
- *  - orders_engineer (B): `getManyInTx(keys, tx)` for format-3 live labels, category and attention transitions
- *  - engagement_engineer (F): `listEntries()` for `automations.catalogue` status picker options
- *  - siem_engineer (G), ui_foundation_engineer (A): `trpc.orders.statusCatalog.list`
+ *  - orders maintainer (B): `getManyInTx(keys, tx)` for format-3 live labels, category and attention transitions
+ *  - engagement maintainer (F): `listEntries()` for `automations.catalogue` status picker options
+ *  - SIEM maintainer (G), UI foundation maintainer (A): `trpc.orders.statusCatalog.list`
  *
  * Invariants:
  *  - Seeded idempotently on startup (and lazily on first access) from `BUILT_IN_STATUS_CATALOG` plus every
  *    status key in published `order_workflow_versions`. Existing rows are never overwritten by seeding.
  *  - Bidirectional cancel rule: `key.includes("cancel") <==> category === "canceled"`.
  *  - `key` is immutable once created. Renaming updates format-3 labels immediately while format-1/2 workflows
- *    keep their version-snapshot labels (`orders_engineer`).
+ *    keep their version-snapshot labels (orders maintainer).
  *  - Retiring is refused (`CONFLICT: STATUS_USED_BY_DRAFT`) while any open workflow draft references the key;
  *    existing orders in that status keep and display it.
  *  - Every privileged write runs `actorCheck(principal, tx, "orders.statuses.manage")` as the first statement
@@ -83,7 +83,7 @@ export interface OrderStatusCatalogService {
   /** Trusted internal port (used by `engagement` automations catalogue & internal callers). */
   listEntries(opts?: { includeRetired?: boolean; tx?: DbOrTx }): Promise<StatusCatalogItem[]>;
   /**
-   * Trusted in-tx read port for `orders_engineer`: resolves status keys to `{ key, category, attention, staffLabel, customerLabel, tone, retired }`.
+   * Trusted in-tx read port for orders maintainer: resolves status keys to `{ key, category, attention, staffLabel, customerLabel, tone, retired }`.
    * Missing keys fall back deterministically via `fallbackStatusCatalogLookup(key)` rather than failing old workflows.
    */
   getManyInTx(keys: readonly string[], tx?: DbOrTx): Promise<Map<string, StatusCatalogLookup>>;
@@ -91,7 +91,7 @@ export interface OrderStatusCatalogService {
   getOneInTx(key: string, tx?: DbOrTx): Promise<StatusCatalogLookup>;
 
   /* ---- Router-facing operations ---- */
-  list(opts?: { includeRetired?: boolean; includeUsage?: boolean }): Promise<StatusCatalogItem[]>;
+  list(opts?: { includeRetired?: boolean; includeUsage?: boolean; includeBlockingDrafts?: boolean }): Promise<StatusCatalogItem[]>;
   attentionCounts(): Promise<AttentionCountsView>;
   create(principal: SessionPrincipal, input: CreateStatusCatalogInput): Promise<StatusCatalogItem>;
   update(principal: SessionPrincipal, input: UpdateStatusCatalogInput): Promise<StatusCatalogItem>;
@@ -313,12 +313,16 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
     await seedInFlight;
   }
 
-  async function computeUsageMap(conn: DbOrTx): Promise<Map<string, StatusCatalogUsage>> {
+  const MAX_BLOCKING_DRAFTS = 20;
+
+  async function computeUsageMap(conn: DbOrTx, includeBlockingDrafts = false): Promise<Map<string, StatusCatalogUsage>> {
     const usageByKey = new Map<string, StatusCatalogUsage>();
     const ensureEntry = (key: string): StatusCatalogUsage => {
       let u = usageByKey.get(key);
       if (!u) {
-        u = { activeOrderCount: 0, draftCount: 0, publishedVersionCount: 0 };
+        u = includeBlockingDrafts
+          ? { activeOrderCount: 0, draftCount: 0, publishedVersionCount: 0, blockingDrafts: [] }
+          : { activeOrderCount: 0, draftCount: 0, publishedVersionCount: 0 };
         usageByKey.set(key, u);
       }
       return u;
@@ -326,7 +330,11 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
 
     const [draftRows, activeWorkflowRows, orderGroupRows] = await Promise.all([
       conn
-        .select({ definition: orderWorkflowDrafts.definition })
+        .select({
+          publicId: orderWorkflowDrafts.publicId,
+          name: orderWorkflowDrafts.name,
+          definition: orderWorkflowDrafts.definition,
+        })
         .from(orderWorkflowDrafts)
         .orderBy(asc(orderWorkflowDrafts.id))
         .limit(500),
@@ -344,7 +352,11 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
     for (const draft of draftRows) {
       const keys = collectDraftStatusKeys(draft.definition);
       for (const k of keys) {
-        ensureEntry(k).draftCount += 1;
+        const entry = ensureEntry(k);
+        entry.draftCount += 1;
+        if (includeBlockingDrafts && entry.blockingDrafts && entry.blockingDrafts.length < MAX_BLOCKING_DRAFTS) {
+          entry.blockingDrafts.push({ publicId: draft.publicId, name: draft.name });
+        }
       }
     }
 
@@ -369,9 +381,10 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
 
   async function listInternal(
     conn: DbOrTx,
-    opts?: { includeRetired?: boolean; includeUsage?: boolean },
+    opts?: { includeRetired?: boolean; includeUsage?: boolean; includeBlockingDrafts?: boolean },
   ): Promise<StatusCatalogItem[]> {
     const includeRetired = opts?.includeRetired ?? false;
+    const includeBlockingDrafts = opts?.includeBlockingDrafts === true;
     const rows = await conn
       .select()
       .from(orderStatusCatalog)
@@ -383,7 +396,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
       return rows.map((r) => rowToItem(r));
     }
 
-    const usageMap = await computeUsageMap(conn);
+    const usageMap = await computeUsageMap(conn, includeBlockingDrafts);
     return rows.map((r) =>
       rowToItem(
         r,
@@ -391,6 +404,7 @@ export function createOrderStatusCatalogService(deps: StatusCatalogDeps): OrderS
           activeOrderCount: 0,
           draftCount: 0,
           publishedVersionCount: 0,
+          ...(includeBlockingDrafts ? { blockingDrafts: [] } : {}),
         },
       ),
     );

@@ -1,5 +1,5 @@
 /**
- * Increment 09 (D2.5/D2.6): the platform module's trash participant. Owner: platform module engineer.
+ * Increment 09 (D2.5/D2.6): the platform module's trash participant. Owner: platform module maintainer.
  * Permanent deletion of a customer unlinks the account from its cookie-consent records (`consent.forgetUser`);
  * the anonymous record stays until consent retention ends. Orders hold no platform data. Nothing to stop on
  * trash and nothing to veto on restore. Idempotent: a retry finds no linked rows and reports 0.

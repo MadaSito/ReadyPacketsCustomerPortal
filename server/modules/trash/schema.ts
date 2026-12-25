@@ -1,6 +1,6 @@
 /**
  * Trash coordinator durable tables (Increment 09, Decision D2.3–D2.5 & D2.8).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Security & durability invariants:
  *  - Customer IDs (`RPCUS-...`) and order numbers (`RP-...`) carry letters from the customer's name and are personal

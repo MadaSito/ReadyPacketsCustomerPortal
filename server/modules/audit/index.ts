@@ -1,5 +1,5 @@
 /**
- * Audit module (audit center) — public service surface and factory. Owner: audit engineer.
+ * Audit module (audit center) — public service surface and factory. Owner: audit maintainer.
  * Reached as `deps.services.auditCenter` (the emitter is `deps.audit`). See API.md.
  */
 import type { ModuleDeps } from "../../container.js";
@@ -41,9 +41,11 @@ type Tail<F> = F extends (ctx: AuditCtx, principal: P, ...rest: infer R) => infe
 
 export interface AuditModule extends ModuleLifecycle {
   /* ---- for other modules (SIEM, backup, portable) — no principal: trusted server-side callers only ---- */
-  readEventsAfter(cursor: string | null, limit: number): Promise<{ events: AuditEnvelope[]; nextCursor: string | null; headSeq: number; pruned: number; missing: number }>;
+  readEventsAfter(cursor: string | null, limit: number, upToSeq?: number): Promise<{ events: AuditEnvelope[]; nextCursor: string | null; headSeq: number; pruned: number; missing: number }>;
+  readSealedEventsByIds(eventIds: readonly string[]): Promise<{ events: AuditEnvelope[]; unsealedEventIds: string[] }>;
   projectForExternal(event: AuditEnvelope): ExternalAuditEvent;
-  sealPending(options?: { fullScan?: boolean }): Promise<{ sealed: number; headSeq: number }>;
+  sealPending(options?: { fullScan?: boolean; lockWaitTimeoutSec?: number }): Promise<{ sealed: number; headSeq: number }>;
+  createSystemCheckpoint(reason: "factory_reset"): Promise<{ publicId: string; seq: number; headHash: string }>;
   verifyChain(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>;
   /**
    * Package J: installs the in-transaction tap (automations module, from its `init()`). Throws when the
@@ -143,7 +145,8 @@ export function createAuditModule(deps: ModuleDeps): AuditModule {
   deps.jobs.registerSchedule({ name: "audit.retention.daily", type: retention.RETENTION_JOB, everyMs: 24 * 3_600_000 });
 
   return {
-    readEventsAfter: (cursor, limit) => searchSvc.readEventsAfter(ctx, cursor, limit),
+    readEventsAfter: (cursor, limit, upToSeq) => searchSvc.readEventsAfter(ctx, cursor, limit, upToSeq),
+    readSealedEventsByIds: (eventIds) => searchSvc.readSealedEventsByIds(ctx, eventIds),
     projectForExternal,
     registerTap: (tap) => {
       if (!isDurableAuditEmitter(deps.audit)) throw new Error("the audit tap needs the durable audit emitter");
@@ -152,6 +155,7 @@ export function createAuditModule(deps: ModuleDeps): AuditModule {
     tapStats: () => (isDurableAuditEmitter(deps.audit) ? deps.audit.tapStats() : null),
     triggerCatalogue: () => TRIGGER_CATALOGUE,
     sealPending: (options) => chain.sealPending(options),
+    createSystemCheckpoint: (reason) => integrity.createSystemCheckpoint(ctx, reason),
     verifyChain: (options) => chain.verify(options),
 
     orderActivity: bind(ctx, orderActivity.listOrderActivity),

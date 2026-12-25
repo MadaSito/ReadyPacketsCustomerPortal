@@ -1,4 +1,4 @@
-/** /admin/community — review queue, reports and moderation log. Owner: audit_engineer (package M). */
+/** /admin/community — review queue, reports and moderation log. Owner: audit maintainer (package M). */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Check, EyeOff, MessagesSquare, Trash2 } from "lucide-react";
 import { useState } from "react";

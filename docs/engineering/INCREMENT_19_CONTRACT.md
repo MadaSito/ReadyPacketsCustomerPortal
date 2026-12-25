@@ -2,7 +2,7 @@
 
 Source: owner request relayed by the lead (2026-12-10 20:06 EST), verbatim: "add a feature that will add the link button to the order sharepoint sync folder on the admin portal so the admin can easily find the sharepoint files". The lead's guard rails are binding unless contradicted below. Investigated against main 8b922a92. Synthetic examples only (Zeus Greene, RPCUS-ZEUGREE-A1B2C3D4, RP-C3D4-ZEUGRE-ICEQUE-001, contoso.sharepoint.com).
 
-Owners: design and server — identity_builder (storage paths); UI — client_builder; SIEM catalogue — observability_builder; design review — mfa_security_reviewer. No feature code before the design verdict has no open High or Medium.
+Owners: design and server — identity maintainer (storage paths); UI — client maintainer; SIEM catalogue — observability maintainer; design review — security reviewer. No feature code before the design verdict has no open High or Medium.
 
 ## A. What exists today (code facts)
 
@@ -118,11 +118,11 @@ R14. Every `openLink` call records `storage.order_folder.link_issued` (category 
 
 It records no address, path, folder name, site, library, connection name or customer ID. Authorisation denials keep the existing `authz.access.denied`. The list query (R4) is not audited, the same as `forOrder`.
 
-R15. The SIEM catalogue entry is added by observability_builder with exactly these safe attributes. The application log writes only the reason code and correlation ID on failure.
+R15. The SIEM catalogue entry is added by observability maintainer with exactly these safe attributes. The application log writes only the reason code and correlation ID on failure.
 
 R16. No new `Cache-Control` code: the central `/api` no-store (A) covers both procedures. The server test asserts it on the mutation response.
 
-## E. Client (client_builder; placement confirmed in its audit)
+## E. Client (client maintainer; placement confirmed in its audit)
 
 R17. **Header.** In `OrderDetailView`, only when `consoleArea`, a secondary action goes in `PageHeader.actions` for the primary target only (lead decision H3).
 - Rendered only when `links` returns a primary item.
@@ -195,7 +195,7 @@ R24. Server (storage):
   - the audit event's attributes are exact and contain no address;
   - `Cache-Control: no-store` on the mutation response.
 
-Client (client_builder): the two-step flow, the https guard, disabled reason, focus, live region, customer-area isolation, axe, 320 px.
+Client (client maintainer): the two-step flow, the https guard, disabled reason, focus, live region, customer-area isolation, axe, 320 px.
 
 ## H. Decisions (lead, 2026-12-10 20:11 EST; owner informed, owner may change)
 
@@ -216,7 +216,7 @@ Client (client_builder): the two-step flow, the https guard, disabled reason, fo
 
 These go to "not verified" in the increment 19 verification record (R25 of increment 18 applies: lead-verified, engineer-reported and not verified, kept separate).
 
-## J. UI strings (proposed; client_builder confirms placement)
+## J. UI strings (proposed; client maintainer confirms placement)
 
 R25. Strings:
 
@@ -245,4 +245,4 @@ The admin guide gets a section "Open SharePoint folder (increment 19)", with the
 
 ## K. Security design review
 
-mfa_security_reviewer, design review of 3ae9f34f: no High, no Medium. Lows DL1–DL4 are folded in above (R9 path rule, R19 caches, R11 budgets, R1 disclosure). Advisories are folded in at R24 (logs), R19 and R21 (masking, `connectionName` as text). Step-up: not warranted, per the reviewer (H1).
+Security reviewer, design review of 3ae9f34f: no High, no Medium. Lows DL1–DL4 are folded in above (R9 path rule, R19 caches, R11 budgets, R1 disclosure). Advisories are folded in at R24 (logs), R19 and R21 (masking, `connectionName` as text). Step-up: not warranted, per the reviewer (H1).

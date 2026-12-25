@@ -104,7 +104,7 @@ export function mfaStateOf(row: StateRow, session?: PendingSession | null): MfaM
   };
 }
 
-/** Port at `deps.services.assurance` (assurance_builder). Absent in isolated harnesses. */
+/** Port at `deps.services.assurance` (assurance maintainer). Absent in isolated harnesses. */
 type AssuranceEmailPorts = {
   invalidateEmailCodesInTx?: (tx: Tx, input: { userId: number; sessionIds?: readonly string[] }) => Promise<number>;
   getAssuranceState?: (userId: number, tx?: DbOrTx) => Promise<{ strongFactorEnrolled?: boolean; totpEnrolled?: boolean; passkeyCount?: number }>;

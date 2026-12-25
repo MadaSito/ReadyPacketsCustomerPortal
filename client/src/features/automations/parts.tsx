@@ -1,6 +1,6 @@
 /**
  * automations feature — editors shared by the wizard and the canvas side panel, plus small presentational parts.
- * Owner: siem_engineer (Increment 07 Package G client). Every control has a visible label; errors are tied to their fields.
+ * Owner: SIEM maintainer (Increment 07 Package G client). Every control has a visible label; errors are tied to their fields.
  */
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import type { SelectHTMLAttributes } from "react";
@@ -693,7 +693,7 @@ function ConfigFieldControl({ field, step, draft, onChange, catalogue, error, di
     const chosen = Array.isArray(value) ? (value as string[]) : [];
     const options = templateFields(draft.trigger, catalogue).filter((f) => !f.personal);
     return (
-      <fieldset className="flex flex-col gap-2">
+      <fieldset className="flex flex-col gap-3">
         <legend className="text-sm font-medium text-ink">{field.label}{field.required ? " (required)" : ""}</legend>
         {hint ? <p className="text-sm text-muted">{hint}</p> : null}
         {options.length === 0 ? <p className="text-sm text-muted">This trigger has no fields to send.</p> : options.map((f) => (

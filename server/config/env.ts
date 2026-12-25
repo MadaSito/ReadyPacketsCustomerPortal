@@ -1,5 +1,5 @@
 /**
- * Validated runtime configuration. Owner: platform engineer.
+ * Validated runtime configuration. Owner: platform maintainer.
  *
  * Rules:
  *  - No defaults for secrets. Missing/weak/placeholder/duplicated secrets refuse startup (fail closed).
@@ -52,6 +52,7 @@ export const ENV_VARIABLES: readonly EnvVariable[] = [
   { name: "RP_INSTALLATION_ID", secret: false, required: true, description: "Stable installation identifier, lowercase [a-z0-9-], 3-63 chars" },
   { name: "RP_RELEASE_REF", secret: false, required: false, description: "Release reference reported in health/audit" },
   { name: "RP_SERVICE_NAME", secret: false, required: false, description: "Service name for logs/SIEM (default portal)" },
+  { name: "RP_INSTALL_KIND", secret: false, required: false, description: "native | docker (default native). The Docker kit sets docker; it keeps no backups, so backup-only options are refused there." },
   { name: "RP_DATA_KEYRING", secret: true, required: true, description: "JSON {\"current\":\"<id>\",\"keys\":{\"<id>\":\"<base64 32 bytes>\"}} — field-encryption keyring incl. retired keys for dual-read" },
   { name: "RP_INDEX_KEY", secret: true, required: true, description: "Base64 32-byte blind-index HMAC key" },
   { name: "RP_INDEX_KEY_PREVIOUS", secret: true, required: false, description: "Previous blind-index key, set ONLY during a blind-index transition (dual lookup)" },
@@ -165,6 +166,8 @@ const configSchema = z.object({
   installationId: z.string().regex(/^[a-z0-9][a-z0-9-]{2,62}$/, "must be lowercase [a-z0-9-], 3-63 characters"),
   releaseRef: z.string().regex(/^[A-Za-z0-9._+-]{1,80}$/, "must be 1-80 characters of [A-Za-z0-9._+-]"),
   serviceName: z.string().regex(/^[a-z][a-z0-9-]{0,39}$/, "must be lowercase [a-z0-9-], at most 40 characters"),
+  /** Increment 25 (D7.2, D14): how the portal is installed. The Docker kit keeps no backups. */
+  installKind: z.enum(["native", "docker"]),
   dataKeyring: keyringSchema,
   indexKey: base64Key32,
   /** Set only during a blind-index transition: lookups try current then previous. */
@@ -209,6 +212,7 @@ const FIELD_TO_VARIABLE: Record<string, string> = {
   installationId: "RP_INSTALLATION_ID",
   releaseRef: "RP_RELEASE_REF",
   serviceName: "RP_SERVICE_NAME",
+  installKind: "RP_INSTALL_KIND",
   dataKeyring: "RP_DATA_KEYRING",
   indexKey: "RP_INDEX_KEY",
   previousIndexKey: "RP_INDEX_KEY_PREVIOUS",
@@ -342,6 +346,7 @@ function evaluate(env: Env, options: LoadOptions): Evaluation {
     installationId: env.RP_INSTALLATION_ID,
     releaseRef: env.RP_RELEASE_REF ?? "unreleased",
     serviceName: env.RP_SERVICE_NAME ?? "portal",
+    installKind: env.RP_INSTALL_KIND ?? "native",
     dataKeyring: keyring,
     indexKey: secrets.RP_INDEX_KEY,
     previousIndexKey: secrets.RP_INDEX_KEY_PREVIOUS,

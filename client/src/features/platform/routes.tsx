@@ -1,4 +1,4 @@
-/** platform feature — routes, navigation and the console overview widget. Owner: platform engineer. Every page is lazy; console pages are admin/staff only and /account/privacy is any full session. The server re-checks. */
+/** platform feature — routes, navigation and the console overview widget. Owner: platform maintainer. Every page is lazy; console pages are admin/staff only and /account/privacy is any full session. The server re-checks. */
 import { lazy } from "react";
 import { Activity, Cookie, ListChecks, Settings2, ShieldCheck } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

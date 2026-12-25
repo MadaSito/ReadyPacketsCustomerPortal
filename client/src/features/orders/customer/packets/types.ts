@@ -1,5 +1,5 @@
 /**
- * Types the packet picker needs from `orders.catalog.list` and `orders.quote` (agreed with orders_engineer,
+ * Types the packet picker needs from `orders.catalog.list` and `orders.quote` (agreed with orders maintainer,
  * increment 02 contract §B/§C). Structural on purpose: the router output satisfies them.
  */
 export const PACKET_TIERS = ["Basic", "Standard", "Premium"] as const;

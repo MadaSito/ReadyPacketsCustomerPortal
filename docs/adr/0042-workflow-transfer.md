@@ -17,7 +17,7 @@ The owner asks to export workflows individually, as a selection or all at once, 
   2. **Apply.** For each workflow the administrator chooses **Create as new workflow** (the key is made unique), **Add as a draft of the existing workflow**, or **Skip**. Every unresolved reference must be mapped to a local policy or its gate removed explicitly. Apply needs an idempotency key.
 - **Switch.** The feature sits behind the setting `orders.workflow_transfer.enabled`, which is off by default; switching it on is audited. The procedures are `orders.admin.workflows.transfer.{status,export,preview,applyImport}`.
 - **Pending drafts.** An existing workflow that already has a pending draft cannot receive a second one from an import. Choose another option or finish that draft first.
-- **As implemented** (orders_engineer):
+- **As implemented** (orders maintainer):
   - The workflow description is exported as `null`, because there is no description column.
   - Imported drafts record their source as `blank`. Provenance is kept in `order_workflow_imports` and the audit trail.
   - Customers and staff get FORBIDDEN from the admin procedures.

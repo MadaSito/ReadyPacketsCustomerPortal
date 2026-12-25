@@ -1,7 +1,7 @@
 # ReadyPackets Portal — Build Contract
 
-The team's working agreement for the secure rebuild. The integrator (`/root`) owns this file. If something
-here conflicts with the source specifications, the specifications win — tell `/root`.
+The team's working agreement for the secure rebuild. The integrator (the lead) owns this file. If something
+here conflicts with the source specifications, the specifications win — tell the lead.
 
 ## 1. What we are building
 
@@ -64,7 +64,7 @@ scripts/dev/add-dep.sh <pkg>              # only if truly needed; record why in 
 ```
 
 - **Never** run `pnpm install`, bare `tsc`, bare `vitest`, `vite`, `pnpm dev`, a browser, Playwright or any
-  long-lived server. Only `/root` and the UI foundation engineer run builds/browsers. Verify UI with jsdom
+  long-lived server. Only the lead and the UI foundation maintainer run builds/browsers. Verify UI with jsdom
   component tests (`@testing-library/react`, `axe-core`).
 - Never run `git add -A`, `git commit -a`, `git stash`, `git reset`, `git checkout -- .`, `git rebase` or push.
   Commit **only your own paths** through `scripts/dev/commit.sh`, early and often (small, conventional
@@ -81,23 +81,23 @@ insertion described below, using a targeted edit (never rewrite the file), and n
 
 | Path | Owner |
 | --- | --- |
-| `server/core/**`, `server/container.ts`, `server/main.ts`, `server/trpc/**`, `server/db/**`, `server/http/requestState.ts`, `server/http/moduleRoutes.ts`, `tests/helpers/**`, `tests/foundation.test.ts`, `client/src/lib/{runtime,routes}.ts`, `client/src/app/registry.ts`, `scripts/dev/**`, `scripts/ops/{migrate,seed-demo,create-admin}.ts`, `migrations/**`, root config files, `docs/engineering/**`, `docs/application-context/**`, `docs/session-logs/**` | `/root` (integrator) |
-| `server/modules/identity/**`, `client/src/features/identity/**` | identity_engineer |
-| `server/modules/assurance/**`, `client/src/features/assurance/**` | assurance_engineer |
-| `server/http/**` (except the two integrator files), `server/security/**` (except `fieldCrypto.ts`), `client/src/lib/sessionTransport.ts`, `tests/http/**` | http_security_engineer |
-| `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`, `client/src/features/platform/**`, `scripts/ops/keys/**` | platform_engineer |
-| `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**` | audit_engineer |
-| `server/modules/siem/**`, `client/src/features/siem/**` | siem_engineer |
-| `server/modules/jobs/**`, `client/src/features/jobs/**` | jobs_engineer |
-| `server/modules/orders/**`, `client/src/features/orders/**` | orders_engineer |
-| `server/modules/files/**`, `client/src/features/files/**` | files_engineer |
-| `server/modules/engagement/**`, `client/src/features/engagement/**` | engagement_engineer |
-| `server/modules/compliance/**`, `client/src/features/compliance/**` | compliance_engineer |
-| `portable/**` (contract, writer/reader, verifier CLI, reference importer, adapters) | portable_contract_engineer |
-| `server/modules/portable/**`, `client/src/features/portable/**` | portable_ops_engineer |
-| `server/modules/backup/**`, `client/src/features/backup/**`, `deploy/**`, `.github/**`, `scripts/ops/{backup,restore,install}/**`, `docs/runbooks/**` | recovery_ops_engineer |
-| `server/modules/integrations/**`, `client/src/features/integrations/**` | integrations_engineer |
-| `client/src/{app,ui,styles}/**` (except `app/registry.ts`), `client/src/lib/**` (except integrator + http files), `client/src/features/{auth,dashboard}/**`, `client/index.html`, `client/public/**`, `tests/helpers/clientSetup.ts` | ui_foundation_engineer |
+| `server/core/**`, `server/container.ts`, `server/main.ts`, `server/trpc/**`, `server/db/**`, `server/http/requestState.ts`, `server/http/moduleRoutes.ts`, `tests/helpers/**`, `tests/foundation.test.ts`, `client/src/lib/{runtime,routes}.ts`, `client/src/app/registry.ts`, `scripts/dev/**`, `scripts/ops/{migrate,seed-demo,create-admin}.ts`, `migrations/**`, root config files, `docs/engineering/**`, `docs/application-context/**`, `docs/session-logs/**` | the lead (integrator) |
+| `server/modules/identity/**`, `client/src/features/identity/**` | identity maintainer |
+| `server/modules/assurance/**`, `client/src/features/assurance/**` | assurance maintainer |
+| `server/http/**` (except the two integrator files), `server/security/**` (except `fieldCrypto.ts`), `client/src/lib/sessionTransport.ts`, `tests/http/**` | HTTP security maintainer |
+| `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`, `client/src/features/platform/**`, `scripts/ops/keys/**` | platform maintainer |
+| `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**` | audit maintainer |
+| `server/modules/siem/**`, `client/src/features/siem/**` | SIEM maintainer |
+| `server/modules/jobs/**`, `client/src/features/jobs/**` | jobs maintainer |
+| `server/modules/orders/**`, `client/src/features/orders/**` | orders maintainer |
+| `server/modules/files/**`, `client/src/features/files/**` | files maintainer |
+| `server/modules/engagement/**`, `client/src/features/engagement/**` | engagement maintainer |
+| `server/modules/compliance/**`, `client/src/features/compliance/**` | compliance maintainer |
+| `portable/**` (contract, writer/reader, verifier CLI, reference importer, adapters) | portable contract maintainer |
+| `server/modules/portable/**`, `client/src/features/portable/**` | portable ops maintainer |
+| `server/modules/backup/**`, `client/src/features/backup/**`, `deploy/**`, `.github/**`, `scripts/ops/{backup,restore,install}/**`, `docs/runbooks/**` | recovery ops maintainer |
+| `server/modules/integrations/**`, `client/src/features/integrations/**` | integrations maintainer |
+| `client/src/{app,ui,styles}/**` (except `app/registry.ts`), `client/src/lib/**` (except integrator + http files), `client/src/features/{auth,dashboard}/**`, `client/index.html`, `client/public/**`, `tests/helpers/clientSetup.ts` | UI foundation maintainer |
 
 Shared append-only files (minimal insertion in your own block, never touch others' lines):
 
@@ -229,7 +229,7 @@ never forwarded. Authentication failures use uniform messages and timing (no acc
 | platform | `FieldCrypto`, `SettingsStore`, feature flags, `assertSchemaContract()`, health aggregation over `services.allModules` | everyone |
 | audit | `AuditEmitter`; a read API for SIEM projection (`readEventsAfter(cursor, limit)`) | everyone, siem |
 | integrations | `egress.assertAllowed(url)` SSRF/egress policy + provider status registry | siem, files, jobs (SMTP), platform |
-| http_security | pipeline, `SessionTransport`, `RateLimiter`, download-safe response helpers (`sendPrivateDownload`) | identity, files, audit exports, portable, backup |
+| HTTP security maintainer | pipeline, `SessionTransport`, `RateLimiter`, download-safe response helpers (`sendPrivateDownload`) | identity, files, audit exports, portable, backup |
 
 If you need something from another owner, message them directly with the exact signature you need; do not
 block — code against the agreed signature and use a fake in tests.
@@ -253,7 +253,7 @@ block — code against the agreed signature and use a fake in tests.
 - **Never** use `localStorage`, `sessionStorage`, `indexedDB`, cookies, `alert/confirm/prompt`,
   `dangerouslySetInnerHTML`, inline styles for colours, or raw hex colours. Use the design-system components
   and semantic tokens from `@/ui` only (documented in `client/src/ui/README.md`, published by the UI
-  foundation engineer — **do not start pages until that README exists**; build your server side first).
+  foundation maintainer — **do not start pages until that README exists**; build your server side first).
 - Expected kit (names fixed, props per README): `Button, IconButton, Field, Input, Textarea, Select,
   Checkbox, Switch, RadioGroup, Card, PageHeader, Section, DataTable (responsive table → stacked cards),
   FilterBar, Badge, StatusBadge, Tabs, Dialog, ConfirmDialog, Drawer, DropdownMenu, Tooltip, useToast,
@@ -282,11 +282,11 @@ transport-agnostic — just use `@/lib` helpers.
 3. Positive, negative-authorization, validation and failure-path tests exist; high-impact writes are proven
    to be audited transactionally (audit failure ⇒ no write).
 4. `API.md` and `VERIFICATION.md` are current. Work is committed through `scripts/dev/commit.sh`.
-5. You sent `/root` a short final report: what is done, what is verified, what is not, and any decisions that
+5. You sent the lead a short final report: what is done, what is verified, what is not, and any decisions that
    deserve an ADR.
 
 ## 7. Communication
 
-- Ask the owning engineer directly about their interface. Ask `/root` only for changes to integrator-owned
+- Ask the owning engineer directly about their interface. Ask the lead only for changes to integrator-owned
   files or cross-cutting decisions. Keep messages short and concrete (file path + signature).
-- If you finish early, tell `/root`; there is review and documentation work to pick up.
+- If you finish early, tell the lead; there is review and documentation work to pick up.

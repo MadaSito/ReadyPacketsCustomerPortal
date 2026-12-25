@@ -262,18 +262,43 @@ class FakeAuditStream {
     return ev;
   }
 
-  async readEventsAfter(cursor: string | null, limit: number) {
+  private unsealedEventIds = new Set<string>();
+
+  markUnsealed(eventId: string): void {
+    this.unsealedEventIds.add(eventId);
+  }
+
+  async readEventsAfter(cursor: string | null, limit: number, upToSeq?: number) {
     if (this.scriptedBatches.length > 0) {
       return this.scriptedBatches.shift()!;
     }
     const afterSeq = cursor ? Number(cursor.replace("seq:", "")) : 0;
-    const slice = this.events.filter((e) => (e.chain_seq ?? 0) > afterSeq).slice(0, limit);
+    const headSeq = this.events.length + this.extraHeadSeq;
+    const ceiling = upToSeq === undefined ? headSeq : Math.min(Math.max(0, Math.floor(upToSeq)), headSeq);
+    const slice = this.events
+      .filter((e) => (e.chain_seq ?? 0) > afterSeq && (e.chain_seq ?? 0) <= ceiling)
+      .slice(0, limit);
     const last = slice[slice.length - 1];
     return {
       events: slice,
       nextCursor: last ? `seq:${last.chain_seq}` : cursor,
-      headSeq: this.events.length + this.extraHeadSeq,
+      headSeq,
     };
+  }
+
+  async readSealedEventsByIds(eventIds: readonly string[]) {
+    const byId = new Map(this.events.map((e) => [e.event_id, e]));
+    const events: (ExternalAuditEvent & { actor_user_id?: number; source_address_ref?: string })[] = [];
+    const unsealedEventIds: string[] = [];
+    for (const id of eventIds) {
+      const found = byId.get(id);
+      if (!found || this.unsealedEventIds.has(id) || found.chain_seq === null) {
+        unsealedEventIds.push(id);
+      } else {
+        events.push(found);
+      }
+    }
+    return { events, unsealedEventIds };
   }
 
   projectForExternal(raw: unknown): ExternalAuditEvent {
@@ -1978,6 +2003,155 @@ describe("SIEM forwarding module (RFC 5425 TLS, mTLS, OTLP, outbox, authz, regre
 
     const banPolicyEv = parsed[7]!;
     expect(banPolicyEv.attributes).toEqual({ enabled: true, threshold: 8 });
+
+    await siem.close!();
+  });
+
+  it("Increment 25: spoolNow ignores drain gate, respects upToSeq, never transmits; transmitNow refuses UNSEALED and delivers sealed matching events", async () => {
+    const { h, siem, auditStream } = setupModule();
+    const admin = steppedUpAdmin(h.clock.now());
+    // Simulate maintenance / drain mode: spoolNow MUST ignore the drain gate.
+    (h.services as unknown as Record<string, unknown>).jobAdmin = {
+      isDraining: async () => true,
+    };
+
+    const serverCert = pki.issueServerCert({
+      commonName: "inc25-jsonl.siem.test",
+      dnsNames: ["inc25-jsonl.siem.test"],
+    });
+    const receiver = await startTlsReceiver({
+      certPem: serverCert.certPem,
+      keyPem: serverCert.keyPem,
+      mode: "lines",
+    });
+    activeServers.push(receiver);
+
+    const enabledAdmin = await siem.createDestination(admin, {
+      name: "Inc25 Admin Receiver",
+      enabled: true,
+      format: "jsonl_tls",
+      host: "inc25-jsonl.siem.test",
+      port: receiver.port,
+      allowPrivateNetwork: true,
+      minSeverity: "INFO",
+      categories: ["admin", "system"],
+      secrets: { customCaPem: pki.ca.certPem },
+    });
+
+    const filteredSecurityOnly = await siem.createDestination(admin, {
+      name: "Inc25 Security-Only Receiver",
+      enabled: true,
+      format: "jsonl_tls",
+      host: "inc25-jsonl.siem.test",
+      port: receiver.port,
+      allowPrivateNetwork: true,
+      minSeverity: "INFO",
+      categories: ["security"],
+      secrets: { customCaPem: pki.ca.certPem },
+    });
+
+    const disabledDest = await siem.createDestination(admin, {
+      name: "Inc25 Disabled Receiver",
+      enabled: false,
+      format: "jsonl_tls",
+      host: "inc25-jsonl.siem.test",
+      port: receiver.port,
+      allowPrivateNetwork: true,
+      minSeverity: "INFO",
+      categories: ["admin"],
+      secrets: { customCaPem: pki.ca.certPem },
+    });
+
+    const ev1 = auditStream.append({
+      category: "admin",
+      event_name: "platform.factory_reset.confirmed",
+      severity_text: "WARN",
+      severity_number: 13,
+      action: "confirm",
+      outcome: "completed",
+      actor_role: "admin",
+      resource_type: "factory_reset_run",
+      attributes: {
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+        run_public_id: "01JRESET000000000000000099",
+      },
+    });
+    const ev2 = auditStream.append({
+      category: "system",
+      event_name: "platform.factory_reset.completed",
+      severity_text: "WARN",
+      severity_number: 13,
+      action: "complete",
+      outcome: "completed",
+      actor_role: "system",
+      resource_type: "factory_reset_run",
+      attributes: {
+        option_staff: false,
+        option_backups: true,
+        option_configuration: false,
+      },
+      safe_counts: { removed_customers: 3 },
+    });
+    const ev3Unsealed = auditStream.append({
+      category: "admin",
+      event_name: "platform.factory_reset.started",
+      severity_text: "WARN",
+      severity_number: 13,
+      action: "start",
+      outcome: "completed",
+      actor_role: "admin",
+      resource_type: "factory_reset_run",
+    });
+    auditStream.markUnsealed(ev3Unsealed.event_id);
+
+    // 1. spoolNow up to seq 1 (ignoring drain gate, never transmitting).
+    const spool1 = await siem.spoolNow({ upToSeq: 1 });
+    expect(spool1.cursorSeq).toBe(1);
+    expect(spool1.destinations).toEqual([
+      { publicId: enabledAdmin.publicId, spooled: 1, state: "spooled" },
+      { publicId: filteredSecurityOnly.publicId, spooled: 0, state: "spooled" },
+      { publicId: disabledDest.publicId, spooled: 0, state: "disabled" },
+    ]);
+    expect(receiver.lines.length).toBe(0);
+
+    // 2. transmitNow MUST refuse unsealed events with status: "failed", reasonCode: "UNSEALED".
+    const refused = await siem.transmitNow({
+      eventIds: [ev1.event_id, ev3Unsealed.event_id],
+      timeoutMs: 5_000,
+    });
+    expect(refused).toEqual([
+      { publicId: enabledAdmin.publicId, status: "failed", reasonCode: "UNSEALED" },
+      { publicId: filteredSecurityOnly.publicId, status: "failed", reasonCode: "UNSEALED" },
+    ]);
+    expect(receiver.lines.length).toBe(0);
+
+    // 3. transmitNow delivers sealed matching events and skips filtered destinations (withholding run_public_id).
+    const delivered = await siem.transmitNow({
+      eventIds: [ev1.event_id, ev2.event_id],
+      timeoutMs: 5_000,
+    });
+    expect(delivered).toEqual([
+      { publicId: enabledAdmin.publicId, status: "delivered" },
+      { publicId: filteredSecurityOnly.publicId, status: "skipped" },
+    ]);
+    await waitForCount(() => receiver.lines.length, 2);
+    const wire = receiver.lines.join("\n");
+    expect(wire).not.toContain("01JRESET000000000000000099");
+    expect(wire).not.toContain("run_public_id");
+
+    const received = receiver.lines.map((line) => JSON.parse(line) as ExternalAuditEvent);
+    expect(received.map((e) => e.event_name)).toEqual([
+      "platform.factory_reset.confirmed",
+      "platform.factory_reset.completed",
+    ]);
+    expect(received[0]!.attributes).toEqual({
+      option_staff: false,
+      option_backups: true,
+      option_configuration: false,
+    });
+    expect(received[1]!.safe_counts).toEqual({ removed_customers: 3 });
 
     await siem.close!();
   });

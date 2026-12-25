@@ -1,8 +1,8 @@
 /**
- * Audit center read side: search, detail, pivots, statistics, SIEM read API. Owner: audit engineer.
+ * Audit center read side: search, detail, pivots, statistics, SIEM read API. Owner: audit maintainer.
  * Every read by a person is itself audited (fail closed: if that audit cannot be written, the read is refused).
  */
-import { and, asc, eq, gt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";
 import { notFound, validation } from "../../core/errors.js";
 import { ULID_PATTERN } from "../../core/ids.js";
 import type { SessionPrincipal } from "../../core/types.js";
@@ -261,28 +261,30 @@ export async function readEventsAfter(
   ctx: AuditCtx,
   cursor: string | null,
   limit: number,
+  upToSeq?: number,
 ): Promise<{ events: AuditEnvelope[]; nextCursor: string | null; headSeq: number; pruned: number; missing: number }> {
   let after = decodeSeqCursor(cursor);
   const bounded = Math.min(Math.max(1, Math.floor(limit)), 1000);
   const head = await ctx.chain.head();
+  const targetSeq = upToSeq === undefined ? head.headSeq : Math.min(Math.max(0, Math.floor(upToSeq)), head.headSeq);
   const keys = ctx.chain.keys;
   const events: AuditEnvelope[] = [];
   let pruned = 0;
   let missing = 0;
   let advanced = false;
-  for (let page = 0; page < 20 && events.length === 0 && after < head.headSeq; page += 1) {
+  for (let page = 0; page < 20 && events.length === 0 && after < targetSeq; page += 1) {
     const rows = await ctx.deps.db
       .select({ chain: auditChain, event: auditEvents, tomb: auditTombstones })
       .from(auditChain)
       .leftJoin(auditEvents, eq(auditEvents.id, auditChain.eventRowId))
       .leftJoin(auditTombstones, eq(auditTombstones.seq, auditChain.seq))
-      .where(and(gt(auditChain.seq, after), lte(auditChain.seq, head.headSeq)))
+      .where(and(gt(auditChain.seq, after), lte(auditChain.seq, targetSeq)))
       .orderBy(asc(auditChain.seq))
       .limit(bounded);
     if (rows.length === 0) {
-      // Head claims seqs that have no chain rows: unexplained loss up to the head.
-      missing += head.headSeq - after;
-      after = head.headSeq;
+      // Head claims seqs that have no chain rows: unexplained loss up to the target ceiling.
+      missing += targetSeq - after;
+      after = targetSeq;
       advanced = true;
       break;
     }
@@ -305,6 +307,49 @@ export async function readEventsAfter(
     advanced = true;
   }
   return { events, nextCursor: advanced ? encodeSeqCursor(after) : cursor, headSeq: head.headSeq, pruned, missing };
+}
+
+/**
+ * Targeted read for SIEM synchronous transmission (`siem.transmitNow`): returns only events that are
+ * sealed in `audit_chain` up to the current chain head. Any requested event ID that does not exist or
+ * is not yet sealed is reported in `unsealedEventIds` so the caller fails closed with `UNSEALED`.
+ */
+export async function readSealedEventsByIds(
+  ctx: AuditCtx,
+  eventIds: readonly string[],
+): Promise<{ events: AuditEnvelope[]; unsealedEventIds: string[] }> {
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const id of eventIds) {
+    if (typeof id === "string" && id.length > 0 && !seen.has(id)) {
+      seen.add(id);
+      uniqueIds.push(id);
+    }
+  }
+  if (uniqueIds.length === 0) return { events: [], unsealedEventIds: [] };
+
+  const head = await ctx.chain.head();
+  const rows = await ctx.deps.db
+    .select({ event: auditEvents, chainSeq: auditChain.seq })
+    .from(auditEvents)
+    .leftJoin(auditChain, eq(auditChain.eventRowId, auditEvents.id))
+    .where(inArray(auditEvents.eventId, uniqueIds));
+
+  const sealedById = new Map<string, AuditEnvelope>();
+  for (const { event, chainSeq } of rows) {
+    if (chainSeq !== null && chainSeq !== undefined && chainSeq <= head.headSeq) {
+      sealedById.set(event.eventId, rowToEnvelope(event, chainSeq));
+    }
+  }
+
+  const events: AuditEnvelope[] = [];
+  const unsealedEventIds: string[] = [];
+  for (const id of uniqueIds) {
+    const env = sealedById.get(id);
+    if (env) events.push(env);
+    else unsealedEventIds.push(id);
+  }
+  return { events, unsealedEventIds };
 }
 
 /** Counts used by the integrity page. */

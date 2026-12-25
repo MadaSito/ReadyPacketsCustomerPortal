@@ -236,9 +236,9 @@ The owner requested this on 2026-11-24 (prompt 26). The contract is [INCREMENT_0
 - **Checked by the lead** in a real Chromium against a production build on MySQL: phases, progress, bundles, alerts, statuses, the Stripe setup and a signed webhook, phase files and ZIPs, webhook retry, the P101 auto-queue transport, and SAML against a local fake IdP.
 - **Peer-reported automated tests:** SharePoint sync against mocked Graph, redelivery, stop controls and long delays.
 - **Not verifiable here:** a real Stripe account, an Entra tenant, a SharePoint site, the production P101 / P201 receiver, the Docker image build, a reverse proxy with TLS on a VPS, and SMTP.
-- **Gates:** full vitest at `7c6bb71`, 229 files: 2,894 tests passed, 1 flaky client test (being fixed) and 4 todo. **Final gates** on `fa9780a` (`54c6f26` plus a gitleaks baseline commit): full vitest 229 files, 2,896 passed, 4 todo, 0 failed; type check clean; `eslint . --max-warnings 0` clean; `pnpm audit --prod` reported no known vulnerabilities; gitleaks found no leaks (five reviewed synthetic fixtures were added to `.gitleaksignore` in `fa9780a`). The branch is on [PR #16](https://github.com/MadaSito/ReadyPacketsCustomerPortal/pull/16), to be merged with a merge commit once the four workflows (ci, security, container, native-install) pass; CI results live on the PR. **Since the QA pass:** `54c6f26` shows production dispatches as "Failed" or "Failed (retrying)" with the next attempt time, uses readable trigger labels and adds a "Switched off" badge on the integrations hub; `fd20503` makes the pending-upload guard use layout effects. ui_foundation's sweep on `7c6bb71` found no axe violations and no overflow at 320, 768 and 1280 px in both themes on all changed pages, with reduced motion honoured and one polite announcement per progress change; the Stripe activation confirm dialog and the run-summary callout were not swept. No screen-reader or physical-phone pass was done.
+- **Gates:** full vitest at `7c6bb71`, 229 files: 2,894 tests passed, 1 flaky client test (being fixed) and 4 todo. **Final gates** on `fa9780a` (`54c6f26` plus a gitleaks baseline commit): full vitest 229 files, 2,896 passed, 4 todo, 0 failed; type check clean; `eslint . --max-warnings 0` clean; `pnpm audit --prod` reported no known vulnerabilities; gitleaks found no leaks (five reviewed synthetic fixtures were added to `.gitleaksignore` in `fa9780a`). The branch is on [PR #16](https://github.com/MadaSito/ReadyPacketsCustomerPortal/pull/16), to be merged with a merge commit once the four workflows (ci, security, container, native-install) pass; CI results live on the PR. **Since the QA pass:** `54c6f26` shows production dispatches as "Failed" or "Failed (retrying)" with the next attempt time, uses readable trigger labels and adds a "Switched off" badge on the integrations hub; `fd20503` makes the pending-upload guard use layout effects. The UI foundation maintainer's sweep on `7c6bb71` found no axe violations and no overflow at 320, 768 and 1280 px in both themes on all changed pages, with reduced motion honoured and one polite announcement per progress change; the Stripe activation confirm dialog and the run-summary callout were not swept. No screen-reader or physical-phone pass was done.
 
-**Migration `0007_increment_07`.** 16 new tables, 40 new columns on 11 existing tables and one widened enum (`payment_webhook_events.status`) in 96 statements, with no `DROP`. Reported by /root at `f4fa798`: it applied cleanly on a copy of an increment 06 database (189 → 205 tables, 8 migrations), and existing orders got `payment_state = not_required` and `attention = none`. The schema is frozen; a further change needs `0008`.
+**Migration `0007_increment_07`.** 16 new tables, 40 new columns on 11 existing tables and one widened enum (`payment_webhook_events.status`) in 96 statements, with no `DROP`. Reported by the lead at `f4fa798`: it applied cleanly on a copy of an increment 06 database (189 → 205 tables, 8 migrations), and existing orders got `payment_state = not_required` and `attention = none`. The schema is frozen; a further change needs `0008`.
 
 | Area | What it does | Switch and guard |
 | --- | --- | --- |
@@ -310,7 +310,7 @@ The owner requested this on 2026-11-26 (prompt 34). The contract is [INCREMENT_0
 - **D1 Names.** `users` gains encrypted first, last and preferred name. The display name stays "First Last". Parts for older accounts are derived lazily. Each part is at most 50 UTF-16 units (display name ≤ 101); longer legacy parts are shown and must be shortened on save. Greetings (dashboard, mail `recipient_name`) use the preferred name, else the first name. Port: `identity.users.namePartsInTx`.
 - **D2 Order numbers.** `buildReferenceStem` in `server/modules/orders/references.ts` builds `<prefix>-<C4>-<F3><L3>-<P6>`. `NNN` is allocated under a row lock and never reused. The stem is frozen at creation (`orders.reference_stem`; per-stem rows in `order_reference_counters`, whose `scope` is widened to 32). Existing references are unchanged; imports keep theirs and bump the stem counter. References contain name fragments (THREAT_MODEL §2).
 - **D3 Order groups.** `orders.group_root_order_id` and `carts.add_to_order_public_id` support additions. An addition reuses the root's stem with the next number. A packet already in the group is refused with `PACKET_ALREADY_IN_PROJECT`. Only the customer owner of a non-cancelled project gets `canAddPackets`; the entry point is `/orders/new?addTo=<publicId>`.
-- **D4 Billing profile.** The new module `billingProfile` stores one encrypted profile per user in `customer_billing_profiles`, validated by `shared/billingDetails.ts`. It is owner only and audited without field values. The customer can clear it. There is no self-service account export or erasure yet; an administrator handles privacy requests (portable_contract_engineer).
+- **D4 Billing profile.** The new module `billingProfile` stores one encrypted profile per user in `customer_billing_profiles`, validated by `shared/billingDetails.ts`. It is owner only and audited without field values. The customer can clear it. There is no self-service account export or erasure yet; an administrator handles privacy requests (portable contract maintainer).
 - **D5 Payment confirmation.** Payments are booked from a signed webhook or a provider lookup, through one idempotent function. `bookAuthoritativeAttemptPaymentInTx` records `payment_attempts.booking_source` (`webhook` / `provider_lookup`). Triggers: return page (`payments.confirmCheckoutPayment`, 3 s cooldown), reconciliation (5 min), admin step-up `payments.admin.checkWithStripeNow`. After a 10-minute grace, `STRIPE_WEBHOOK_DELIVERY_MISSING` is raised once per environment. Square stays webhook-first. This replaces increment 07 decision 12.
 - **D6 Wizard.** The customer order page opens on a stepper for the current phase, and the old tabs are under **Order details** (tab deep links open it). Steps come from `client/src/features/orders/stages/wizardModel.ts`.
 - **D7 Publish and tiers.** The designer has a persistent **Publish** button, and a **Publish** row action on `/admin/workflows` drafts (shared `PublishDraftDialog`, same procedure and step-up). Choosing a tier expands its deliverables.
@@ -323,7 +323,7 @@ The owner requested this on 2026-11-27 (prompt 37). The contract is [INCREMENT_0
 - **D1 Mail links.** Shipped templates render their link variables as anchors in the HTML part. Only template literal text and trusted link variables become anchors, and free-form values are never linked (link provenance). Anchors are produced only when the portal address is HTTPS. In the client, `EmailLink` (`client/src/ui`) renders a safe, wrapping `mailto` link.
 - **D2 Trash.**
   - **Columns.** `orders` and `users` gain `trashed_at`, `trashed_by_user_id`, `trash_batch_id`, `trash_reason`, `purge_started_at` and `purged_at`. `purged_at` set means a tombstone.
-  - **Coordinator.** `server/modules/trash` (recovery_ops_engineer) holds the router, settings, retention job `trash.retention_cleanup` (hourly), purge runs and targets, sweeps, deferrals, idempotency keys and retention state.
+  - **Coordinator.** `server/modules/trash` (recovery ops maintainer) holds the router, settings, retention job `trash.retention_cleanup` (hourly), purge runs and targets, sweeps, deferrals, idempotency keys and retention state.
   - **Participants.** Each data-owning module registers a `TrashParticipant` from `init()` via `services.trash.register`. Its `purge(entity, run)` must call `run.assertCurrentInTx(tx)` first in every data-changing transaction and before any provider call. A lost fence throws `PURGE_FENCE_LOST`.
   - **Gates.**
     - A customer must be suspended first (409 `CUSTOMER_NOT_SUSPENDED`).
@@ -333,7 +333,7 @@ The owner requested this on 2026-11-27 (prompt 37). The contract is [INCREMENT_0
   - **Capabilities.** `trash.read`, `trash.manage`, `trash.purge` (step-up) and `trash.retention.manage` (step-up).
   - **Typed confirmation.** The order number, the customer ID, or `DELETE <count>`. It is checked on the server.
   - **Kept records.** Invoices carry frozen buyer and order snapshots. Storage copies follow cases A–D (contract D2.8).
-  - **UI.** `/admin/trash`, by audit_engineer.
+  - **UI.** `/admin/trash`, by audit maintainer.
 - **Owner-managed settings.** `defineSetting({ ownerWriteOnly: true })` requires `managedBy` and implies `exportable: false`. The generic settings write, `setSecret` and configuration import refuse such keys with `SETTING_OWNER_MANAGED`. The three `trash.*` retention keys use it.
 - **Platform participant.** A customer's purge unlinks their consent records (`consent.forgetUser`).
 - **D3 Logo.**
@@ -346,7 +346,7 @@ The owner requested this on 2026-11-27 (prompt 37). The contract is [INCREMENT_0
 ## Increment 10: status colours, policy acknowledgement on a phase
 
 The owner requested this on 2026-11-28 (prompt 38). The contract is [INCREMENT_10_CONTRACT.md](../engineering/INCREMENT_10_CONTRACT.md), decisions D1–D3. Migration `0010_increment_10` (final at `c638093`) is additive only: 3 statements, 5 nullable columns, no new tables or indexes. In progress on `feat/increment-10`.
-<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
+<!-- DRAFT by platform maintainer from the contract; PENDING-OWNER confirmation of names as they land. -->
 
 - **D1 Status colours.**
   - **Palette.** `ORDER_STATUS_COLORS` holds 12 names: slate, blue, indigo, purple, pink, red, orange, amber, lime, green, teal, brown. There are no hex values in data, and `null` means **Automatic**.
@@ -386,7 +386,7 @@ The owner requested this on 2026-11-29 (prompt 40). It changes only the install 
 ## Increment 11: order folders in Microsoft 365
 
 The owner requested this on 2026-12-04 (prompt 41): order folders set in the workflow should be created in SharePoint when the order syncs. The contract is [INCREMENT_11_CONTRACT.md](../engineering/INCREMENT_11_CONTRACT.md). Migration `0011_increment_11` (at `744eb1c`) is additive only: one `CREATE TABLE`. Code final at `4dd0fb0`; merged to `main` as `b089b5d` through PR #35 on 2026-12-04.
-<!-- DRAFT by platform_engineer from the contract; PENDING-OWNER confirmation of names as they land. -->
+<!-- DRAFT by platform maintainer from the contract; PENDING-OWNER confirmation of names as they land. -->
 
 - **Before.** Folders were created only as a side effect of `adapter.put`. A file whose status had no phase went to the literal `{phase}` value `unphased`, and route A ignored the per-phase **Document folder** and **Audio folder**.
 - **Two routes.**
@@ -417,9 +417,9 @@ The owner requested this on 2026-12-04 (prompt 41): order folders set in the wor
 ## Increment 12: welcome wizard
 
 The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_12_CONTRACT.md](../engineering/INCREMENT_12_CONTRACT.md), with D1–D8, the security design review rulings and the screen-owner rulings. Migration `0012_increment_12` (`7f5eb3f`, 18 statements) is additive only. Code final at `273e70c`; merged to `main` as `ca204e7` through PR #37 on 2026-12-04.
-<!-- platform_engineer; names confirmed by the owners' commits listed in STATUS.md. -->
+<!-- Names confirmed by the owners' commits listed in STATUS.md. -->
 
-- **Module.** `server/modules/onboarding` (integrations_engineer), `services.onboarding`, `appRouter.onboarding`.
+- **Module.** `server/modules/onboarding` (integrations maintainer), `services.onboarding`, `appRouter.onboarding`.
   - **Capability.** `onboarding.manage`, for admins only. Step-up is checked inside `admin.publish` and `admin.setEnabled`.
   - **Tables.** `onboarding_wizard` (a singleton, `customer_welcome`), `onboarding_wizard_draft`, `onboarding_wizard_versions` (immutable, with `definition_sha256` and `require_repeat`) and `onboarding_progress` (unique per user and version).
   - **Compliance changes.** `policy_documents.kind` (`standard` | `custom_acceptance`), the `policy_acceptances.context` value `onboarding`, and the append-only table `policy_declines`.
@@ -441,7 +441,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
   - **Accept.** `compliance.policies.acceptOnboardingInTx` (context `onboarding`, log source "Welcome wizard"). A typed-name step is satisfied only by typed evidence.
   - **Decline.** `recordOnboardingDeclineInTx`, with one row per user, policy version and wizard version. With `end_session`, `identity.endSessionInTx` revokes only the initiating session, and the cookie is cleared, all in the same transaction. The public page is `/signed-out`, with fixed text per reason.
   - **Custom acceptances.** `kind = custom_acceptance` implies `requires_acceptance = false` and audience customer. They are hidden from every public, customer and gate path.
-- **Automation.** The ports `validateEmbeddedActions`, `previewEmbeddedActions` and `enqueueEmbeddedActions` (engagement_engineer) are in `shared/onboardingActions.ts`.
+- **Automation.** The ports `validateEmbeddedActions`, `previewEmbeddedActions` and `enqueueEmbeddedActions` (engagement maintainer) are in `shared/onboardingActions.ts`.
   - **Actions offered.** `email.send_template`, `notification.send_in_app`, `dashboard.create_alert`, `support.create_ticket` and `webhook.enqueue_subscription`.
   - **Idempotency.** The key is `onb:v<version>:u<userId>:s:<stepKey>`.
   - **Main switch.** Runs are skipped with `automations_disabled` while `automations.enabled` is off.
@@ -452,7 +452,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
   - **Unavailable policy at run time.** The state becomes `blocked` with `ONBOARDING_POLICY_UNAVAILABLE`, plus one alert (source `onboarding`, severity `error`, "Welcome wizard blocked by unavailable policy", dedup key `onboarding:policy_unavailable:<wizardVersionNumber>:<policyPublicId>`). Transient errors are retryable and raise no alert.
   - **Enabling.** `setEnabled(true)` re-validates the published version.
   - **Preview.** It is inert.
-- **Client.** The feature lives in `client/src/features/onboarding/`: `admin/` (recovery_ops_engineer) and `customer/` (ui_foundation_engineer). The shared form `PolicyStepReviewForm` is in `client/src/lib/agreementGate/` (compliance_engineer). No PostHog or Clarity loads on `/welcome`.
+- **Client.** The feature lives in `client/src/features/onboarding/`: `admin/` (recovery ops maintainer) and `customer/` (UI foundation maintainer). The shared form `PolicyStepReviewForm` is in `client/src/lib/agreementGate/` (compliance maintainer). No PostHog or Clarity loads on `/welcome`.
 - **Audit.**
   - `onboarding.wizard.draft_saved|published|enabled|disabled`;
   - `onboarding.started|step_completed|completed|declined`;
@@ -466,7 +466,7 @@ The owner requested this on 2026-12-04 (message 42). The contract is [INCREMENT_
 
 ## Increment 14: company-branded e-mail
 
-<!-- platform_engineer; names confirmed by the owners' commits listed in STATUS.md (increment 14). -->
+<!-- Names confirmed by the owners' commits listed in STATUS.md (increment 14). -->
 
 Owner's message 46 ([contract](../engineering/INCREMENT_14_CONTRACT.md)). No migration. Landed so far: D2 (`9fd1e37`), D3 (`fa99049`), D4 (`897e4e3`, `72c46c5`), D5 (`3a25edc`), D8 (see below), D9 (`ae39969`), D6 (`27d2390`, `8938525`, `1f67536`), D7 (`adff841`, `6bbdb3d`, `2f7d003`), D11 (`8203aeb`, `229ef22`). A7 (`501a4a1`): the outgoing audit copy may carry the same inline logo; inline bytes never enter retention, capture or the outbox. A6: the SPA CSP allows exactly `frame-src <canonical origin>/api/mail/preview/`; the preview GET returns the same inert 404 for any failure; the hosted demo (header-carried auth) shows only the preview's plain-text part.
 
@@ -483,7 +483,7 @@ Owner's message 46 ([contract](../engineering/INCREMENT_14_CONTRACT.md)). No mig
 ## Increment 13: default order folders
 
 The owner requested this on 2026-12-04 (message 44): SharePoint should create the folders for each order automatically, and an admin section should let administrators add and remove folders and subfolders in the default set. The contract is [INCREMENT_13_CONTRACT.md](../engineering/INCREMENT_13_CONTRACT.md), with amendments A1 (storage rulings, `5893999`), A2 (security design review rulings, `e43cb6e`; A2 wins where they differ) and A3 (clarifications to A2, `a432c17`). Migration `0013_increment_13` (`d7c9de9`) is additive only: three statements (two `CREATE TABLE`, one `CREATE INDEX` on `storage_order_folder_sets` for the pending count). In progress on `feat/increment-13`.
-<!-- platform_engineer; names confirmed by the owners' commits listed in STATUS.md (increment 13). -->
+<!-- Names confirmed by the owners' commits listed in STATUS.md (increment 13). -->
 
 - **Before.** Increment 11 created only each phase's Document and Audio folders, only on destinations that already received order files, and existing orders only on their next change or with **Create folders now**.
 - **D1 Template.** `shared/orderFolderTemplate.ts` (pure). `{ folders: OrderFolderTemplateNode[] }`, nodes `{ name, children }`, literal names only (`{` and `}` refused).
@@ -509,14 +509,14 @@ The owner requested this on 2026-12-04 (message 44): SharePoint should create th
   - **Template change.** If the current template version differs from the pinned one, the run ends `canceled` / `TEMPLATE_CHANGED`. Saving is never blocked by a run.
   - **Back-pressure.** Per-order jobs at most 12 per minute (`next_order_run_at`). With more than 30 `pending` ledger rows (including delayed and retrying work) the job stages nothing and re-enqueues in 60 s. No progress for 6 hours ends the run `failed` / `BULK_STALLED`; an internal error `failed` / `ORDER_FOLDERS_BULK_FAILED`; **Cancel** `canceled` / `ORDER_FOLDERS_BULK_CANCELED`. The two-jobs-at-once bound is per worker process; supported deployments run one.
   - **Audit** `storage.order_folders.bulk_requested` (`eligible`, attribute `scope`), `bulk_completed|bulk_canceled|bulk_failed` (`safeCounts: scanned, staged`).
-- **D5 Console.** Page `/admin/storage/order-folders` (recovery_ops_engineer): **Default folders** (tree editor, **Add several at once**), **Where folders are created** (order-file connections "included for every order", phase connections "included for orders whose workflow phase selects it", the rest selectable), **Existing orders**, **Folders your workflows create**. The tree editor uses nested lists and buttons, not an ARIA tree. The order page section (`OrderFoldersSection.tsx`, `6d82ba0`) gains the disclosure **Show/Hide planned folders (n)** (`storage.manage` only), the route "Order folders only: the folders are created here, no files are copied", two `templateBase: "missing"` sentences (default folders skipped; nothing created on an order-folders-only destination) and the plain text for `PROVIDER_PATH_TOO_LONG` (ui_foundation_engineer).
+- **D5 Console.** Page `/admin/storage/order-folders` (recovery ops maintainer): **Default folders** (tree editor, **Add several at once**), **Where folders are created** (order-file connections "included for every order", phase connections "included for orders whose workflow phase selects it", the rest selectable), **Existing orders**, **Folders your workflows create**. The tree editor uses nested lists and buttons, not an ARIA tree. The order page section (`OrderFoldersSection.tsx`, `6d82ba0`) gains the disclosure **Show/Hide planned folders (n)** (`storage.manage` only), the route "Order folders only: the folders are created here, no files are copied", two `templateBase: "missing"` sentences (default folders skipped; nothing created on an order-folders-only destination) and the plain text for `PROVIDER_PATH_TOO_LONG` (UI foundation maintainer).
 - **D6 Workflows.** `orders.listWorkflowFolderSummaries(tx)`, exposed as `storage.orderFolderTemplate.workflowFolders`: per published workflow (at most 100), the storage folder base and each phase's Document and Audio folder.
 - **D7 Out of scope.** Per-workflow templates, tokens in names, moving files into template folders, deleting or renaming in Microsoft 365, Dropbox and Google Drive, and restoring an earlier template from the page.
 - **Tests** use `graphDriveFake`, including a provider error that echoes a folder name. Not verified against a real Microsoft 365 tenant.
 
 ## Increment 18: order flow, customer file removal, decision message, customer-ID folders
 
-<!-- delivery_builder; facts from the merged code (1632e97), see STATUS.md (increment 18). -->
+<!-- Facts from the merged code (1632e97), see STATUS.md (increment 18). -->
 
 Owner's message 56 ([contract](../engineering/INCREMENT_18_CONTRACT.md)). Migration `0016_increment_18` (additive). Merged as PR #54 (`1632e97`).
 
@@ -529,7 +529,7 @@ Owner's message 56 ([contract](../engineering/INCREMENT_18_CONTRACT.md)). Migrat
 
 ## Increment 19: Open SharePoint folder link, flow order for older-format workflows
 
-<!-- delivery_builder; facts from the code on feat/increment-19-sharepoint-folder-link, see STATUS.md (increment 19). -->
+<!-- Facts from the code on feat/increment-19-sharepoint-folder-link, see STATUS.md (increment 19). -->
 
 Owner's prompt of 2026-12-10, 8:05 PM EST ([contract](../engineering/INCREMENT_19_CONTRACT.md)). No migration. PR #58, merged as `aada543c` from head `e3916943`. The SIEM projection keeps `route` and `library_kind` to closed values (SX1, `e3916943`, `EXTERNAL_ENUM_VOCABULARIES` in `server/modules/audit/envelope.ts`).
 
@@ -539,7 +539,7 @@ Owner's prompt of 2026-12-10, 8:05 PM EST ([contract](../engineering/INCREMENT_1
 
 ## Increment 20: interrupted housekeeping jobs, upgrade gate on small servers
 
-<!-- delivery_builder; facts from the code on feat/increment-20-job-interruptions, see STATUS.md (increment 20). -->
+<!-- Facts from the code on feat/increment-20-job-interruptions, see STATUS.md (increment 20). -->
 
 Prompted by the owner's upgrade of 2026-12-11, which stopped at the unknown-jobs check ([contract](../engineering/INCREMENT_20_CONTRACT.md), [session log](../session-logs/2026-12-11-session-01.md)). No migration (17 migrations, `0000`–`0016`). PR #61.
 
@@ -551,7 +551,7 @@ Prompted by the owner's upgrade of 2026-12-11, which stopped at the unknown-jobs
 
 ## Increment 21: policy centre, order flow, workflow restore, file versions, customer menu
 
-<!-- delivery_builder; facts from the code on feat/increment-21-policies-order-flow, see STATUS.md (increment 21). -->
+<!-- Facts from the code on feat/increment-21-policies-order-flow, see STATUS.md (increment 21). -->
 
 Owner's requests in the session of 2026-12-20 ([contract](../engineering/INCREMENT_21_CONTRACT.md)). Migrations `0017`–`0019` (20 applied). Draft PR #66.
 
@@ -565,7 +565,7 @@ Owner's requests in the session of 2026-12-20 ([contract](../engineering/INCREME
 
 ## Increment 22: bulk reconciliation of unknown-outcome jobs
 
-<!-- delivery_builder; facts from the code on feat/increment-22-bulk-reconcile at 29f203dc, see STATUS.md (increment 22). -->
+<!-- Facts from the code on feat/increment-22-bulk-reconcile at 29f203dc, see STATUS.md (increment 22). -->
 
 Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_22_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). No migration (20 migrations, `0000`–`0019`). PR #74.
 
@@ -577,9 +577,25 @@ Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMEN
 - **Unchanged:** `deploy/upgrade.sh` and its gate, the single action, and nothing is re-run, retried or resent.
 - **Database driver:** `mysql2` is pinned to exactly `3.25.0` in `package.json` (PR #76, advisory GHSA-f763-mv98-7rv9). `3.26.0` and later need an opt-in to retrieve the server's RSA public key without TLS, which breaks non-TLS connections such as the test database; see STATUS L-D2 before changing it. Installer-made installations connect with `tls=required` and accounts `REQUIRE SSL`.
 
+## Increment 26: workflow clean-up, cloning, phase questions, customer upload button, folder switches
+
+<!-- Facts from the code and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73; see STATUS.md (increment 26). -->
+
+Owner's request in the session of 2026-12-23 ([contract](../engineering/INCREMENT_26_CONTRACT.md), [session log](../session-logs/2026-12-23-session-01.md)). Migration `0022_increment_26` (additive, `order_questions`: `template_key`, nullable `asked_by_user_id`, unique `order_questions_template_uq`): 23 migrations (`0000`–`0022`). PR #80, merged to `main` as `b43d2933`. Merged before increment 25, which renumbers its own migration to `0023` when it merges.
+
+- **W1 status removal (`client/src/features/orders/pages/workflows/RemoveStatusDialog.tsx`, `model.ts`, `WorkflowDesignerPage.tsx`):** one dialog from the Statuses step, the canvas and the Phases tab's unused-statuses card; Remove all references or Remap to another status across `states`, `transitions`, `acceptanceGates[].point.stepKey`, `stages[].statusKeys`, `stages[].stageActions.setStatusKey` and the layout; drafts only, saved through `drafts.save` (server validation shown verbatim). `workflow.draft.changed` carries `safeCounts.acceptance_gates_removed`, computed on the server. Status catalogue usage adds `blockingDrafts` (up to 20, `{ publicId, name }`) only for `includeUsage` callers with `workflows.manage` (`statusCatalog.ts`).
+- **W2:** acknowledgement textarea 6 rows and resizable; full-width acceptance choice with row targets; `min-h-11` on every phase editor control.
+- **W3 cloning (`server/modules/orders/workflows.ts`, `CloneWorkflowDialog.tsx`):** `drafts.create` with `from: "copy"` takes `copyVersionId` or `copyDraftId` (new draft of a new workflow, never default, never published); `COPY_SOURCE_CONFLICT`, `COPY_DRAFT_WITH_WORKFLOW`, `COPY_VERSION_REQUIRED`; the source draft is parsed through the draft schema. `workflow.draft.changed` (`action: "create"`) carries `source_draft_public_id` or `source_version_public_id`.
+- **W4 phase questions (`shared/workflowStages.ts`, `server/modules/orders/questions.ts`, `PhaseQuestionsSection.tsx`):** `stage.questions` (≤ 20, key `^[a-z0-9][a-z0-9_-]{0,47}$`, plain-text prompt 1–2,000 characters, bidi override and isolate controls refused for template prompts only, `required` default `false`); `STAGE_QUESTION_KEY_DUPLICATE`, `STAGE_QUESTIONS_ACTION_OFF`; empty arrays normalised away. `applyPhaseTemplatesInTx` runs in the order-locked transaction on create, portable import, transition, review with changes requested and reopen, only for an open or reopened, non-locked, non-canceled current phase (`isCanceledStatus`, N-26y); duplicates are detected only by `ER_DUP_ENTRY` on `order_questions_template_uq`, anything else rolls back. One `insertOrderRowInTx` writes `orders` (single-writer static scan, limits in N-26z). No per-question notifications; the 40 cap counts ad-hoc questions only (60 per phase). `StaffQuestion.askedBy` (`workflow` or `staff`) and `templateKey`; `CustomerQuestion` carries no asker. SIEM `order.questions.phase_applied` (system actor; `stage_key`, `workflow_version_number`, `trigger`; counts `applied`, `skipped`; no prompt text).
+- **C1 (`server/modules/orders/stages.ts`, `PhaseWizard.tsx`):** one predicate (`customerUploadDenial`) for upload admission and `StageWorkspaceStage.canUploadDocument`; the client shows **Upload a response** only from that flag.
+- **S1 (`shared/orderStageFileSync.ts`, `shared/orderFolderPlan.ts`, `phaseSlots.tsx`):** `folders.createDocuments` / `createAudio`, stored only when `false` (the server strips `true`); the folder plan skips switched-off phase folders, the order root anchor is always created, folders are made lazily on first file and never deleted.
+- **Workflow transfer:** format version 6 only when a phase has questions or a switched-off folder; readable versions 1–6; those fields in a file stamped below 6 are `PACKAGE_INVALID`; imports validate questions with the designer rules.
+- **Clicked-pass fixes (engineer-reported; retested by the tester on `cc0e0730`):** publishing or validating a draft whose Start status is in the canceled or done category is refused, and the remove dialog does not offer such a status as the Start replacement (D1); markup in question prompts, draft labels and hints and workflow names is refused when entered, so a published version always round-trips through export and import (D2); the designer's folder summary follows the same phase folder switches as the order folder plan (D3); accessible names, focus return after dialogs and hint wording (D5–D7 rounds).
+- **Unchanged:** existing workflow definitions, digests and v5 exports; orders stay pinned to their workflow version; `order_questions` is still excluded from portable export.
+
 ## Increment 24: choose records from tables, workflow export controls, encrypted configuration files
 
-<!-- delivery_builder; facts from the code and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1, "Deviations and clarifications" D1–D11) on feat/increment-24-portable-selection-config; see STATUS.md (increment 24). -->
+<!-- Facts from the code and docs/engineering/INCREMENT_24_CONTRACT.md (r3.1, "Deviations and clarifications" D1–D11) on feat/increment-24-portable-selection-config; see STATUS.md (increment 24). -->
 
 Owner's request in the session of 2026-12-22 ([contract](../engineering/INCREMENT_24_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). Migration `0021_increment_24` (additive, `records` added to `portable_exports.selection`): 22 migrations (`0000`–`0021`). PR #77.
 
@@ -593,7 +609,7 @@ Owner's request in the session of 2026-12-22 ([contract](../engineering/INCREMEN
 
 ## Increment 23: customers choose and change their own sign-in verification method
 
-<!-- delivery_builder; facts from the code on feat/increment-23-mfa-self-choice, at b7f9e28e, see STATUS.md (increment 23). -->
+<!-- Facts from the code on feat/increment-23-mfa-self-choice, at b7f9e28e, see STATUS.md (increment 23). -->
 
 Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMENT_23_CONTRACT.md), [session log](../session-logs/2026-12-21-session-01.md)). Migration `0020_increment_23` (additive): 21 migrations (`0000`–`0020`). PR #75.
 

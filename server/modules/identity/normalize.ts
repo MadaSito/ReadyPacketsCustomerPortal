@@ -51,7 +51,7 @@ const namePart = (label: string, min: number) =>
     .string()
     .max(400)
     .transform(normalizeName)
-    // /root ruling (final): 50 UTF-16 code units each, so "<First> <Last>" ≤ 101 units fits every downstream cap.
+    // The lead's ruling (final): 50 UTF-16 code units each, so "<First> <Last>" ≤ 101 units fits every downstream cap.
     .refine((value) => value.length >= min && value.length <= NAME_PART_MAX, min === 0 ? `${label} can be at most ${NAME_PART_MAX} characters.` : `Enter a ${label.toLowerCase()} between 1 and ${NAME_PART_MAX} characters.`)
     .refine((value) => !NAME_PART_REFUSED.test(value), `The ${label.toLowerCase()} contains characters that are not allowed.`);
 

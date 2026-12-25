@@ -1,4 +1,4 @@
-/** Console policy document detail (/admin/policies/:documentId). Owner: orders_engineer (compliance admin UI). */
+/** Console policy document detail (/admin/policies/:documentId). Owner: orders maintainer (compliance admin UI). */
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { useState, type FormEvent } from "react";

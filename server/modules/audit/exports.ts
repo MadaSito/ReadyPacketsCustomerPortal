@@ -1,12 +1,12 @@
 /**
  * Evidence exports: request (audited, step-up) → job streams pages into private object storage →
  * download through the hardened private-download helper (audited, requester only, expiring).
- * Owner: audit engineer.
+ * Owner: audit maintainer.
  */
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";
 import { and, desc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
-import { conflict, notFound } from "../../core/errors.js";
+import { conflict, DomainError, notFound } from "../../core/errors.js";
 import { ulid, ULID_PATTERN } from "../../core/ids.js";
 import type { ClaimedJob, Db, JobResult, SessionPrincipal } from "../../core/types.js";
 import { actorOf, assertActorCurrent, assertAuditCapability, type AuditCtx } from "./access.js";
@@ -15,6 +15,7 @@ import { CONTENT_TYPES, csvHeader, encodeRecord, exportRecord, type ExportFormat
 import { afterCursor, compileQuery, encodeCursor, ORDER_NEWEST_FIRST, type AuditQuery } from "./query.js";
 import { rowToEnvelope } from "./rows.js";
 import { auditChain, auditEvents, auditExports, auditTombstones } from "./schema.js";
+import { storageFailureCode } from "../../core/storageFailure.js";
 
 export const EXPORT_JOB = "audit.export.generate";
 export const MAX_EXPORT_ROWS = 100_000;
@@ -338,7 +339,34 @@ export async function openExportDownload(
   if (row.status !== "completed" || !row.objectKey) throw conflict("EXPORT_NOT_READY", "This export is not ready to download.");
   if (row.expiresAt && row.expiresAt.getTime() <= ctx.deps.clock.now().getTime()) throw conflict("EXPORT_EXPIRED", "This export has expired. Please request a new one.");
   // Open the object first so a missing object never produces an "attempted" row for bytes that cannot exist.
-  const stream = await ctx.deps.storage.get(row.objectKey);
+  // N-P20: a row whose object is absent (for example restored from a backup, which does not carry short-lived
+  // exports) fails cleanly as unavailable instead of an internal error.
+  // LD-P2c: every storage read failure maps to UNAVAILABLE (as FILE_BYTES_UNAVAILABLE does); the cause is logged at
+  // warn with the export public id (Node error code only, never the object key).
+  const stream = await ctx.deps.storage.get(row.objectKey).catch((cause: unknown) => {
+    ctx.deps.logger.warn("audit export bytes unavailable", {
+      export_id: row.publicId,
+      reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE",
+      cause: storageFailureCode(cause),
+    });
+    return null;
+  });
+  if (!stream) {
+    // LD-P2c: as FILE_BYTES_UNAVAILABLE does, the failure is audited (no "attempted" row was written).
+    // N-P30: a failed write of this audit event is logged with the reason code; the caller still gets the original
+    // unavailable error, never the audit error.
+    await ctx.deps.audit.record({
+      category: "security", eventName: "audit.export.downloaded", action: "download", outcome: "failed", severity: "ERROR",
+      reasonCode: "AUDIT_EXPORT_BYTES_UNAVAILABLE", actor: actorOf(principal), resource: { type: "audit_export", publicId: exportId }, correlationId: exportId,
+    }).catch((auditError: unknown) => {
+      ctx.deps.logger.error("audit export failed-download audit write failed", {
+        export_id: row.publicId,
+        reason_code: "AUDIT_EXPORT_BYTES_UNAVAILABLE",
+        errorName: auditError instanceof Error ? auditError.name : "unknown",
+      });
+    });
+    throw new DomainError("UNAVAILABLE", "AUDIT_EXPORT_BYTES_UNAVAILABLE", "This export file is unavailable. Please request a new one.");
+  }
   try {
     // Durable ATTEMPT before any byte is sent; the truthful result is recorded by recordDownloadResult.
     await ctx.deps.db.transaction(async (tx) => {

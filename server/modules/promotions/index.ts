@@ -1,5 +1,5 @@
 /**
- * Promotions module — public service surface and factory. Owner: siem_engineer (Increment 05, Package C1).
+ * Promotions module — public service surface and factory. Owner: SIEM maintainer (Increment 05, Package C1).
  */
 import "./settings.js";
 import type { ModuleDeps } from "../../container.js";

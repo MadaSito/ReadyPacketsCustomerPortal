@@ -13,6 +13,9 @@ import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import { assertCurrency } from "./catalog.js";
 import { identityPort, namePartsInTx, orderOwnerRefInTx, refHistoryIdAtInTx } from "./ports.js";
+import { insertOrderRowInTx } from "./orderInsert.js";
+import { assertStatusTargetOpen, disabledStageOwningStatus } from "./stageModel.js";
+import { isCanceledStatus, readStatusLookupInTx } from "./stageRuntime.js";
 import { allocateStemReference, buildReferenceStem, isReferenceReserved, normalizeReference, noteStemReferenceUsed, reserveReference, stemOfReference } from "./references.js";
 import {
   orderImportProvenance,
@@ -264,11 +267,12 @@ export function createPortableHooks(deps: PortableDeps) {
   return {
     findImportedOrder,
 
-    /** Write-free: is this status key known to the current default workflow (or the built-in default if none is installed yet)? */
+    /** Write-free: is this status key known to the current default workflow (and not on a disabled phase)? */
     async isPortableStatusSupported(statusKey: string, tx?: DbOrTx): Promise<boolean> {
       if (typeof statusKey !== "string" || statusKey.length === 0 || statusKey.length > 64) return false;
       const current = await deps.workflows.currentDefault(tx ?? deps.db);
-      return findState(current ? current.definition : DEFAULT_WORKFLOW, statusKey) !== undefined;
+      const def = current ? current.definition : DEFAULT_WORKFLOW;
+      return findState(def, statusKey) !== undefined && disabledStageOwningStatus(def, statusKey) === undefined;
     },
 
     preflightImportOrder,
@@ -455,6 +459,8 @@ export function createPortableHooks(deps: PortableDeps) {
       // Never guess: an unknown source status refuses the import instead of silently mapping.
       if (!knownStatus) throw validation("IMPORT_STATUS_UNSUPPORTED", "The imported order status is not supported by this installation.");
       const statusKey = knownStatus.key;
+      // Increment 27 (§6.1, H-27a.4, D4): refuse importing an order into a status owned by a disabled phase.
+      assertStatusTargetOpen(workflow, statusKey);
 
       let reference: string | null = null;
       if (input.sourceReference) {
@@ -507,44 +513,53 @@ export function createPortableHooks(deps: PortableDeps) {
 
       const publicId = ulid(now.getTime());
       const lockState = input.editable ? "none" : "imported_read_only";
-      await tx.insert(orders).values({
-        publicId,
-        reference,
-        referenceStem,
-        groupRootOrderId: groupRoot?.id ?? null,
-        ownerUserId: owner.id,
-        ownerRefHistoryId,
-        projectName: tombstone ? TOMBSTONE_PROJECT_NAME : input.projectName,
-        workflowVersionId: workflow.versionId,
-        statusKey,
-        lockState,
-        lockReasonCode: input.editable ? null : "IMPORTED",
-        lockedAt: input.editable ? null : now,
-        subtotalMinor: input.subtotalMinor ?? input.totalMinor + (input.discountMinor ?? 0),
-        discountMinor: input.discountMinor ?? 0,
-        discountLabel: tombstone ? null : (input.discountLabel ?? null),
-        promoDiscountMinor: input.promoDiscountMinor ?? 0,
-        promoLabel: tombstone ? null : (input.promoLabel ?? null),
-        totalMinor: input.totalMinor,
-        currency: input.currency,
-        origin: "import",
-        createdByUserId: null,
-        submittedAt: input.submittedAt ?? null,
-        createdAt: input.createdAt,
-        updatedAt: now,
-        ...(input.trash
-          ? {
-              trashedAt: input.trash.trashedAt,
-              trashedByUserId: null,
-              trashBatchId: input.trash.batchId,
-              trashReason: tombstone ? null : input.trash.reason,
-              purgeStartedAt: input.trash.purgedAt,
-              purgedAt: input.trash.purgedAt,
-            }
-          : {}),
-      });
-      const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.publicId, publicId));
-      const orderId = order!.id;
+      const statusLookupRow = await readStatusLookupInTx(tx, workflow, statusKey);
+      const { id: orderId } = await insertOrderRowInTx(
+        tx,
+        { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+        {
+          row: {
+            publicId,
+            reference,
+            referenceStem,
+            groupRootOrderId: groupRoot?.id ?? null,
+            ownerUserId: owner.id,
+            ownerRefHistoryId,
+            projectName: tombstone ? TOMBSTONE_PROJECT_NAME : input.projectName,
+            workflowVersionId: workflow.versionId,
+            statusKey,
+            lockState,
+            lockReasonCode: input.editable ? null : "IMPORTED",
+            lockedAt: input.editable ? null : now,
+            subtotalMinor: input.subtotalMinor ?? input.totalMinor + (input.discountMinor ?? 0),
+            discountMinor: input.discountMinor ?? 0,
+            discountLabel: tombstone ? null : (input.discountLabel ?? null),
+            promoDiscountMinor: input.promoDiscountMinor ?? 0,
+            promoLabel: tombstone ? null : (input.promoLabel ?? null),
+            totalMinor: input.totalMinor,
+            currency: input.currency,
+            origin: "import",
+            createdByUserId: null,
+            submittedAt: input.submittedAt ?? null,
+            createdAt: input.createdAt,
+            updatedAt: now,
+            ...(input.trash
+              ? {
+                  trashedAt: input.trash.trashedAt,
+                  trashedByUserId: null,
+                  trashBatchId: input.trash.batchId,
+                  trashReason: tombstone ? null : input.trash.reason,
+                  purgeStartedAt: input.trash.purgedAt,
+                  purgedAt: input.trash.purgedAt,
+                }
+              : {}),
+          },
+          bound: workflow,
+          trigger: "import",
+          skipTemplates: tombstone || Boolean(input.trash),
+          canceled: isCanceledStatus(statusKey, statusLookupRow),
+        },
+      );
       await reserveReference(tx, { reference, orderId, reasonCode: referenceReason, actorUserId: null, now });
 
       const receipts: ImportReceipt["receipts"] = { lineItems: [], statusHistory: [], customerNotes: [] };

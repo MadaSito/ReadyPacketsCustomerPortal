@@ -1,6 +1,6 @@
 /**
  * Order detail host for both areas: overview, activity, notes, sharing, and every ORDER_TABS contribution.
- * Owner: orders_engineer. The server decides visibility (customer view never contains internal notes).
+ * Owner: orders maintainer. The server decides visibility (customer view never contains internal notes).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Suspense, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
@@ -142,7 +142,7 @@ export function OrderDetailView({ area }: { area: Area }) {
           </div>
         </div>
       ) : null}
-      {/* ── increment 08 order group (orders_engineer) ── */}
+      {/* ── increment 08 order group (orders maintainer) ── */}
       <OrderGroupPanel group={order.group} area={area} />
       {/* ── end increment 08 order group ── */}
       {lockState !== "none" ? (
@@ -161,7 +161,7 @@ export function OrderDetailView({ area }: { area: Area }) {
         );
       })}
       {/* Banners (e.g. a blocking acceptance gate) come before the checklist they pause. */}
-      {/* ── increment 08 customer wizard layout (audit_engineer) ── */}
+      {/* ── increment 08 customer wizard layout (audit maintainer) ── */}
       {(() => {
         const sections = (
           <>
@@ -277,7 +277,7 @@ function orderTabItems(order: OrderDetail, area: Area): TabEntry[] {
   const lockState = order.lockState as LockState;
   const builtIn: TabEntry[] = [
     { order: BUILT_IN_TAB_ORDER.overview, value: "overview", label: "Overview", content: <Overview order={order} area={area} /> },
-    // ── increment 07 console phase mount (assurance_engineer replaces the `content` of the next entry only) ──
+    // ── increment 07 console phase mount (assurance maintainer replaces the `content` of the next entry only) ──
     ...(consoleArea
       ? [{ order: BUILT_IN_TAB_ORDER.phases, value: "phases", label: "Phases", content: <OrderPhaseConsolePanel orderId={order.publicId} /> }]
       : []),

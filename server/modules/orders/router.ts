@@ -1,5 +1,5 @@
 /**
- * Orders module — tRPC router (mounted at `trpc.orders.*`). Owner: orders module engineer.
+ * Orders module — tRPC router (mounted at `trpc.orders.*`). Owner: orders module maintainer.
  * Routers validate + guard + delegate; resource scope lives in the services (policy.ts).
  */
 import { z } from "zod";
@@ -7,11 +7,11 @@ import { ULID_PATTERN } from "../../core/ids.js";
 import { adminProcedure, protectedProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { GRANT_ROLES, NOTE_VISIBILITIES, ORDER_LOCK_STATES, PACKET_TIERS, WORKFLOW_DRAFT_SOURCES } from "./schema.js";
 import { AGREEMENT_SIGNATURE_MODES, bundleRuleSchema } from "./settings.js";
-// ── increment 07 router imports (other owners: one import line each, below this anchor; orders_engineer owns the file) ──
+// ── increment 07 router imports (other owners: one import line each, below this anchor; orders maintainer owns the file) ──
 import { adminTasksRouter, questionsRouter } from "./questionsRouter.js";
 import { statusCatalogRouter } from "./statusCatalogRouter.js";
 import { ORDER_ATTENTION, STAGE_REVIEW_OUTCOMES } from "./schema.js";
-import { stageKeySchema } from "../../../shared/workflowStages.js";
+import { stageKeySchema, WORKFLOW_MARKUP_MESSAGE, WORKFLOW_MARKUP_RE } from "../../../shared/workflowStages.js";
 // ── end increment 07 router imports ──
 
 const id = z.string().regex(ULID_PATTERN);
@@ -20,6 +20,7 @@ const nfc = (min: number, max: number) =>
     .string()
     .transform((value) => value.normalize("NFC").trim())
     .pipe(z.string().min(min).max(max));
+const workflowName = nfc(1, 120).refine((value) => !WORKFLOW_MARKUP_RE.test(value), WORKFLOW_MARKUP_MESSAGE);
 const version = z.number().int().min(1).max(2_147_483_647);
 const statusKey = z.string().regex(/^[a-z][a-z0-9_]{1,47}$/);
 const reasonCode = z.string().regex(/^[A-Z][A-Z0-9_]{2,47}$/);
@@ -179,6 +180,18 @@ const workflowsAdmin = router({
     .use(requireCapability("workflows.manage"))
     .input(z.strictObject({ versionId: id }))
     .query(({ ctx, input }) => ctx.services.orders.workflows.getVersion(input.versionId)),
+  /**
+   * Increment 27 (§6.6, C10, L-27d, N-27t): read-only phase comparison. Full administrator with workflows.manage, and
+   * its own rate-limit budget (the diff re-serialises on its truncation path). No audit until Increment 34 (N-27j).
+   */
+  compareVersions: adminProcedure
+    .use(requireCapability("workflows.manage"))
+    .meta({ rateLimit: "expensive" })
+    .input(
+      z.strictObject({ workflowId: id, fromVersionId: id, toVersionId: id.optional(), toDraftId: id.optional() })
+        .refine((value) => (value.toVersionId === undefined) !== (value.toDraftId === undefined), { message: "Choose exactly one version or draft to compare with." }),
+    )
+    .query(({ ctx, input }) => ctx.services.orders.workflows.compareVersions(input)),
   /** Increment 21 (R15): a draft of the workflow from an older published version (publish re-validates). */
   restoreVersion: adminProcedure
     .use(requireCapability("workflows.manage"))
@@ -207,28 +220,37 @@ const workflowsAdmin = router({
           // Increment 07 QA: "phases" = the ReadyPackets phases workflow (stored with source "standard").
           from: z.enum([...WORKFLOW_DRAFT_SOURCES, "phases"]),
           copyVersionId: id.optional(),
+          copyDraftId: id.optional(),
           workflowId: id.optional(),
           workflowKey: statusKey.optional(),
-          name: nfc(1, 120).optional(),
+          name: workflowName.optional(),
         }),
       )
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.createDraft(ctx.session, input)),
     save: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ draftId: id, expectedVersion: version, name: nfc(1, 120), definition: z.unknown(), layout: z.unknown().optional() }))
+      .input(z.strictObject({ draftId: id, expectedVersion: version, name: workflowName, definition: z.unknown(), layout: z.unknown().optional() }))
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.saveDraft(ctx.session, input)),
     validate: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ definition: z.unknown() }))
+      .input(z.strictObject({ definition: z.unknown(), draftId: id.optional(), workflowId: id.optional() }))
       // A mutation only so the body travels in POST (no writes, no audit).
-      .mutation(({ ctx, input }) => ctx.services.orders.workflows.validate(input.definition)),
+      .mutation(({ ctx, input }) => ctx.services.orders.workflows.validate(input.definition, { draftId: input.draftId, workflowId: input.workflowId })),
     discard: adminProcedure
       .use(requireCapability("workflows.manage"))
       .input(z.strictObject({ draftId: id, expectedVersion: version }))
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.discardDraft(ctx.session, input)),
     publish: adminProcedure
       .use(requireCapability("workflows.manage"))
-      .input(z.strictObject({ draftId: id, expectedVersion: version, makeDefault: z.boolean(), changeNote: nfc(0, 500).optional() }))
+      .input(
+        z.strictObject({
+          draftId: id,
+          expectedVersion: version,
+          makeDefault: z.boolean(),
+          changeNote: nfc(0, 500).optional(),
+          acknowledgedDisabledGates: z.array(stageKeySchema).max(50).optional(),
+        }),
+      )
       .mutation(({ ctx, input }) => ctx.services.orders.workflows.publishDraft(ctx.session, input)),
   }),
 });

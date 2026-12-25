@@ -1,7 +1,7 @@
 /**
  * Increment 12 (D4) — Curated Automation Centre trigger registrations owned by `onboarding`.
  *
- * Owner: integrations_engineer (`server/modules/onboarding/automationTriggers.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/automationTriggers.ts`).
  *
  * Registers:
  *  - `onboarding.started`

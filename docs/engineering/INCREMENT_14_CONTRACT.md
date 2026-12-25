@@ -1,6 +1,6 @@
 # Increment 14 contract — company-branded e-mail for every outgoing message
 
-Lead: /root. Branch: `feat/increment-14` (from `main` 056934c). Migration: none expected (the setting lives in the settings registry). If an owner finds a migration is needed, stop and tell the lead first.
+Branch: `feat/increment-14` (from `main` 056934c). Migration: none expected (the setting lives in the settings registry). If an owner finds a migration is needed, stop and tell the lead first.
 
 ## Request (owner, 2026-12-05, message 46)
 
@@ -31,7 +31,7 @@ Every message the portal sends gets the same shell: header band with the logo, b
 
 ### D2 — settings (`jobs.mail.branding`)
 
-`shared/mailBranding.ts` (pure; owner jobs_engineer; land first so others can import):
+`shared/mailBranding.ts` (pure; owner jobs maintainer; land first so others can import):
 
 ```ts
 export const mailBrandingSchema = z.strictObject({
@@ -57,7 +57,7 @@ export const MAIL_BRANDING_DEFAULT = { enabled: true, headerStyle: "navy", logoD
 
 ### D3 — the renderer (pure, server-owned styles)
 
-`server/modules/mailTemplates/brandLayout.ts`, owner ui_foundation_engineer.
+`server/modules/mailTemplates/brandLayout.ts`, owner UI foundation maintainer.
 
 ```ts
 export const MAIL_LOGO_CID = "logo@brand.readypackets";            // fixed, never recipient-specific
@@ -87,7 +87,7 @@ export function renderBrandedMail(input: {
 
 ### D4 — engine integration (fail open, logged)
 
-Owner jobs_engineer (`server/modules/jobs/`).
+Owner jobs maintainer (`server/modules/jobs/`).
 
 - Read `jobs.mail.branding` once per delivery. When `enabled`, call `renderBrandedMail` for the message and, separately, for the redacted copy. The branded result is what is sent, retained and captured.
 - Logo: `linked` → `${canonicalOrigin}/brand/<versioned file>` (file chosen by `headerStyle`; same URL for every recipient). `embedded` → load the PNG through an allow-list loader shared with the invoice PDF code (move/re-export it rather than copy it), cache in memory, pass to the transport as an inline image; if the file cannot be loaded, fall back to `linked` and log. `none` → no image.
@@ -100,7 +100,7 @@ Owner jobs_engineer (`server/modules/jobs/`).
 
 ### D5 — transports
 
-Owner integrations_engineer.
+Owner integrations maintainer.
 
 - SMTP (`integrations/smtp.ts`): pass `inlineImages` to nodemailer as `attachments` with `cid`, `contentDisposition: "inline"`, fixed file name and content type. Graph (`integrations/graph/service.ts`): `fileAttachment` with `isInline: true` and `contentId`. Existing size and count checks stay; add the inline image to the size check.
 - The SMTP and Graph connection-test messages are rendered through `renderBrandedMail` with the saved branding (fail open in the same way).
@@ -108,7 +108,7 @@ Owner integrations_engineer.
 
 ### D6 — admin page "E-mail branding"
 
-Owner recovery_ops_engineer (client), route `/admin/email-branding`, nav entry next to "E-mail delivery" and "E-mail templates", capability `mail.manage`.
+Owner recovery ops maintainer (client), route `/admin/email-branding`, nav entry next to "E-mail delivery" and "E-mail templates", capability `mail.manage`.
 
 - Sections: on/off switch with a plain explanation; header style (two radio cards showing the real lockups); logo delivery (linked / embedded / none, each with one sentence on the trade-off); accent colour (hex field + native colour input, live contrast result, "Reset to brand colour"); font (brand / system) and "Load Inter from the portal for mail apps that support it"; footer (tagline, portal link, support address, footer note with a character count).
 - Live preview beside (desktop) or below (mobile) the form: sandboxed `iframe` using the server `preview` output for the unsaved values, debounced; switches for sample (notice / button / long), width (phone 360 / desktop 640) and "dark background" framing. The frame has a title, is not a keyboard trap, and a text note explains that Gmail and Outlook will show Arial/Helvetica in place of Inter.
@@ -118,14 +118,14 @@ Owner recovery_ops_engineer (client), route `/admin/email-branding`, nav entry n
 
 ### D7 — template centre preview
 
-Owner engagement_engineer (`server/modules/mailTemplates/service.ts`, `sanitizer.ts` only where needed, `API.md`).
+Owner engagement maintainer (`server/modules/mailTemplates/service.ts`, `sanitizer.ts` only where needed, `API.md`).
 
 - `previewHtml` returned for template previews is the inert projection of the body wrapped by `renderBrandedMail` with `logo.mode = "data"` when branding is enabled, so the editor shows what recipients get. The projection must stay inert: no outbound link, no remote image, no remote font (omit `@font-face` in preview mode or point nowhere).
-- Check the page CSP and the frame sandbox allow a `data:image/png` image inside the preview frame; if not, agree the smallest change with http_security_engineer.
+- Check the page CSP and the frame sandbox allow a `data:image/png` image inside the preview frame; if not, agree the smallest change with HTTP security maintainer.
 
 ### D8 — static assets
 
-Owner portable_ops_engineer.
+Owner portable ops maintainer.
 
 - `/fonts/*.woff2` and `/brand/*.png` are served with long-lived immutable caching (versioned names) and, for the fonts only, `Access-Control-Allow-Origin: *` and `Cross-Origin-Resource-Policy: cross-origin` so mail apps can load Inter. Nothing else on the origin changes its CORS or CORP policy. These requests are never recorded as message opens and carry no identifiers.
 - Confirm the brand PNGs and fonts are present and readable by the service user in the native install, the Docker image and the source layout, and that the loader finds them (`RP_STATIC_DIR`). Add a `/readyz`-independent startup log line if the mail logo cannot be found (not fatal).
@@ -133,18 +133,18 @@ Owner portable_ops_engineer.
 
 ### D9 — audit, logging, SIEM
 
-Owner audit_engineer (with siem_engineer if mapping work is needed).
+Owner audit maintainer (with SIEM maintainer if mapping work is needed).
 
 - Setting changes already produce audit events through the settings registry: confirm the event for `jobs.mail.branding` carries before/after values (none are secret), appears in the audit centre with a usable filter, and maps to SIEM. Add catalogue entries for `mail.branding.test_sent` and the `mail.branding.fallback` log event (fixed reason codes: `MAIL_BRANDING_RENDER_FAILED`, `MAIL_BRANDING_TOO_LARGE`, `MAIL_BRANDING_LOGO_UNAVAILABLE`, `MAIL_BRANDING_SETTING_INVALID`).
 - No message content, recipient address or footer text in logs.
 
 ### D10 — security review
 
-Owner http_security_engineer (source only): design review of this contract first (reply with BLOCKER / SHOULD / NOTE within the first pass), then code review of D3, D4, D5, D7, D8 at a named commit. Points to check: style injection, HTML injection through subject/footer/support address, header injection, `cid` handling, preview frame sandbox and CSP, font CORS scope, fail-open path cannot leak unredacted content into the redacted copy, size limits, capability and step-up on every new procedure, isolation sweep probes for every new mutation, CodeQL patterns (no `startsWith` URL checks, no partially anchored regex alternations, also in tests).
+Owner HTTP security maintainer (source only): design review of this contract first (reply with BLOCKER / SHOULD / NOTE within the first pass), then code review of D3, D4, D5, D7, D8 at a named commit. Points to check: style injection, HTML injection through subject/footer/support address, header injection, `cid` handling, preview frame sandbox and CSP, font CORS scope, fail-open path cannot leak unredacted content into the redacted copy, size limits, capability and step-up on every new procedure, isolation sweep probes for every new mutation, CodeQL patterns (no `startsWith` URL checks, no partially anchored regex alternations, also in tests).
 
 ### D11 — assurance
 
-Owner assurance_engineer.
+Owner assurance maintainer.
 
 - Integration test that iterates every registered template (built-in catalogue, a template-centre HTML override, a `custom.<slug>` template, automation `email.send_template`, receipt with and without PDF, policy notice, audit copy, `[TEST]` send) with sample variables and asserts the delivered message is branded: shell marker present once, logo per setting, button styled, text signature present, subject unchanged, redacted copy branded and still redacted.
 - `enabled: false` gives byte-identical output to `main` for the same input. Forced renderer failure delivers unbranded and logs the fallback.
@@ -152,7 +152,7 @@ Owner assurance_engineer.
 
 ### D12 — documents
 
-Owner platform_engineer.
+Owner platform maintainer.
 
 - `docs/session-logs/2026-12-05-session-01.md`: message 45 (question about workflow transitions and the answer given) and message 46 (this increment), filled in as work lands; verification and merge sections left for the lead.
 - CHANGELOG, STATUS, application context file, administrator guide section "E-mail branding" (what each option does, what mail apps do with fonts and images, how to test), `server/modules/jobs` and `mailTemplates` API.md cross-links, go-live rows `EML-01` onward (send a test to Gmail, Outlook for Windows, Apple Mail / iPhone; check images-off; check dark mode; check a receipt with PDF; check the plain-text part).
@@ -188,7 +188,7 @@ Unwrap by exact string prefix/suffix match, not by a relaxed regex. The renderer
 parses the body as a fragment; an envelope mismatch throws so the engine can fall back to the original
 safe content. Engine additions (the order-context block and receipt paragraph) must leave the envelope
 byte-exact. Test that an ordinary built-in customer message is branded rather than silently falling
-back. Owners: ui_foundation_engineer (renderer), engagement_engineer (sanitizer exports), jobs_engineer
+back. Owners: UI foundation maintainer (renderer), engagement maintainer (sanitizer exports), jobs maintainer
 (engine additions).
 
 **A4 (D6/D7, dedicated inert preview response):** The page's inherited `style-src 'self'` blocks the
@@ -204,27 +204,27 @@ capability checks. The response is `Content-Type: text/html`, `Cache-Control: no
 `sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'`.
 Keep `sandbox=""` and `referrerPolicy="no-referrer"` on the iframe. An expired ID shows a short “Preview expired”
 note and the page re-requests it. A stateless variant requires the same guarantees and agreement with
-the security reviewer and lead notification. Owners: jobs_engineer (mutation, store and GET route),
-engagement_engineer (template-preview integration), recovery_ops_engineer (shared client frame),
-http_security_engineer (review).
+the security reviewer and lead notification. Owners: jobs maintainer (mutation, store and GET route),
+engagement maintainer (template-preview integration), recovery ops maintainer (shared client frame),
+HTTP security maintainer (review).
 
 **A5 (accepted from the security first pass):**
 
-- D4 (jobs_engineer): brand the normal message and the redacted copy independently; each falls back to
+- D4 (jobs maintainer): brand the normal message and the redacted copy independently; each falls back to
   its own already-sanitised original on failure. If masking fails the redacted copy is dropped as today,
   never replaced by unredacted content. Explicit field projection for retained and captured content;
   inline image bytes, receipt variables and the PDF never enter the redacted copy, retention or capture.
   Capture HTML (A1) stays inside the existing encrypted dev-profile envelope with its role and TTL
   guards: no new raw-HTML route, no DOM mount, no `srcdoc`.
-- D4 (jobs_engineer): preview is a POST mutation, so a candidate footer note or support address is never
+- D4 (jobs maintainer): preview is a POST mutation, so a candidate footer note or support address is never
   in a URL; live `mail.manage` check on the mutation and on the GET route; `sendTest` goes only to the
   caller's own verified address with live step-up and a rate limit.
-- D5 (integrations_engineer): fixed generated `cid`, file name and MIME type; exactly one bounded PNG
+- D5 (integrations maintainer): fixed generated `cid`, file name and MIME type; exactly one bounded PNG
   `Buffer`; the inline part is bound to the renderer's embedded mode (no `cid` image without the part
   and no part without the `cid`); keep nodemailer `disableFileAccess` and `disableUrlAccess`; the Graph
   final serialised size cap also applies to inline-only messages and to test sends; a missing optional
   logo is resolved before the wire and does not change the existing unknown-outcome / no-retry behaviour.
-- D3 (ui_foundation_engineer): parse and validate the canonical origin with `URL` (https, bare origin);
+- D3 (UI foundation maintainer): parse and validate the canonical origin with `URL` (https, bare origin);
   on a non-https development origin emit no remote assets (wordmark text, no `@font-face`) rather than
   failing delivery; derive the selected asset URLs internally from `shared/brand.ts` constants; fixed
   encoded URLs in CSS; escape title, attributes and footer independently; the support address is a
@@ -232,15 +232,15 @@ http_security_engineer (review).
   rather than inferring inertness from the logo mode, so the preview is inert also when the logo is
   missing, set to none, or branding is off; test strict re-parse of serialiser-produced `rel` attributes
   including the receipt link.
-- D9 (audit_engineer): keep the existing settings audit behaviour (`value_changed` for object settings).
+- D9 (audit maintainer): keep the existing settings audit behaviour (`value_changed` for object settings).
   Do not add before/after footer text or the support address to audit or SIEM. This overrides the
   "before/after values" wording in D9. Changed-field names without values are acceptable.
-- D12 (platform_engineer): wording for the linked logo and remote font: the URLs are the same for every
+- D12 (platform maintainer): wording for the linked logo and remote font: the URLs are the same for every
   recipient and carry no message or recipient identifier, but the recipient's mail app still makes a
   request to the portal that reveals its IP address and app details. Administrators who do not want that
   choose embedded or none and switch off the remote font. Do not write "anonymous" or "no tracking
   possible".
-- D8 (portable_ops_engineer): brand asset and mail font requests are not recorded as message opens;
+- D8 (portable ops maintainer): brand asset and mail font requests are not recorded as message opens;
   negative tests show the CORS/CORP changes apply to the exact files only.
 
 **A6 (A4 SPA frame authorization):** The rendered SPA shell permits exactly one frame source:

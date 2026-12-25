@@ -1,6 +1,6 @@
 # Audit module — public API (v1)
 
-Owner: audit_engineer. Paths: `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**`.
+Owner: audit maintainer. Paths: `server/observability/**`, `server/modules/audit/**`, `client/src/features/audit/**`.
 
 ## 1. AuditEmitter (`deps.audit`, `services.audit`) — `server/modules/audit/emitter.ts`
 
@@ -61,7 +61,7 @@ readEventsAfter(cursor: string | null, limit: number /* 1..1000 */): Promise<{ e
  */
 projectForExternal(event: AuditEnvelope): ExternalAuditEvent
 /** Chains committed-but-unsealed events (also scheduled every 10 s as job `audit.chain.seal`). */
-sealPending(): Promise<{ sealed: number; headSeq: number }>
+sealPending(options?: { fullScan?: boolean; lockWaitTimeoutSec?: number }): Promise<{ sealed: number; headSeq: number }>
 verifyChain(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>
 ```
 
@@ -144,7 +144,7 @@ Other features may link to `/admin/audit?correlationId=<workflow correlation id>
 
 ## Increment 03 — audit tap and trigger catalogue (package J)
 
-Consumers: the automations module (engagement engineer). Source: `tap.ts`, `triggerCatalogue.ts`.
+Consumers: the automations module (engagement maintainer). Source: `tap.ts`, `triggerCatalogue.ts`.
 
 ```ts
 import { type AuditTap, type AuditTapEvent, TRIGGER_CATALOGUE, automationCorrelationId, isAutomationOrigin } from "../audit/index.js";
@@ -223,28 +223,28 @@ Everything lives in `auditCenter` (no new module). Files: `correlation/rules.ts`
 - **Rules** (severity / threshold / window min): brute_force_account high 10/15 · password_spraying high 5 accounts/10 · credential_stuffing critical 30/5 (≥5 accounts and ≥5 addresses) · distributed_account high 5 addresses/30 · success_after_failures critical 5/30 · mfa_fatigue high 5/10 · rate_limit_repeated medium 5/15 · ban_evasion high 1/30 · privilege_then_export high 1/60. Bounds: threshold 1–10000, window 1–1440, distinct 1–1000, merge 5–1440. Escalation: one severity level at ≥ 3× threshold.
 - **Inputs**: audit events only (auth.login.failed/succeeded, identity.sso.*_refused, auth.token.rejected{purpose=password_reset}, auth.mfa.challenge_denied, auth.totp.replay_denied/locked, auth.email_code.denied/locked, auth.step_up.denied, http.rate_limited, auth.rate_limited, security.ban.created, admin.staff.role_changed, export events). Account key: `account_ref` attribute → `signInSignals.accountRefForUser` → user public id. Addresses are compared by `source_address_ref` only; no raw address or identifier is stored in incident tables.
 - **Job** `security.correlation.run`, schedule `security.correlation.minute` (60 s). Bounded: 20 000 events per run (newest first; `lastRunTruncated`), 500 linked events per incident. Idempotent: the run holds the state row `FOR UPDATE`; evidence at or before a closed incident's close time never re-opens it.
-- **Audit events** (category security, actor system or the admin, resource `security_incident`, correlationId = incident public id): `security.incident.opened`, `.updated`, `.acknowledged`, `.closed`, `.action` — attributes `incident_public_id, rule_key, severity, status, event_count, account_count, address_count` (+ `escalated`, `close_reason`, `action_kind`, `ban_public_id`, `permanent`). SIEM catalogue: siem_engineer.
+- **Audit events** (category security, actor system or the admin, resource `security_incident`, correlationId = incident public id): `security.incident.opened`, `.updated`, `.acknowledged`, `.closed`, `.action` — attributes `incident_public_id, rule_key, severity, status, event_count, account_count, address_count` (+ `escalated`, `close_reason`, `action_kind`, `ban_public_id`, `permanent`). SIEM catalogue: SIEM maintainer.
 - **tRPC** `audit.incidents.{list, get, acknowledge, close, banAddress, endSessions, rules, updateRules}` and `audit.banEventAddress` — admins with `security.incidents.read`; `banAddress`/`banEventAddress` add `security.firewall.manage` (step-up) and call `services.protection.manualSignInBan` outside any transaction with the address decrypted server-side; `endSessions` adds `sessions.revoke_any` (step-up) and calls `services.identity.centre.endForUser(…, "SECURITY_INCIDENT")`; `updateRules` adds `security.firewall.manage` + step-up. Acknowledge/close use `expectedVersion` (`INCIDENT_CHANGED`). Close reasons: resolved, false_positive, duplicate, accepted_risk. Ban durations 15/60/1440/10080 min or null (permanent); reason 3–240 characters without control characters. Bans refuse with `CLIENT_ADDRESS_UNDETERMINABLE` when `protection.clientAddressTrust().determinable` is false.
 - **Client** (`auditFeature`): `/admin/audit/incidents` (counts, filters, last run, address warning, rules card), `/admin/audit/incidents/:publicId` (summary, actions, correlated events, timeline). `/admin/audit?incident=<id>` opens the incident's ready-made search; `/admin/audit?event=<id>` opens one event.
 - **Tests**: `correlation/rules.test.ts` (22), `correlation/incidents.test.ts` (9, real MySQL), `client/src/features/audit/incidents.test.tsx` (14, axe in both themes).
 
 ## Increment 07 — event names, order activity and triggers (package E)
 
-Audit owns the names; each owner emits its events (`deps.audit.record`, snake_case attributes, public ids only, no personal data, correlation id). Owners: tell audit_engineer about any change before you commit, because `orderActivity.ts` (customer timeline) and `triggerCatalogue.ts` are keyed on these names. Status: **proposed** unless marked confirmed.
+Audit owns the names; each owner emits its events (`deps.audit.record`, snake_case attributes, public ids only, no personal data, correlation id). Owners: tell audit maintainer about any change before you commit, because `orderActivity.ts` (customer timeline) and `triggerCatalogue.ts` are keyed on these names. Status: **proposed** unless marked confirmed.
 
 | Owner | Events | Key attributes |
 | --- | --- | --- |
 | orders (D1, D3, D9) — confirmed | `order.stage.advanced` (Next), `order.stage.submitted` (Submit and lock), `order.stage.reviewed`, `order.stage.reopened`, `order.stage.status_overridden`, `order.stage.passed_by_status` (business, action update; staff-only in order activity: a status change by staff, admin or system passed a phase with unsubmitted customer work; `submitted: "false"`, reason TRANSITION / API_TRANSITION / internal), `order.progress.lowered` (only on reopen), `order.payment_state.changed` | `stage_key`, `stage_index`, `from_state`, `to_state`, `outcome` (accepted, changes_requested), `ack_policy`, `ack_text_hash`, `progress_percent`, `from_status`, `to_status`, `reason_code`, `payment_state` |
-| recovery_ops (D2, D9 cart) — confirmed | `order.status_catalog.created`, `.updated`, `.reordered`, `.retired`, `.restored` (category admin); `cart.checkout_completed` (business) {order_public_id, invoice_public_id} | `status_key`, `category`, `attention` |
+| recovery ops maintainer (D2, D9 cart) — confirmed | `order.status_catalog.created`, `.updated`, `.reordered`, `.retired`, `.restored` (category admin); `cart.checkout_completed` (business) {order_public_id, invoice_public_id} | `status_key`, `category`, `attention` |
 | assurance (D4) — confirmed (220d2e2; category business, resource order) | `order.question.asked` {stage_key, question_public_id, required}, `order.question.withdrawn` {stage_key, question_public_id}, `order.question.answered` {stage_key, question_public_id, answer_version}, `order.admin_task.checked` / `.unchecked` {stage_key, task_key, task_version} | no bodies or hashes |
 | engagement (D5) — confirmed | `order.stage_run.completed`, `.partial_failed`, `.failed` (existing `order.stage_actions.run` stays readable), `order.completion.updated`, `.scheduled`, `.canceled`, `.superseded`, `.failed`, `automation.rules.reordered` | `stage_key`, `run_public_id`, `slot`, `result`, `completion_kind`, `percent`, `delay_minutes`, `completion_revision` |
 | jobs (D6) — confirmed | `ops.alert.opened`, `.escalated`, `.acknowledged`, `.resolved` (category `job`, resource `operational_alert`); proposed `ops.alert.reminders_changed`, `ops.attention.reminder_sent` | `alert_source`, `alert_severity`, `reason_code` (producer code); never text or dedup key |
 | integrations (D7) — confirmed | `integration.production.signing_updated`, `integration.production.signing_secret_rotated`, `integration.production.workflow_auto_queue_updated`, `integration.production.dispatch.stopped`, `integration.production.dispatch.refused`, `integration.webhook.delivery_stopped`, `integration.webhook.delivery_retried`, `integration.graph.sites_selected_checked` | `target_key`, `delivery_public_id`, `stage_key`, `reason_code` |
 | files (D8) — confirmed | `file.playback.ticket_issued`, `file.playback.grant_started`, `file.playback.access`, `file.playback.result`, `file.deliverable.open`; `file.uploaded` keeps its name and gains `stage_key`, `file_source` | `stage_key`, `file_source`, `bytes_sent` |
-| portable_contract (D8 ZIP) — confirmed (category `file`, staff-only in order activity) | `file.archive.requested`, `.built`, `.failed`, `.ticket_issued`, `.downloaded` (written twice: outcome `attempted` on admission, then `completed`/`failed`/`unknown`), `.denied`, `.expired`, `.revoked`. `order_public_id` is absent only on the outcome-only `downloaded` row and on `denied` rows raised before the order is known | `archive_public_id`, `scope` (phase, order), `stage_key`, `file_count`, `total_bytes`, `reason_code` |
+| portable contract maintainer (D8 ZIP) — confirmed (category `file`, staff-only in order activity) | `file.archive.requested`, `.built`, `.failed`, `.ticket_issued`, `.downloaded` (written twice: outcome `attempted` on admission, then `completed`/`failed`/`unknown`), `.denied`, `.expired`, `.revoked`. `order_public_id` is absent only on the outcome-only `downloaded` row and on `denied` rows raised before the order is known | `archive_public_id`, `scope` (phase, order), `stage_key`, `file_count`, `total_bytes`, `reason_code` |
 | compliance (D9) — confirmed | `payments.webhook.rejected` (existing); `payments.attempt.pending_async` (business) {order_public_id, invoice_public_id, provider, event_type, payment_state}; `payments.attempt.paid` (existing); `payments.attempt.failed` {order_public_id, invoice_public_id, provider, reason_code, payment_state}; `payment.refund.flagged` (security, denied, WARN) {provider, reason_code, event_type}; `payments.setup.self_test` (admin) {provider, reason_code}; `payments.secret.rotated` (admin) {provider, secret_slot, action_kind}; `payment.refund.succeeded` also for manual refunds | no bodies, headers or addresses |
 | identity (D10) | `identity.saml.config_changed`, `identity.saml.certificate_changed`, `identity.saml.mfa_mode_changed` (outcome warning for `entra`), `identity.saml.test_signin`, `auth.login.succeeded` / `auth.login.failed` with `method: "saml"` | `protocol`, `mfa_mode`, `reason_code`, `mfa_source` (entra_claim, portal, entra_managed) |
-| portable_ops (D12) — confirmed (category integration) | `storage.file_sync.write_test`, `.target_changed`, `.resync_requested`, `.attempted`, `.completed`, `.failed`, `.unknown`, `.blocked` | ids, counts and controlled reason codes only |
+| portable ops maintainer (D12) — confirmed (category integration) | `storage.file_sync.write_test`, `.target_changed`, `.resync_requested`, `.attempted`, `.completed`, `.failed`, `.unknown`, `.blocked` | ids, counts and controlled reason codes only |
 
 **Customer order timeline (`orderActivity.ts`)**: customer-visible are `order.stage.advanced` ("Phase completed"), `.submitted` ("Phase submitted"), `.reviewed` ("Phase reviewed"), `.reopened` ("Phase reopened"), `order.question.asked` / `.answered`, `order.payment_state.changed` ("Payment updated"). Staff-only: everything else above.
 
@@ -261,11 +261,11 @@ Audit owns the names; each owner emits its events (`deps.audit.record`, snake_ca
 
 Fields are safe attributes only: `stage_key`, `payment_state`, `questionnaire_slug`, `revision_number`, `order_public_id`. Intake answers are never fields. `automations.catalogue` gets the option lists (statuses, phases, payment outcomes) from the owners' resolvers (engagement).
 
-**Package E client (D4)**: the customer order page wizard composes `OrderProgress` and the stepper (ui_foundation), `StageQuestions` (assurance), `PhaseUploadPanel` and `PhaseTeamFiles` (files) on `orders.stages.{workspace,next,submit}` (orders). It has no server code and no schema.
+**Package E client (D4)**: the customer order page wizard composes `OrderProgress` and the stepper (UI foundation maintainer), `StageQuestions` (assurance), `PhaseUploadPanel` and `PhaseTeamFiles` (files) on `orders.stages.{workspace,next,submit}` (orders). It has no server code and no schema.
 
 ## Increment 09 — trash event names (D2.3)
 
-Emitter: recovery_ops (`server/modules/trash`). Status: **confirmed** by recovery_ops. Public ids and counts only — never names, e-mail addresses, file names or bodies. Correlation id = the trash batch id; a purge also carries `run_public_id`. The audit centre filters them with Category = Administration and Event name *starts with* `order.`, `customer.` or `trash.`.
+Emitter: recovery ops maintainer (`server/modules/trash`). Status: **confirmed** by the recovery ops maintainer. Public ids and counts only — never names, e-mail addresses, file names or bodies. Correlation id = the trash batch id; a purge also carries `run_public_id`. The audit centre filters them with Category = Administration and Event name *starts with* `order.`, `customer.` or `trash.`.
 
 | Event | Category, outcome, severity | Key attributes |
 | --- | --- | --- |
@@ -281,7 +281,7 @@ Order history (`orderActivity.ts`): `order.trashed`, `order.restored`, `order.pu
 
 ## Increment 10 — status colours and phase policy acknowledgement (D1, D2.6)
 
-Emitters: orders (`order.stage.submitted`, `order.status_catalog.*` via recovery_ops' catalogue router) and identity (`order.acceptance.recorded`). Public ids, keys and numbers only. Never policy text, typed names, note bodies or addresses.
+Emitters: orders (`order.stage.submitted`, `order.status_catalog.*` via the recovery ops maintainer's catalogue router) and identity (`order.acceptance.recorded`). Public ids, keys and numbers only. Never policy text, typed names, note bodies or addresses.
 
 | Event | Category, outcome | New attributes |
 | --- | --- | --- |
@@ -326,7 +326,7 @@ Welcome-wizard acceptances are `policy.accepted` with `context` = `onboarding`. 
 
 ## Increment 13 — default order folders (D3/D4)
 
-Emitter: storage (`portable_ops_engineer`). All events are `integration`. They carry counts, the bulk scope and reason codes only. They never carry folder names, paths or the template tree.
+Emitter: storage (portable ops maintainer). All events are `integration`. They carry counts, the bulk scope and reason codes only. They never carry folder names, paths or the template tree.
 
 | Event | Action, outcome, severity, resource | Attributes · safe counts |
 | --- | --- | --- |

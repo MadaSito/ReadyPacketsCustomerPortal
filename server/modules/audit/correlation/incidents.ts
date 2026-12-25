@@ -1,6 +1,6 @@
 /**
  * Security incidents (increment 06, D7 / ADR 0050): the correlation runner and the incident service.
- * Owner: audit engineer.
+ * Owner: audit maintainer.
  *
  * Runner (job `security.correlation.run`, every minute):
  *   1. loads the classified sign-in / security audit events of the longest enabled window (bounded);

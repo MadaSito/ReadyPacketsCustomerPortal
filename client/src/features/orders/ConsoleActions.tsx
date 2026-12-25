@@ -1,4 +1,4 @@
-/** Console-only order action row (B1): rename, reference change, reassignment, invoice, refund, lock, access. Owner: orders_engineer. */
+/** Console-only order action row (B1): rename, reference change, reassignment, invoice, refund, lock, access. Owner: orders maintainer. */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link } from "wouter";

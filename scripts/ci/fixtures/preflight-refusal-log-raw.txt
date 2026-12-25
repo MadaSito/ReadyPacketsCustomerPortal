@@ -1,0 +1,14 @@
+﻿2026-12-25T02:34:22.6922700Z Current runner version: '2.338.2'
+2026-12-25T02:34:23.3360357Z Complete job name: upgrade from f251a10 on ubuntu-26.04-arm (pre-existing admin, customer and order)
+2026-12-25T02:34:25.7802483Z ##[group]Run sudo --preserve-env=GITHUB_ACTIONS,GITHUB_WORKSPACE bash scripts/ci/native-install-prepare.sh
+2026-12-25T02:34:25.7804439Z [36;1msudo --preserve-env=GITHUB_ACTIONS,GITHUB_WORKSPACE bash scripts/ci/native-install-prepare.sh[0m
+2026-12-25T02:34:25.7852387Z shell: /usr/bin/bash -e {0}
+2026-12-25T02:34:26.8708188Z Building dependency tree...
+2026-12-25T02:34:35.0914183Z Purging configuration files for libmecab2:arm64 (0.996-15.1build4) ...
+2026-12-25T02:34:36.3771398Z runner not usable: a runner-owned process (outbound-proxy) listens on <loopback>:443; re-run this job
+2026-12-25T02:34:36.3863102Z LISTEN 0      4096       <loopback>:443 *:* users:(("outbound-proxy",pid=1000,fd=4))
+2026-12-25T02:34:36.3869509Z RP-PREFLIGHT-REFUSED exit=75
+2026-12-25T02:34:36.3891392Z ##[error]Process completed with exit code 75.
+2026-12-25T02:34:36.3971615Z ##[group]Run sudo bash scripts/ci/native-install-run.sh diagnostics || true
+2026-12-25T02:34:36.3972468Z [36;1msudo bash scripts/ci/native-install-run.sh diagnostics || true[0m
+2026-12-25T02:34:36.7448369Z Cleaning up orphan processes

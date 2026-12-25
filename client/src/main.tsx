@@ -1,4 +1,4 @@
-/** Entry point. Owner: UI foundation engineer (integrator-seeded placeholder). */
+/** Entry point. Owner: UI foundation maintainer (integrator-seeded placeholder). */
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./styles/index.css";

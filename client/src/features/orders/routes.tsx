@@ -1,4 +1,4 @@
-/** orders feature — routes, navigation and dashboard widget. Owner: orders_engineer. Every page is lazy. */
+/** orders feature — routes, navigation and dashboard widget. Owner: orders maintainer. Every page is lazy. */
 import { lazy } from "react";
 import { ClipboardList, Package, Plus, Workflow } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";
@@ -24,6 +24,7 @@ export const ordersFeature: FeatureRoutes = {
     { path: "/admin/workflows/drafts/:draftId", access: "admin", title: "Workflow draft", component: lazy(() => import("./pages/workflows/WorkflowDesignerPage")), capability: "workflows.manage" },
     { path: "/admin/workflows/versions/:versionId", access: "admin", title: "Workflow version", component: lazy(() => import("./pages/workflows/WorkflowVersionPage")), capability: "workflows.manage" },
     { path: "/admin/workflows/:workflowId/versions", access: "admin", title: "Workflow versions", component: lazy(() => import("./pages/workflows/WorkflowVersionsPage")), capability: "workflows.manage" },
+    { path: "/admin/workflows/:workflowId/compare", access: "admin", title: "Compare workflow versions", component: lazy(() => import("./pages/workflows/WorkflowComparePage")), capability: "workflows.manage" },
   ],
   nav: [
     { label: "My orders", href: "/orders", icon: Package, area: "customer", access: "customer", order: 10, navKey: "orders" },

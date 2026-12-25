@@ -1,6 +1,6 @@
 /**
  * Safe MySQL binary (`mysqldump` / `mysql`) invocation, shared TLS policy enforcement, and streaming snapshot
- * introspection. Owner: recovery_ops_engineer.
+ * introspection. Owner: recovery ops maintainer.
  *
  * Security invariants:
  *  - Every `mysql2` connection is built exclusively via `connectionOptionsFromUrl` (`server/db/connectionOptions.ts`),
