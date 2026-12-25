@@ -1,15 +1,12 @@
-// N-P47: apt download limits are written by the CI harness on the runner only, never by the installer, and the
-// native-install diagnostics also run when a job is cancelled (for example at its time limit).
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+// N-P47: the CI harness only reads the runner's own apt download limits (it writes no apt settings), the
+// installer is not touched, and the native-install diagnostics also run when a job is cancelled (for example at
+// its time limit) and show what was running.
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 const repo = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(resolve(repo, path), "utf8");
-const SETTINGS = "/etc/apt/apt.conf.d/99-readypackets-ci-runner-only";
-const NAME = "99-readypackets-ci-runner-only";
 const prepare = read("scripts/ci/native-install-prepare.sh");
 const run = read("scripts/ci/native-install-run.sh");
 const native = read(".github/workflows/native-install.yml");
@@ -21,74 +18,30 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-const settingsBody = () => {
-  const match = prepare.match(/^cat > "\$apt_ci_settings" <<'APT_CI_SETTINGS'\n([\s\S]*?)^APT_CI_SETTINGS$/m);
-  expect(match).not.toBeNull();
-  return match?.[1] ?? "";
-};
-
-describe("apt limits for the CI runner only (N-P47)", () => {
-  it("writes exactly these settings to a file whose name says it is for the CI runner only", () => {
-    expect(prepare).toContain(`readonly apt_ci_settings=${SETTINGS}\n`);
-    expect(prepare.match(/apt_ci_settings=/g)).toHaveLength(1);
-    expect(settingsBody()).toBe(
-      "// Written by scripts/ci/native-install-prepare.sh on a CI runner only; not part of the installer.\n" +
-        'Acquire::http::Timeout "60";\n' +
-        'Acquire::https::Timeout "60";\n' +
-        'Acquire::Retries "3";\n',
+describe("apt limits on the native-install runner are only read (N-P47)", () => {
+  it("prints the runner's own apt limits with one read-only line", () => {
+    // A whole line of its own, so a commented-out copy does not count.
+    expect(prepare.split("\n")).toContain(
+      `echo "apt limits on this runner: $(apt-config shell retries Acquire::Retries http Acquire::http::Timeout https Acquire::https::Timeout | tr '\\n' ' ')"`,
     );
-    expect(prepare).toContain('echo "apt settings for this CI runner only: $apt_ci_settings"\n');
+    expect(prepare.match(/apt-config/g)).toHaveLength(1);
   });
 
-  it("writes them only after the CI-runner check and before the first apt command", () => {
-    const guard = prepare.indexOf("[[ ${GITHUB_ACTIONS:-} == true ]] ||");
-    const write = prepare.indexOf('cat > "$apt_ci_settings"');
-    const firstApt = prepare.search(/^[^#\n]*\bapt-get\b/m);
-    expect(guard).toBeGreaterThan(0);
-    expect(write).toBeGreaterThan(guard);
-    expect(firstApt).toBeGreaterThan(write);
-    // The step fails unless apt reports the new values.
-    expect(prepare).toContain(`[[ $limits == "retries='3' http='60' https='60' " ]] ||`);
+  it("writes no apt settings: the only /etc/apt path is the existing universe switch in the package sources", () => {
+    expect(prepare).not.toMatch(/apt\.conf/);
+    expect(prepare).not.toMatch(/Acquire::\S+ "/);
+    const etcApt = prepare.split("\n").filter((line) => line.includes("/etc/apt"));
+    expect(etcApt).toEqual(["    sources=/etc/apt/sources.list.d/ubuntu.sources"]);
+    // That file is only edited in the "without-universe" mode, as before N-P47.
+    expect(prepare).toContain("if [[ ${3:-} == without-universe ]]; then\n    sources=/etc/apt/sources.list.d/ubuntu.sources\n");
+    expect(run).not.toMatch(/apt\.conf|Acquire::/);
   });
 
-  it("refuses to run anywhere but a CI runner", () => {
-    const result = spawnSync("bash", [resolve(repo, "scripts/ci/native-install-prepare.sh"), "a", "b"], {
-      encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "", GITHUB_ACTIONS: "" },
-    });
-    // Not root: the usage check stops it; as root without GITHUB_ACTIONS=true the CI check does. Either way it
-    // exits before anything is written.
-    expect(result.status).not.toBe(0);
-    expect(result.stdout).not.toContain("apt settings for this CI runner only");
-  });
-
-  it.skipIf(spawnSync("apt-config", ["--version"]).status !== 0)("is a file apt reads with the intended values", () => {
-    const file = join(mkdtempSync(join(tmpdir(), "np47-")), NAME);
-    writeFileSync(file, settingsBody());
-    const result = spawnSync(
-      "apt-config",
-      ["-c", file, "shell", "retries", "Acquire::Retries", "http", "Acquire::http::Timeout", "https", "Acquire::https::Timeout"],
-      { encoding: "utf8" },
-    );
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim().split("\n").join(" ") + " ").toBe("retries='3' http='60' https='60' ");
-  });
-
-  it("is never written or read by anything under deploy/, and only the harness writes it", () => {
+  it("leaves the installer alone: nothing under deploy/ sets apt download limits", () => {
     for (const path of filesUnder("deploy")) {
       const text = readFileSync(resolve(repo, path), "latin1");
-      expect(text, path).not.toContain(NAME);
       expect(text, path).not.toContain("apt.conf.d");
       expect(text, path).not.toMatch(/Acquire::/);
-    }
-    const writers = filesUnder("scripts").filter(
-      (path) => !path.endsWith(".test.ts") && readFileSync(resolve(repo, path), "latin1").includes("APT_CI_SETTINGS"),
-    );
-    expect(writers).toEqual(["scripts/ci/native-install-prepare.sh"]);
-    // The harness script is used only by the native-install workflow.
-    for (const path of filesUnder(".github/workflows")) {
-      const uses = readFileSync(resolve(repo, path), "utf8").includes("native-install-prepare.sh");
-      expect(uses, path).toBe(path === ".github/workflows/native-install.yml");
     }
   });
 });
@@ -103,22 +56,28 @@ describe("native-install diagnostics on a failure or a cancel (N-P47)", () => {
     expect([...native.matchAll(/^( *)timeout-minutes:/gm)].map(([, indent = ""]) => indent.length)).toEqual([4, 4, 4]);
   });
 
-  it("prints apt and network state in the diagnostics, each command bounded", () => {
+  it("prints what was running, apt state and only apt's own connections, each command bounded", () => {
     const diagnostics = run.slice(run.indexOf("    diagnostics)"), run.indexOf("    *) echo"));
-    for (const heading of [
+    const headings = [...diagnostics.matchAll(/printf '\\n--- (.+?)\\n'/g)].map(([, heading]) => heading);
+    expect(headings.slice(-5)).toEqual([
+      "processes by command name, longest-running first (kernel threads left out)",
       "apt and dpkg processes",
       "apt partial downloads",
-      "apt settings for this CI runner only",
       "apt log (last 40 lines)",
-      "network connections (TCP state)",
-    ]) {
-      expect(diagnostics).toContain(`printf '\\n--- ${heading}\\n'`);
-    }
-    expect(diagnostics).toContain(`timeout 20 cat ${SETTINGS} 2>/dev/null || true`);
-    expect(diagnostics).toContain("timeout 20 ss -Htinp state established || true");
-    // Only apt, apt-get, dpkg and apt's download methods, so other processes' arguments stay out of the log;
-    // "[a]pt" keeps grep from listing itself.
+      "connections of apt download methods (TCP state)",
+    ]);
+    // Command names only (comm, never args), longest-running first, about 40 lines.
+    expect(diagnostics).toContain(
+      "timeout 20 ps --ppid 2 -p 2 --deselect -o pid,ppid,etime,stat,comm --sort=-etimes | head -n 41 || true",
+    );
+    // Arguments only for apt, apt-get, dpkg and apt's download methods; "[a]pt" keeps grep from listing itself.
     expect(diagnostics).toContain(String.raw`| grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/[a]pt/methods/' || true`);
-    expect(diagnostics.match(/^ {8}timeout 20 /gm)).toHaveLength(5);
+    // TCP state only for sockets of processes named http or https (apt's methods), "none" when there are none.
+    expect(diagnostics).toContain(String.raw`apt_sockets=$(timeout 20 ss -Htinp state established | grep -A1 -E 'users:\(\("https?",' || true)`);
+    expect(diagnostics).toContain(`printf '%s\\n' "\${apt_sockets:-none}"`);
+    // No other connection dump: the only other ss call is the existing list of listening ports.
+    expect([...diagnostics.matchAll(/\bss -H\S*/g)].map(([flags]) => flags)).toEqual(["ss -Hltnp", "ss -Htinp"]);
+    expect(diagnostics).not.toContain("99-readypackets-ci-runner-only");
+    expect(diagnostics.match(/timeout 20 /g)).toHaveLength(5);
   });
 });

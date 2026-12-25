@@ -209,20 +209,29 @@ Notes on how the checks behave on this repository:
   every retry for that workflow is off until that run is no longer among the latest 100 (fail closed; the sign is
   again pre-flight refusals in the refusal table with no retry run after them). Another run with an empty branch
   name is simply never equal to the refused run's branch, and the refused run's own branch name must not be empty.
-- **Stalled package downloads in native-install (N-P47).** On the runner only, before any apt command,
-  `scripts/ci/native-install-prepare.sh` writes `/etc/apt/apt.conf.d/99-readypackets-ci-runner-only` with
-  `Acquire::http::Timeout "60"`, `Acquire::https::Timeout "60"` and `Acquire::Retries "3"`. It prints the apt
-  values before and after, and the step fails if apt does not report the new ones. The script refuses to run
-  outside a CI runner, and nothing under `deploy/` writes or reads the file (a unit test pins both), so a real
-  server keeps its own apt settings; the runner's apt therefore differs slightly from a new server's, which is
-  acceptable for the test harness. "Diagnostics (on failure)" in all three jobs now runs on
-  `failure() || cancelled()`, so a job cancelled at its time limit still leaves evidence, and it prints apt and
-  dpkg processes, partial downloads, the settings file, the end of the apt log and the TCP state of open
-  connections, each command limited to 20 seconds. No step time limit was added. Limits: a download that is
-  slow but still sending data is not cut off and still runs to the job limit; a download that fails after its
-  retries is an ordinary step failure, not a pre-flight refusal, so it is not retried automatically and needs a
-  hand re-run on the lead's word; and diagnostics now also run when a newer push cancels a run, which only adds
-  log output.
+- **Stalled package downloads in native-install (N-P47).** Two native-install jobs (PR #107 and PR #108) stopped
+  producing output during the installer's package download and were cancelled at their job time limit, so their
+  diagnostics did not run. On PR #114 (head `6c41563c`) every job, on both architectures, showed that the runner
+  image already sets `Acquire::Retries "1"` and 15-second `Acquire::http::Timeout` and `Acquire::https::Timeout`,
+  in a place that apt reads after `/etc/apt/apt.conf.d/`. A runner-only override file in that directory was tried
+  there, did not take (the harness checked the values and failed the step), and was withdrawn. The earlier stalls
+  therefore happened with those limits already in force, and their cause is still unknown. The change kept is
+  for evidence only, and it does not prevent stalls:
+  - `scripts/ci/native-install-prepare.sh` prints the runner's own limits in one read-only line ("apt limits on
+    this runner: ..."). It writes no apt settings, and nothing under `deploy/` changes; unit tests pin both.
+  - "Diagnostics (on failure)" in all three jobs runs on `failure() || cancelled()`, so a job cancelled at its time
+    limit still leaves evidence. No step time limit was added.
+  - The diagnostics also print, each command limited to 20 seconds:
+    - processes by command name only (no arguments), longest-running first, kernel threads left out, about 40
+      lines;
+    - apt, apt-get, dpkg and apt download-method processes with their arguments;
+    - apt's partial downloads;
+    - the last 40 lines of the apt log;
+    - the TCP state of connections owned by apt's download methods only ("none" when there are none), never the
+      whole machine's connections.
+  - Limits: a download failure is an ordinary step failure, not a pre-flight refusal, so it is not retried
+    automatically and needs a hand re-run on the lead's word; and diagnostics now also run when a newer push
+    cancels a run, which only adds log output.
 - **MySQL client tools.** The test job installs the Oracle MySQL 8.4 client from the vendor APT repository
   (signing key fingerprint checked before it is trusted), because the backup module calls `mysqldump` /
   `mysql` 8.4 and the hosted runner image ships 8.0. This mirrors the install requirement in
