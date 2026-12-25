@@ -1,6 +1,6 @@
 /**
  * Increment 12 (D7, ruling 9): the one renderer for welcome-wizard information slides, shared by the customer
- * runner (`/welcome`) and the builder's Preview so both render identically. Owner: ui_foundation_engineer.
+ * runner (`/welcome`) and the builder's Preview so both render identically. Owner: UI foundation maintainer.
  *
  * The body goes through the Policy Centre's `SafePolicyText` (no raw HTML, no images or embedded resources).
  * Slides are stricter than policies: only `https:` links stay links, and slides shown before MFA render every

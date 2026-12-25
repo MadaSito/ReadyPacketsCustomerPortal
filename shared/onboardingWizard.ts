@@ -2,7 +2,7 @@
  * Increment 12 (D1–D7) — Shared configurable Customer Welcome Wizard definition,
  * draft/canvas schemas, validation rules, and frozen tRPC DTO contracts.
  *
- * Owner: integrations_engineer (`shared/onboardingWizard.ts`).
+ * Owner: integrations maintainer (`shared/onboardingWizard.ts`).
  *
  * Invariants:
  *  - Strict schema (`onboardingDefinitionSchema`) governs published versions; lenient schema

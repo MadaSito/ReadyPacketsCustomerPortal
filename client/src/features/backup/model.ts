@@ -131,7 +131,7 @@ export const REASON_CODE = /^[A-Z][A-Z0-9_]{1,63}$/;
 export const RETENTION_LIMITS = { keepMin: 1, keepMax: 365, ageMin: 1, ageMax: 3650 } as const;
 
 /**
- * Operator CLI restore command (scripts/ops/restore/restore-isolated.ts), usage confirmed by recovery_ops_engineer.
+ * Operator CLI restore command (scripts/ops/restore/restore-isolated.ts), usage confirmed by recovery ops maintainer.
  * Secrets are passed only as *_FILE paths, never on argv. Placeholders stay in angle brackets.
  */
 export function restoreCommand(backupPublicId: string | null): string {

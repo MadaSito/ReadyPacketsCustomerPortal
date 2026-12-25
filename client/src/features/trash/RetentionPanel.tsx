@@ -1,5 +1,5 @@
 /**
- * Retention clean-up settings and the last run (increment 09 D2.4, D2.8). Owner: audit_engineer.
+ * Retention clean-up settings and the last run (increment 09 D2.4, D2.8). Owner: audit maintainer.
  * Saving needs step-up. Turning automatic clean-up on, or shortening a period, first shows the server-computed
  * number of items that become due and needs the typed confirmation; the write is a compare-and-set on the
  * settings version and that count (changed meanwhile → "Review again").

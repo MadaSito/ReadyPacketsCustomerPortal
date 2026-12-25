@@ -1,6 +1,6 @@
 /**
  * Promotions module — business service, atomic redemption port, abuse throttling, and admin console operations.
- * Owner: siem_engineer (Increment 05, Package C1).
+ * Owner: SIEM maintainer (Increment 05, Package C1).
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { and, desc, eq, gte, inArray, lt, lte, sql, type SQL } from "drizzle-orm";

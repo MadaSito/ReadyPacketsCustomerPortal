@@ -1,5 +1,5 @@
 /**
- * Community feature — routes and navigation. Owner: audit_engineer (package M); customer pages by ui_foundation.
+ * Community feature — routes and navigation. Owner: audit maintainer (package M); customer pages by UI foundation maintainer.
  * Everything is behind the `community` switch: navigation is hidden while off and the server answers
  * NOT_FOUND for every member procedure, which the pages render as the not-found state.
  */

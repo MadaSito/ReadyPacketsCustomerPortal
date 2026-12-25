@@ -1,5 +1,5 @@
 /**
- * Referrals trash participant (Increment 09, D2.2 / D2.5 / D2.6 / D2.8). Owner: siem_engineer.
+ * Referrals trash participant (Increment 09, D2.2 / D2.5 / D2.6 / D2.8). Owner: SIEM maintainer.
  *
  * Contract invariants:
  * - Referral links (`referral_codes`) and email invite rate-limit rows (`referral_email_invites`)

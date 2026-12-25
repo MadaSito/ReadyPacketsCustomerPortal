@@ -67,7 +67,7 @@ export interface EngagementModule extends ModuleLifecycle {
     input: { orderPublicIds: readonly string[]; afterPublicId?: string | null; limit: number },
   ): Promise<{ items: PortableOrderMessageItem[]; nextAfter: string | null }>;
 
-  /** Convenience alias matching portable_ops_engineer's narrow evidence signature. */
+  /** Convenience alias matching portable ops maintainer's narrow evidence signature. */
   portableEvidence(
     tx: DbOrTx,
     orderIds: readonly string[],

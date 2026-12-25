@@ -1,4 +1,4 @@
-/** Typed tRPC bridge for `trpc.community.*` (server/modules/community/API.md). Owner: audit_engineer. */
+/** Typed tRPC bridge for `trpc.community.*` (server/modules/community/API.md). Owner: audit maintainer. */
 import { useTRPC } from "@/lib/trpc";
 
 export function useCommunityApi() {

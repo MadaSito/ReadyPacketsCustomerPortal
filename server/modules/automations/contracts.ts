@@ -1,6 +1,6 @@
 /**
  * Automations module — public contracts, trigger/action registries, and shared types (Increment 03, Package J).
- * Owner: engagement_engineer (`server/modules/automations/**`).
+ * Owner: engagement maintainer (`server/modules/automations/**`).
  *
  * Peer modules (`orders`, `files`, `storage`, `mailTemplates`, `compliance`, `backup`, `engagement`, `portable`)
  * import types and registration helpers from `server/modules/automations/contracts.js` (or `index.js`) without
@@ -447,8 +447,8 @@ export interface AutomationActionRegistration<C = Record<string, unknown>> {
    *  - `"notification.send_in_app"` (built-in)
    *  - `"support.create_ticket"` (built-in)
    *  - `"webhook.call"` (built-in)
-   *  - `"sharepoint.sync_order"` (package H — `portable_contract_engineer`)
-   *  - `"storage.copy_order_files"` (package G — `files_engineer`)
+   *  - `"sharepoint.sync_order"` (package H — portable contract maintainer)
+   *  - `"storage.copy_order_files"` (package G — files maintainer)
    */
   key: string;
   label: string;

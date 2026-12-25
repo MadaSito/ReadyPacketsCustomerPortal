@@ -1,4 +1,4 @@
-/** Console invoice detail (/admin/invoices/:invoiceId): lines, balance, issue, manual payment, refund, void, PDF. Owner: orders_engineer (compliance admin UI). */
+/** Console invoice detail (/admin/invoices/:invoiceId): lines, balance, issue, manual payment, refund, void, PDF. Owner: orders maintainer (compliance admin UI). */
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Download } from "lucide-react";
 import { useEffect, useRef, useState } from "react";

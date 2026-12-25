@@ -57,7 +57,7 @@ export interface MeResult {
     pending?: MfaPendingState | null;
     selfChange?: MfaSelfChangeState;
   };
-  /** Server session policy for this session (identity_engineer). Optional until the server ships it. */
+  /** Server session policy for this session (identity maintainer). Optional until the server ships it. */
   session?: { idleTimeoutSeconds: number; absoluteExpiresAt: string };
 }
 export interface Accepted {

@@ -1,5 +1,5 @@
 /**
- * Shared discount-code entry (D3) for the cart (recovery_ops_engineer) and the order wizard (orders_engineer).
+ * Shared discount-code entry (D3) for the cart (recovery ops maintainer) and the order wizard (orders maintainer).
  * Owner: audit engineer. It imports no other feature and calls no procedure: the host applies the code through
  * its own server call (cart apply / order quote) and rethrows the tRPC error on refusal.
  *

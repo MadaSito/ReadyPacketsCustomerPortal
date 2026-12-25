@@ -1,7 +1,7 @@
 /**
  * Microsoft Entra ID OpenID Connect primitives (pure, no I/O). Owner: identity engineer.
  *
- * ID-token verification uses node:crypto only (approved by /root — no JOSE dependency):
+ * ID-token verification uses node:crypto only (approved by the lead — no JOSE dependency):
  *  - algorithm allow-list: RS256 only. `none`, HS*, ES*, PS* and any `crit` header are refused;
  *  - the signing key is looked up by `kid` in the tenant JWKS (RSA, `use` sig when present);
  *  - issuer, audience, tenant, exp / nbf / iat (bounded skew), nonce and the subject claims are checked.

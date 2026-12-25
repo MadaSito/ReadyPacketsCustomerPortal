@@ -1,4 +1,4 @@
-/** Increment 06 D13: the accept_policy transition screen (identity_engineer). */
+/** Increment 06 D13: the accept_policy transition screen (identity maintainer). */
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { AppRoutes } from "@/app/AppRouter";

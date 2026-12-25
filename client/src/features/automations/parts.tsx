@@ -1,6 +1,6 @@
 /**
  * automations feature — editors shared by the wizard and the canvas side panel, plus small presentational parts.
- * Owner: siem_engineer (Increment 07 Package G client). Every control has a visible label; errors are tied to their fields.
+ * Owner: SIEM maintainer (Increment 07 Package G client). Every control has a visible label; errors are tied to their fields.
  */
 import { ArrowDown, ArrowUp, Plus, Trash2 } from "lucide-react";
 import type { SelectHTMLAttributes } from "react";

@@ -51,7 +51,7 @@ beforeAll(async () => {
   h.services.identity = {
     ...identity,
     users: {
-      // identity_engineer's D1 port (synthetic parts; `other` has a one-word name and no customer ID).
+      // identity maintainer's D1 port (synthetic parts; `other` has a one-word name and no customer ID).
       async namePartsInTx(_tx: DbOrTx, userId: number) {
         if (userId === zeus.id) return { firstName: "Zeus", lastName: "Greene", preferredName: null, customerRef: "RPCUS-A1B2CJJG5" };
         return { firstName: "Li", lastName: "", preferredName: null, customerRef: null };

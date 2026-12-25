@@ -14,7 +14,7 @@ let memory = false;
 
 function storage(): Storage | null {
   try {
-    // eslint-disable-next-line no-restricted-properties -- approved by /root (increment 07.1 D2): one tab-scoped flag "customer portal chosen"; no identifiers, profile data or credentials. Cleared on switch back and on sign-out.
+    // eslint-disable-next-line no-restricted-properties -- approved by the lead (increment 07.1 D2): one tab-scoped flag "customer portal chosen"; no identifiers, profile data or credentials. Cleared on switch back and on sign-out.
     return typeof window === "undefined" ? null : window.sessionStorage;
   } catch {
     return null;

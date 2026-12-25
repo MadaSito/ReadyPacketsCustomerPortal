@@ -1,6 +1,6 @@
 /**
  * Operator / Offline Isolated Disaster-Recovery Restore Engine.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Per integrator security decision (`REVIEW-audit-siem-backup.md`), restore is NEVER exposed on the web/tRPC surface.
  * It is executed exclusively via the operator CLI (`scripts/ops/restore/restore-isolated.ts`) into an explicitly named

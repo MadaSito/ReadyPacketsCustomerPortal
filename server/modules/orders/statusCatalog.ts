@@ -1,18 +1,18 @@
 /**
  * Increment 07 (D2) — Admin-managed order status catalogue (`order_status_catalog`).
  *
- * Owner: recovery_ops_engineer (Package C).
+ * Owner: recovery ops maintainer (Package C).
  * Consumers:
- *  - orders_engineer (B): `getManyInTx(keys, tx)` for format-3 live labels, category and attention transitions
- *  - engagement_engineer (F): `listEntries()` for `automations.catalogue` status picker options
- *  - siem_engineer (G), ui_foundation_engineer (A): `trpc.orders.statusCatalog.list`
+ *  - orders maintainer (B): `getManyInTx(keys, tx)` for format-3 live labels, category and attention transitions
+ *  - engagement maintainer (F): `listEntries()` for `automations.catalogue` status picker options
+ *  - SIEM maintainer (G), UI foundation maintainer (A): `trpc.orders.statusCatalog.list`
  *
  * Invariants:
  *  - Seeded idempotently on startup (and lazily on first access) from `BUILT_IN_STATUS_CATALOG` plus every
  *    status key in published `order_workflow_versions`. Existing rows are never overwritten by seeding.
  *  - Bidirectional cancel rule: `key.includes("cancel") <==> category === "canceled"`.
  *  - `key` is immutable once created. Renaming updates format-3 labels immediately while format-1/2 workflows
- *    keep their version-snapshot labels (`orders_engineer`).
+ *    keep their version-snapshot labels (orders maintainer).
  *  - Retiring is refused (`CONFLICT: STATUS_USED_BY_DRAFT`) while any open workflow draft references the key;
  *    existing orders in that status keep and display it.
  *  - Every privileged write runs `actorCheck(principal, tx, "orders.statuses.manage")` as the first statement
@@ -83,7 +83,7 @@ export interface OrderStatusCatalogService {
   /** Trusted internal port (used by `engagement` automations catalogue & internal callers). */
   listEntries(opts?: { includeRetired?: boolean; tx?: DbOrTx }): Promise<StatusCatalogItem[]>;
   /**
-   * Trusted in-tx read port for `orders_engineer`: resolves status keys to `{ key, category, attention, staffLabel, customerLabel, tone, retired }`.
+   * Trusted in-tx read port for orders maintainer: resolves status keys to `{ key, category, attention, staffLabel, customerLabel, tone, retired }`.
    * Missing keys fall back deterministically via `fallbackStatusCatalogLookup(key)` rather than failing old workflows.
    */
   getManyInTx(keys: readonly string[], tx?: DbOrTx): Promise<Map<string, StatusCatalogLookup>>;

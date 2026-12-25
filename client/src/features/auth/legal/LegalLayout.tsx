@@ -1,5 +1,5 @@
 /**
- * Layout for the portal's public legal notices (/privacy, /terms). Owner: ui_foundation_engineer.
+ * Layout for the portal's public legal notices (/privacy, /terms). Owner: UI foundation maintainer.
  *
  * These are the ONLY routes on which consent-gated analytics may load (integrations/consent.tsx allowlist), so the
  * pages must stay free of private data: no session-specific content, no query-string driven rendering. The fixed

@@ -1,5 +1,5 @@
 /**
- * Process entry point. Owner: integrator (/root).
+ * Process entry point. Owner: integrator (the lead).
  *   RP_ROLE=web     HTTP only            (readypackets-portal.service)
  *   RP_ROLE=worker  background jobs only (readypackets-worker.service)
  *   RP_ROLE=all     both in one process  (development / preview)

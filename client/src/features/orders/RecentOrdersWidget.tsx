@@ -1,4 +1,4 @@
-/** Customer dashboard widget: recent orders. Owner: orders_engineer. */
+/** Customer dashboard widget: recent orders. Owner: orders maintainer. */
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "wouter";
 import { NewOrderForCustomerLink, useIsStaffViewer } from "@/app/portal";

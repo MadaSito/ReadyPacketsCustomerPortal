@@ -1,6 +1,6 @@
 /**
  * Increment 07 (D1/D3/D9): phases-first workflows — `orders.stages.*` procedures and the stage ports other owners
- * call (files, assurance, engagement, portable_ops, compliance). See API.md "Increment 07".
+ * call (files, assurance, engagement, portable ops, compliance). See API.md "Increment 07".
  *
  * Rules: the customer works only in the CURRENT stage (open / reopened, not locked); earlier stages are read-only,
  * later stages are `future` (STAGE_NOT_OPEN). Gates and requirements are never bypassed. A status change for a stage

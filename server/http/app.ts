@@ -1,5 +1,5 @@
 /**
- * Express application composition. Owner: http_security engineer.
+ * Express application composition. Owner: HTTP security maintainer.
  *
  * REQUIRED ORDER (architecture §4.1 / §9.3):
  *   1. trust-proxy from config.trustedProxies; server-generated request context (AsyncLocalStorage)

@@ -46,7 +46,7 @@ export function isCanceledStatus(statusKey: string, lookup: Pick<StatusCatalogLo
   return statusKey.includes("cancel") || lookup?.category === "canceled";
 }
 
-/** D2 catalogue (recovery_ops' port on services.orders.statusCatalog), else the deterministic fallback. */
+/** D2 catalogue (recovery ops maintainer's port on services.orders.statusCatalog), else the deterministic fallback. */
 export async function lookupStatusInTx(db: DbOrTx, services: Services, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
   const port = (services as unknown as { orders?: { statusCatalog?: StatusLookupPort } }).orders?.statusCatalog;
   if (port && typeof port.getManyInTx === "function") {
@@ -104,7 +104,7 @@ export function completedStageKeys(model: StageModel, rows: readonly Pick<StageP
 }
 
 export function createStageRuntime(deps: StageRuntimeDeps) {
-  /** D2 catalogue (recovery_ops' port on services.orders.statusCatalog), else the deterministic fallback. */
+  /** D2 catalogue (recovery ops maintainer's port on services.orders.statusCatalog), else the deterministic fallback. */
   async function statusLookup(db: DbOrTx, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
     return lookupStatusInTx(db, deps.services, bound, statusKey);
   }

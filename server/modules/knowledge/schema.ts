@@ -1,10 +1,10 @@
 /**
  * Knowledge Base module — additive Drizzle MySQL schema (Increment 04, Package F).
- * Owner: engagement_engineer (`server/modules/knowledge/**`).
+ * Owner: engagement maintainer (`server/modules/knowledge/**`).
  *
  * Every foreign key and index name is explicitly named (`<= 36` chars, well within
  * MySQL's 64-character identifier limit).
- * Migrations are generated centrally by `/root` (`migrations/0003_*.sql`).
+ * Migrations are generated centrally by the lead (`migrations/0003_*.sql`).
  */
 import {
   bigint,

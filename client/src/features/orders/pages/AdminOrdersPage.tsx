@@ -1,4 +1,4 @@
-/** Console order list (/admin/orders) with filters and cursor pagination. Owner: orders_engineer. */
+/** Console order list (/admin/orders) with filters and cursor pagination. Owner: orders maintainer. */
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Package } from "lucide-react";
 import { useRef, useState } from "react";

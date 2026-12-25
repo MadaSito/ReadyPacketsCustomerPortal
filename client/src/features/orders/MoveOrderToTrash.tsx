@@ -1,6 +1,6 @@
 /**
  * Increment 09 (D2.7): "Move to trash" for one order, on the console order detail and the /admin/orders row.
- * Owner: orders_engineer. The confirmation (what moves with it, permanent-deletion date, the no-refund note when the
+ * Owner: orders maintainer. The confirmation (what moves with it, permanent-deletion date, the no-refund note when the
  * order has payments, optional reason ≤ 200, Undo toast) is the trash feature's `MoveToTrashDialog`.
  * Shown only to roles with `trash.manage` (administrators); the server checks it again.
  */

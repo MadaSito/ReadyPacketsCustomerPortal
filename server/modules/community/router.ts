@@ -1,5 +1,5 @@
 /**
- * Community forum — tRPC router (`trpc.community.*`). Owner: audit_engineer (package M).
+ * Community forum — tRPC router (`trpc.community.*`). Owner: audit maintainer (package M).
  * Role/capability gates here; flag, in-transaction actor re-validation and resource scope in the service.
  */
 import { z } from "zod";
@@ -19,7 +19,7 @@ const reason = z.string().max(200).optional();
 const version = z.number().int().min(1).max(0xffff_ffff);
 const slug = z.string().regex(/^[a-z0-9](?:[a-z0-9-]{0,46}[a-z0-9])?$/u);
 
-/** Until /root mounts `services.community` in container.ts the service is read through this narrow accessor. */
+/** Until the lead mounts `services.community` in container.ts the service is read through this narrow accessor. */
 const svc = (ctx: { services: unknown }): CommunityModule => {
   const service = (ctx.services as { community?: CommunityModule }).community;
   if (!service) throw notFound("COMMUNITY_NOT_MOUNTED");

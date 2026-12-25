@@ -1,6 +1,6 @@
 /**
- * Welcome wizard (increment 12). Shell owned by the integrator (/root): the admin builder
- * (`./admin`, recovery_ops_engineer) and the customer runner (`./customer`, ui_foundation_engineer)
+ * Welcome wizard (increment 12). Shell owned by the integrator (the lead): the admin builder
+ * (`./admin`, recovery ops maintainer) and the customer runner (`./customer`, UI foundation maintainer)
  * register themselves through their own index file, so the two owners never edit the same file.
  */
 import type { FeatureRoutes, NavItem, RouteDef } from "@/lib/routes";

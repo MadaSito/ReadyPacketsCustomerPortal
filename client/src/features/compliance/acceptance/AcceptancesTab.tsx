@@ -1,5 +1,5 @@
 /**
- * Console order tab "Acceptances (n)" (key "acceptances", order 100, staff). Owner: identity_engineer.
+ * Console order tab "Acceptances (n)" (key "acceptances", order 100, staff). Owner: identity maintainer.
  * Lists the order's append-only acceptance evidence. The source address column appears only for holders of
  * `sessions.read_all` (the server returns null otherwise — hiding it here is not the control).
  */
@@ -33,7 +33,7 @@ export function signatureText(item: Pick<AcceptanceItem, "signerName" | "signatu
   return item.signatureMode === "typed_name" ? `Signed by ${item.typedName ?? item.signerName} using typed signature` : `Accepted by ${item.signerName} using checkbox`;
 }
 
-/** Increment 10 (D2.6): phase acceptances (`gate_key` = `phase:<stageKey>`) name the phase; owner: audit_engineer. */
+/** Increment 10 (D2.6): phase acceptances (`gate_key` = `phase:<stageKey>`) name the phase; owner: audit maintainer. */
 export function stepText(item: Pick<AcceptanceItem, "gateKey" | "stageKey" | "phaseName">): string {
   if (item.gateKey === "order_start") return "Before work starts";
   if (item.stageKey) return `Phase: ${item.phaseName ?? item.stageKey}`;

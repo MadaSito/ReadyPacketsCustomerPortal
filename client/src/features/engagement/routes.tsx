@@ -1,4 +1,4 @@
-/** engagement feature — routes, navigation, order detail tab, and dashboard widgets. Owner: engagement_engineer. */
+/** engagement feature — routes, navigation, order detail tab, and dashboard widgets. Owner: engagement maintainer. */
 import { lazy } from "react";
 import { Bell, Inbox, LifeBuoy, MessageSquare } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

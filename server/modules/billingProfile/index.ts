@@ -1,6 +1,6 @@
 /**
  * Billing profile module public surface and factory (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  * See ./API.md for cross-module port contracts, tRPC procedures, and security invariants.
  */
 import type { ModuleDeps } from "../../container.js";

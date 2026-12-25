@@ -1,5 +1,5 @@
 /**
- * Community forum module — factory and public service surface. Owner: audit_engineer (package M).
+ * Community forum module — factory and public service surface. Owner: audit maintainer (package M).
  * Mounted by /root: `services.community = createCommunityModule(deps)`; router `communityRouter`.
  */
 import type { ModuleDeps } from "../../container.js";

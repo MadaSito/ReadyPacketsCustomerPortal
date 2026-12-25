@@ -1,6 +1,6 @@
 /**
  * Billing profile tRPC router (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  */
 import { DomainError } from "../../core/errors.js";
 import { protectedProcedure, router } from "../../trpc/trpc.js";

@@ -2,7 +2,7 @@
  * Increment 12 D6 — Admin Welcome Wizard builder registration (`client/src/features/onboarding/admin`).
  * Picked up automatically by `client/src/features/onboarding/routes.tsx` via `import.meta.glob`.
  *
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  */
 import { Compass } from "lucide-react";
 import { lazy } from "react";

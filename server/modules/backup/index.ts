@@ -1,6 +1,6 @@
 /**
  * Backup & disaster-recovery module — public service surface and factory.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  */
 import { assertFactoryResetNotHeld, factoryResetInProgress, heldRun, retryOnDeadlock } from "../factoryReset/gate.js";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";

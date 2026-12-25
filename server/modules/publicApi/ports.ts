@@ -195,22 +195,22 @@ interface Readable<T> {
 }
 
 export interface PublicApiProviders {
-  /** identity_engineer. Filters: `status`, `search` (≤ 100 chars). Customers only (no staff/admin accounts). */
+  /** identity maintainer. Filters: `status`, `search` (≤ 100 chars). Customers only (no staff/admin accounts). */
   customers: Readable<CustomerDto>;
-  /** orders_engineer. Filters: `customerId`, `status`. `transition` only where the workflow allows actor `api`. */
+  /** orders maintainer. Filters: `customerId`, `status`. `transition` only where the workflow allows actor `api`. */
   orders: Readable<OrderDto> & {
     create(input: z.output<typeof orderCreateInput>, caller: ApiCaller, tx?: Tx): Promise<OrderDto>;
     transition(publicId: string, input: z.output<typeof orderTransitionInput>, caller: ApiCaller): Promise<OrderDto>;
   };
-  /** files_engineer. Metadata only, never bytes or storage keys. Current (non-superseded, non-deleted) files. */
+  /** files maintainer. Metadata only, never bytes or storage keys. Current (non-superseded, non-deleted) files. */
   orderFiles: { list(orderPublicId: string, query: ApiListQuery, caller: ApiCaller): Promise<ApiPage<OrderFileDto> | null> };
-  /** compliance_engineer. Filters: `customerId`, `status`. */
+  /** compliance maintainer. Filters: `customerId`, `status`. */
   invoices: Readable<InvoiceDto>;
-  /** engagement_engineer. Filters: `customerId`, `status`. */
+  /** engagement maintainer. Filters: `customerId`, `status`. */
   tickets: Readable<TicketDto> & { create(input: z.output<typeof ticketCreateInput>, caller: ApiCaller): Promise<TicketDto> };
-  /** engagement_engineer (knowledge). Published, audience `customers` only. Filters: `tag`, `search`. */
+  /** engagement maintainer (knowledge). Published, audience `customers` only. Filters: `tag`, `search`. */
   knowledge: Readable<KnowledgeArticleDto>;
-  /** integrations_engineer. Never secrets. Filters: `status`. */
+  /** integrations maintainer. Never secrets. Filters: `status`. */
   webhookSubscriptions: Readable<WebhookSubscriptionDto>;
 }
 

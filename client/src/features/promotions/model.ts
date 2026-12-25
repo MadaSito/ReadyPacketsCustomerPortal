@@ -1,7 +1,7 @@
 /**
  * Discount codes (D3) — client view model, form model and pure helpers. Owner: audit engineer.
  *
- * The view shapes mirror server/modules/promotions (siem_engineer, C1). Until that module publishes
+ * The view shapes mirror server/modules/promotions (SIEM maintainer, C1). Until that module publishes
  * `contracts.ts`, these are the agreed shapes; switch to `import type` from the server when it lands.
  * Codes are never part of a view: staff see `codeMasked`; an administrator reveals one code with step-up.
  */

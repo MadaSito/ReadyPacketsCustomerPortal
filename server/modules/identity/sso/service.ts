@@ -77,7 +77,7 @@ import {
 } from "./saml.js";
 import { createSamlAdmin, type SamlCertificateView } from "./samlAdmin.js";
 
-/** Egress purpose for login.microsoftonline.com (owned by integrations_engineer). */
+/** Egress purpose for login.microsoftonline.com (owned by integrations maintainer). */
 export const ENTRA_EGRESS_PURPOSE: EgressPurpose = "entra_oidc";
 export const SSO_CALLBACK_PATH = "/api/identity/sso/callback";
 export const SSO_START_PATH = "/api/identity/sso/start";

@@ -1,5 +1,5 @@
 /**
- * Backup module — raw HTTP routes (`/api/backup/*`). Owner: recovery_ops_engineer.
+ * Backup module — raw HTTP routes (`/api/backup/*`). Owner: recovery ops maintainer.
  *
  * Provides streaming download of encrypted `.rpbk` backup archives for independent off-host / offline
  * storage custody. Requires `admin` + `backup.restore` + fresh step-up, re-validated inside a DB transaction

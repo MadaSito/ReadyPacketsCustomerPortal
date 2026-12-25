@@ -1,6 +1,6 @@
 /**
  * Increment 04 — order page: phase rail, "what is needed before the next step" checklist, acknowledgement dialog
- * and the staff phase-unlock dialog. Owner: orders_engineer. Renders nothing when the order's workflow has no
+ * and the staff phase-unlock dialog. Owner: orders maintainer. Renders nothing when the order's workflow has no
  * phases or requirements. The server decides everything (counts, who may accept, locks); this only displays.
  * Acknowledgement text is user content from the workflow: rendered as plain text (React escapes it), never HTML.
  */

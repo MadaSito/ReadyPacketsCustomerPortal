@@ -267,7 +267,7 @@ export async function siemDestinationNames(db: DbOrTx): Promise<Map<string, stri
   return new Map(all.map((d) => [d.publicId, d.name]));
 }
 
-/** B4.3: the closed list from observability_builder of configuration changes to the two evidence channels. */
+/** B4.3: the closed list from observability maintainer of configuration changes to the two evidence channels. */
 export const CHANNEL_CHANGE_EVENTS = [
   // L-I: a destination added or re-enabled is a change to the evidence channel too.
   "siem.destination.created", "siem.destination.enabled",

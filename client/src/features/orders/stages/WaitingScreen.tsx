@@ -1,5 +1,5 @@
 /**
- * Increment 08 (D6) — one clear screen when the customer has nothing to do in the current phase (audit_engineer):
+ * Increment 08 (D6) — one clear screen when the customer has nothing to do in the current phase (audit maintainer):
  * what happens next and, where there is one, the single useful action (Pay now, download deliverables, the page's
  * status actions). Never a dead end without an explanation.
  */

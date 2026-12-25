@@ -7,7 +7,7 @@ import { ULID_PATTERN } from "../../core/ids.js";
 import { adminProcedure, protectedProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { GRANT_ROLES, NOTE_VISIBILITIES, ORDER_LOCK_STATES, PACKET_TIERS, WORKFLOW_DRAFT_SOURCES } from "./schema.js";
 import { AGREEMENT_SIGNATURE_MODES, bundleRuleSchema } from "./settings.js";
-// ── increment 07 router imports (other owners: one import line each, below this anchor; orders_engineer owns the file) ──
+// ── increment 07 router imports (other owners: one import line each, below this anchor; orders maintainer owns the file) ──
 import { adminTasksRouter, questionsRouter } from "./questionsRouter.js";
 import { statusCatalogRouter } from "./statusCatalogRouter.js";
 import { ORDER_ATTENTION, STAGE_REVIEW_OUTCOMES } from "./schema.js";

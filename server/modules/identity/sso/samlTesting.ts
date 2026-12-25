@@ -6,7 +6,7 @@
  * signed exactly like Entra does it (enveloped, exclusive c14n, RSA-SHA256, signature after the Issuer). Options
  * let tests produce the attacks the validator must refuse (XSW, unsigned, SHA-1, wrong audience, …).
  *
- * Shared with http_security_engineer's ingress tests.
+ * Shared with HTTP security maintainer's ingress tests.
  */
 import { createSign, generateKeyPairSync, randomBytes, type KeyObject } from "node:crypto";
 import { signXml } from "@node-saml/node-saml/lib/xml.js";

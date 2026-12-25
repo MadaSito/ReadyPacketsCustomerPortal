@@ -1,6 +1,6 @@
 /**
  * Billing profile types, input schemas, and cross-module port contracts (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  */
 import { z } from "zod";
 import {

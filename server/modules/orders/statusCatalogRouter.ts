@@ -1,7 +1,7 @@
 /**
  * Increment 07 (D2) — Order status catalogue tRPC sub-router (`trpc.orders.statusCatalog.*`).
  *
- * Owner: recovery_ops_engineer (Package C).
+ * Owner: recovery ops maintainer (Package C).
  * Authz:
  *  - `list` & `attentionCounts`: `staffProcedure.use(requireCapability("orders.read_all"))` before `.input(...)`
  *  - `create`, `update`, `reorder`, `retire`, `restore`: `adminProcedure.use(requireCapability("orders.statuses.manage"))`

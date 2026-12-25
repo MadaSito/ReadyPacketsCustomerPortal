@@ -1,5 +1,5 @@
 /**
- * Trash coordinator public types (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Trash coordinator public types (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  */
 import type { ModuleLifecycle, SessionPrincipal, Tx } from "../../core/types.js";
 import type { TrashEntityKind, TrashRegistry } from "./ports.js";

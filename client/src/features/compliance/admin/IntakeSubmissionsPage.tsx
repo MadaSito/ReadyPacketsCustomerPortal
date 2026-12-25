@@ -1,4 +1,4 @@
-/** Console intake submissions viewer (/admin/intake/submissions): answers, revision history and review. Owner: orders_engineer (compliance admin UI). */
+/** Console intake submissions viewer (/admin/intake/submissions): answers, revision history and review. Owner: orders maintainer (compliance admin UI). */
 import { useInfiniteQuery, useMutation, useQuery } from "@tanstack/react-query";
 import { Inbox } from "lucide-react";
 import { useState, type FormEvent } from "react";
