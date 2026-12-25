@@ -202,9 +202,9 @@ Notes on how the checks behave on this repository:
   is empty once a pull request is merged. Limits: a push made seconds before or after the decision may not yet
   have a run, so a re-run can still race with it and cancel it, or be cancelled by it; a refused run that is
   no longer among the latest 100 runs of its workflow is not re-run (fail closed); matching is by branch name
-  only, so two pull requests from branches with the same name in different forks would block each other (forks
-  are skipped anyway), and counting every event means a push run can block a re-run of a pull request run on the
-  same branch, which only gives fewer re-runs.
+  only, so a fork's pull request run on a branch of the same name also counts as newer and can block a re-run,
+  and counting every event means a push run can block a re-run of a pull request run on the same branch; both
+  only give fewer re-runs.
 - **MySQL client tools.** The test job installs the Oracle MySQL 8.4 client from the vendor APT repository
   (signing key fingerprint checked before it is trusted), because the backup module calls `mysqldump` /
   `mysql` 8.4 and the hosted runner image ships 8.0. This mirrors the install requirement in
