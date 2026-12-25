@@ -334,10 +334,14 @@ describe("L-25af and N-25ag: effectiveOptions.backups after a run can no longer 
     try {
       // Advance past the 60-minute start deadline without calling sweepExpired() or any factoryReset.* endpoint.
       sys.clock.advance(PAST_DEADLINE_MS);
+      // Wait for the post-commit notice send and outcomes write, not only the expiry commit, so the row is not
+      // read while evidenceJson.notices.expired is still "due" or "claimed" (N-25db).
       await vi.waitFor(async () => {
         const row = await rowOf(run.runId);
         expect(row.state).toBe("expired");
         expect(row.activeSlot).toBeNull();
+        expect(notice(row)).not.toBeNull();
+        expect(typeof notice(row)).toBe("object");
       }, { timeout: 5_000, interval: 20 });
 
       // Let several more ticks fire to confirm idempotency (notice sent once, audit written once).
@@ -348,6 +352,7 @@ describe("L-25af and N-25ag: effectiveOptions.backups after a run can no longer 
       expect(await sys.container.services.factoryReset.gate.isHeld()).toBe(false);
       expect(await expiredAudits()).toBe(auditsBefore + 1);
       expect(expiredSends() - sendsBefore).toBe(1);
+      expect(notice(row)).not.toBeNull();
       expect(typeof notice(row)).toBe("object");
     } finally {
       await Promise.all(shutdownTasks.map((task) => task()));
