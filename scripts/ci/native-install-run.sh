@@ -75,8 +75,8 @@ case $mode in
         printf '\n--- memory\n'; free -m || true
         # What was running, for a job that failed or was cancelled, for example while apt was fetching packages
         # (N-P47). Command names only, never arguments, except for apt and dpkg below.
-        printf '\n--- processes by command name, longest-running first (kernel threads left out)\n'
-        timeout 20 ps --ppid 2 -p 2 --deselect -o pid,ppid,etime,stat,comm --sort=-etimes | head -n 41 || true
+        printf '\n--- processes by command name, newest first (kernel threads left out)\n'
+        timeout 20 ps --ppid 2 -p 2 --deselect -o pid,ppid,etime,stat,comm --sort=etimes | head -n 61 || true
         printf '\n--- apt and dpkg processes\n'
         timeout 20 ps -eo pid,ppid,etime,stat,args | grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/[a]pt/methods/' || true
         printf '\n--- apt partial downloads\n'

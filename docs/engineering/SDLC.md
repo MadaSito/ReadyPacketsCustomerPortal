@@ -222,8 +222,8 @@ Notes on how the checks behave on this repository:
   - "Diagnostics (on failure)" in all three jobs runs on `failure() || cancelled()`, so a job cancelled at its time
     limit still leaves evidence. No step time limit was added.
   - The diagnostics also print, each command limited to 20 seconds:
-    - processes by command name only (no arguments), longest-running first, kernel threads left out, about 40
-      lines;
+    - processes by command name only (no arguments), newest first, kernel threads left out, about 60 lines, so
+      a stalled installer's whole process tree is kept and the runner's boot services drop off;
     - apt, apt-get, dpkg and apt download-method processes with their arguments;
     - apt's partial downloads;
     - the last 40 lines of the apt log;

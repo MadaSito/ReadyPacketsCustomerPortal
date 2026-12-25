@@ -60,15 +60,15 @@ describe("native-install diagnostics on a failure or a cancel (N-P47)", () => {
     const diagnostics = run.slice(run.indexOf("    diagnostics)"), run.indexOf("    *) echo"));
     const headings = [...diagnostics.matchAll(/printf '\\n--- (.+?)\\n'/g)].map(([, heading]) => heading);
     expect(headings.slice(-5)).toEqual([
-      "processes by command name, longest-running first (kernel threads left out)",
+      "processes by command name, newest first (kernel threads left out)",
       "apt and dpkg processes",
       "apt partial downloads",
       "apt log (last 40 lines)",
       "connections of apt download methods (TCP state)",
     ]);
-    // Command names only (comm, never args), longest-running first, about 40 lines.
+    // Command names only (comm, never args), newest first (shortest elapsed), about 60 lines.
     expect(diagnostics).toContain(
-      "timeout 20 ps --ppid 2 -p 2 --deselect -o pid,ppid,etime,stat,comm --sort=-etimes | head -n 41 || true",
+      "timeout 20 ps --ppid 2 -p 2 --deselect -o pid,ppid,etime,stat,comm --sort=etimes | head -n 61 || true",
     );
     // Arguments only for apt, apt-get, dpkg and apt's download methods; "[a]pt" keeps grep from listing itself.
     expect(diagnostics).toContain(String.raw`| grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/[a]pt/methods/' || true`);
