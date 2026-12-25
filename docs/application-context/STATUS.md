@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-24 (evening merges: factory reset follow-ups PR #102 as `9a985f5e`, Markdown label clean-up PR #103 as `60e4bf90`, CI pre-flight retry PR #104 as `dbb51c36`, code-comment label sweep and role-label CI guard PR #106 as `dfa32b8f`; `main` is at `dfa32b8f`). Earlier: 2026-12-24 (increment 25, factory reset, merged to `main` as `9818d2ba` through PR #78; `main` is at `9818d2ba`). Earlier: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-25 (early UTC merges: evening docs record PR #105 as `5fcb284c`, CI pre-flight retry log-fetch fix and offline harness PR #107 as `bd8178df`, workflow and order programme map PR #84 as `0450e8f9`, increment 28 contract PR #85 as `07badda1`, role-label guard tidy and test clean-up PR #109 as `33e7300a`, `L-25aq` expiry-notice wait fix PR #110 as `78318e4f`, container pre-flight retry PR #111 as `f82f32aa`; `main` is at `f82f32aaaa2d286369e9dc5061a181baf2714334`). Earlier: 2026-12-24 (evening merges: factory reset follow-ups PR #102 as `9a985f5e`, Markdown label clean-up PR #103 as `60e4bf90`, CI pre-flight retry PR #104 as `dbb51c36`, code-comment label sweep and role-label CI guard PR #106 as `dfa32b8f`; `main` is at `dfa32b8f`). Earlier: 2026-12-24 (increment 25, factory reset, merged to `main` as `9818d2ba` through PR #78; `main` is at `9818d2ba`). Earlier: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -382,8 +382,52 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   not started; the pipeline switch was turned off afterwards. webhook.site is a request inspector, so this
   proves delivery and format, not the production receiver.
 
-## After increment 25: evening merges (PR #102, PR #103, PR #104, PR #106)
+## After increment 25: evening and early 2026-12-25 UTC merges (PR #102–#107)
 
+- **PR #107 — pre-flight retry log-fetch fix and offline step harness** (merged to `main` as
+  `bd8178dfb8752b266f90821ceed576c981ddc3c3`, parents `5fcb284c` and `bc3a3e2a`; diff against `5fcb284c` is 7 files,
+  +475/−9; one trailer):
+  - **Changes:** passes `--allow-escape-sequences` on the single job-log fetch; updates the decision script to open log
+    files directly without a separate existence check (`ENOENT` is skipped, while other I/O errors halt the run); adds a
+    raw-format log fixture; adds an offline step harness using a default-deny `gh` stub that cannot perform write calls;
+    adds tests pinning the workflow step's commands.
+  - **Head CI (lead-verified):** 18 success, 2 skipped, 0 failure. `native-install` by attempt: attempt 1 saw three
+    pre-flight refusals plus one cell cancelled at the 50-minute job timeout during a slow package download; attempt 2
+    (hand re-run) saw three cells pass and one refused again; attempt 3 (one-off hand re-run of that single job only)
+    passed. All failure logs were saved (engineer-reported).
+  - **CI on `main` at `bd8178df` (lead-verified):** 21 check runs — 19 success, 2 skipped, 0 failure, all attempt 1;
+    `native-install` 7/7 with no refusal. **Engineer-reported from saved logs:** tests job server 245 files / 3,350
+    passed + 4 todo, client 139 files / 2,093 passed; role-label guard 0 findings; CodeQL gate 7 results (0 blocking, 3
+    accepted by the reviewed baseline, 0 stale).
+  - **First live exercise:**
+    - **Lead-verified on GitHub:** on PR #85 head `8a0da543` (`native-install` run `51740727663`), attempt 1 had two
+      failed jobs (`auto-install (ubuntu-26.04, no alias)` and `upgrade from 89c5cb8 on ubuntu-26.04`), both failing in
+      step "Make the runner look like a new server"; retry run `51741245142` concluded `success`; attempt 2 re-ran only
+      those two jobs (the other five carried over); `no-alias` passed, `89c5cb8` x64 failed again in the same step, and
+      the second retry run `51741564829` was skipped (run no longer on attempt 1). On PR #84 head `12d07099`
+      (`native-install` run `51740636577`), attempt 1 had three failed jobs in that same step (`89c5cb8` arm64,
+      `no-alias` x64, `f251a10` arm64); retry run `51741948404` concluded `success` and attempt 2 started with only
+      those three jobs.
+    - **Engineer-reported (from saved logs):** each failed job shows the refusal text, the marker line, and exit 75;
+      both retry logs list each refused job as eligible and end `rerun=failed-jobs`. Final outcomes: PR #84 `12d07099`
+      attempt 2 passed all three re-run cells (run 7/7 success, no hand re-run; retry run `51742224046` skipped); PR #85
+      `8a0da543` attempt 3 (one hand re-run of the `89c5cb8` x64 job) passed (run 7/7 success).
+  - **Observed limits:**
+    - When a run contains pre-flight refusals alongside another failure kind, the workflow re-runs only one job by
+      design and requires a manual re-run for the remaining failed jobs.
+    - **Lead-verified from the workflow file on `main`:** the retry listens to `native-install` only. The `container`
+      workflow's `compose-stack` job has the same port refusal (seen on PR #84 head `525e02b2`, run `51739228519`,
+      attempt 1, no retry run created; engineer-reported from the saved log: step "Ports 80 and 443 are free on the
+      runner", exit 75 with the marker) and is not retried automatically. Follow-ups: `N-P49` (proposal to extend the
+      retry to that job) and `N-P50` (weigh a bounded second automatic retry; proposal only).
+- **PR #105 — documentation record of evening merges** (merged to `main` as
+  `5fcb284c331d15941e3c98322ea981f733dd3b3b`, parents `dfa32b8f` and `e4b62733`; tree equal to `e4b62733`; one trailer):
+  - **Changes:** Markdown-only record of PR #102, PR #103, PR #104, and PR #106, runner pre-flight refusal counts, open
+    follow-ups, and the owner server note.
+  - **Head CI (lead-verified):** 18 success, 2 skipped, 0 failure; `native-install` passed on attempt 2 after one
+    pre-flight refusal on attempt 1 (log saved, engineer-reported).
+  - **CI on `main` at `5fcb284c` (lead-verified):** 19 success, 4 skipped, 0 failure, all attempt 1.
+    **Engineer-reported from saved logs:** tests job server 3,321 passed + 4 todo, client 2,093 passed.
 - **PR #106 — code-comment label sweep and role-label CI guard** (merged to `main` as
   `dfa32b8f6aac8a09a2d1ea62f8135fd187cacce6`, parents `dbb51c36` and `d74ff410`; tree equal to `d74ff410`):
   - **Changes:** 11 commits across 364 files covering the comment-only label sweep plus one ruled test rename, and
@@ -437,29 +481,59 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   - **CI on `main` at `dbb51c36` (lead-verified):** 19 success, 2 skipped (one is the retry job itself, skipped because
     the install run succeeded), 0 failure.
   - **Tests job (engineer-reported):** server 3,296 passed + 4 todo; client 2,093 passed.
-  - **Live status:** trigger wiring was seen live on `dbb51c36`; the re-run path has not been exercised live yet and
-    will be checked by hand on the first real refusal.
-- **Runner pre-flight refusal counts (engineer-reported, delivery maintainer's tracking table, from L-CI4 onward; exit
-  75 from the runner's own `outbound-proxy` on port 443 of a loopback address):**
-  - `f251a10` x64 upgrade (the table records no denominator because green runs were not counted; refused on at least
-    these heads): 2 pushes to `main` (`eb86116a` and `9a985f5e`; green on `60e4bf90` and `dbb51c36`; an earlier 3-of-6
-    figure was withdrawn because its third entry belonged to the `no-alias` cell) and 3 PR heads on attempt 1 (PR #93
-    `b28c5489`; PR #87 `af35ef6f`, where attempt 2 was also refused and attempt 3 was green; PR #99 `c61b91ac`, where
-    attempt 2 was green).
-  - `no-alias` x64 auto-install: 3 refusals, 2 of them on PR events (PR #93 `b28c5489`, `main` `c6285e9e`, PR #104
-    `befd9d70`).
-  - `89c5cb8` upgrade: arm64 on PR #100 and PR #104 `34f7e9c9`; x64 on PR #99 `b6d732b0` and PR #104 `34f7e9c9`.
-  - Earlier summary in the table: 11 exit-75 refusals across 7 heads, on both architectures and three job types, since
-    about 15:10Z on 2026-12-24.
+  - **Live status:** trigger wiring ran live on four subsequent refusal runs before PR #107, all returning `rerun=none`
+    because of the log-fetch issue fixed in PR #107; the fixed re-run path was then exercised live on PR #85 `8a0da543`
+    and PR #84 `12d07099` (see the PR #107 entry above).
+- **Runner pre-flight refusal counts (engineer-reported, delivery maintainer's tracking table; counts only, no pattern
+  conclusions; exit 75 from the runner's own `outbound-proxy` on port 443 of a loopback address):**
+  - **After `bd8178df`:**
+    - `main` `bd8178df` itself: `native-install` 7/7 on attempt 1, 0 refusals.
+    - `native-install` refusals: 6 across 3 attempts on 2 PR heads (PR #84 `12d07099` attempt 1: 3; PR #85 `8a0da543`
+      attempt 1: 2; PR #85 `8a0da543` attempt 2: 1).
+    - By cell: `89c5cb8` x64 upgrade 2, `no-alias` x64 auto-install 2, `89c5cb8` arm64 upgrade 1, `f251a10` arm64
+      upgrade 1.
+    - Automatic re-runs by `ci-preflight-retry`: 2 (each `rerun=failed-jobs`); 4 of 5 re-run cells passed on automatic
+      attempt 2.
+    - Hand re-runs: 1 (PR #85 `8a0da543` attempt 3).
+    - `container` `compose-stack` refusal: 1 (PR #84 `525e02b2`, run `51739228519`, attempt 1, step "Ports 80 and 443
+      are free on the runner", exit 75 with marker; not covered by `ci-preflight-retry`, so no automatic retry).
+  - **Since `ci-preflight-retry` went live on `main` `dbb51c36` through `main` `bd8178df`:**
+    - Pre-flight refusals (exit 75): 7 jobs across 5 attempts on 4 PR heads; 0 refusals across the 4 `main` pushes
+      (`dbb51c36`, `dfa32b8f`, `5fcb284c`, `bd8178df`), each 7/7 on attempt 1.
+    - By cell: `f251a10` x64 upgrade 2 (both on PR #107 `bc3a3e2a`, attempts 1 and 2; attempt 3 green), `no-alias` x64
+      auto-install 2 (PR #106 `d74ff410` attempt 1; PR #105 `e4b62733` attempt 1, attempt 2 green), `f251a10` arm64
+      upgrade 1 (PR #105 `e791c89e` attempt 1), `89c5cb8` x64 upgrade 1 (PR #107 `bc3a3e2a` attempt 1), ACME
+      public-certificate auto-install 1 (PR #107 `bc3a3e2a` attempt 1).
+    - Excluded (not a refusal): PR #107 `bc3a3e2a` attempt 1 arm64 `with-alias` auto-install, cancelled at the
+      50-minute job timeout during a slow package download.
+    - Re-runs by `ci-preflight-retry`: 0 (all 4 live decisions prior to PR #107 returned `rerun=none` because the log
+      fetch was refused on escape sequences; skipped on `main` `bd8178df` because nothing failed).
+    - Hand re-runs: 4 total (1 on PR #106, 1 pre-authorised on PR #105 `e4b62733`, 2 on PR #107 — failed jobs then one
+      single job); PR #105 `e791c89e` attempt 2 was triggered by an operator dry-run mistake rather than a retry.
+  - **Earlier pre-retry entries (kept separate; no running denominator was recorded, so no all-time sum is given):**
+    - `f251a10` x64 upgrade: 2 pushes to `main` (`eb86116a` and `9a985f5e`; green on `60e4bf90` and `dbb51c36`; an
+      earlier 3-of-6 figure was withdrawn because its third entry belonged to the `no-alias` cell) and 3 PR heads on
+      attempt 1 (PR #93 `b28c5489`; PR #87 `af35ef6f`, where attempt 2 was also refused and attempt 3 was green; PR #99
+      `c61b91ac`, where attempt 2 was green).
+    - `no-alias` x64 auto-install: 3 refusals, 2 of them on PR events (PR #93 `b28c5489`, `main` `c6285e9e`, PR #104
+      `befd9d70`).
+    - `89c5cb8` upgrade: arm64 on PR #100 and PR #104 `34f7e9c9`; x64 on PR #99 `b6d732b0` and PR #104 `34f7e9c9`.
+    - Earlier snapshot in the table: 11 exit-75 refusals across 7 heads, on both architectures and three job types,
+      since about 15:10Z on 2026-12-24.
 - **Open follow-ups:**
+  - `N-P46` (guard tidy) and `N-25da` (from PR #106).
+  - `N-P47`: no stall timeout on the package download in the install tests (harness-only options to weigh).
+  - `N-P49`: proposal to extend `ci-preflight-retry` to the `container` workflow's `compose-stack` job.
+  - `N-P50`: proposal to weigh a bounded second automatic retry (proposal only).
   - Make the wording-branch test (`N-25cx`) self-contained so it does not depend on test order.
   - At 320 px the visible schedule hint fills its reserved height exactly, and 200% text zoom is untested.
   - Possible extra diagnostics on the exit-75 branch (parked).
-  - Label-guard follow-ups `N-P46` and `N-25da` (code-comment label sweep and CI guard merged in PR #106).
-  - Draft PRs #84 and #85 need the same label sweep after taking `main`.
+  - Closed / completed items noted: draft PRs #84 and #85 have both taken `bd8178df` and report role-label guard 0
+    findings (engineer-reported); `N-P48` is closed by the programme map's re-stated R11–R17 subsection in draft PR #84
+    (not yet merged).
 - **Owner server note:** the live server is still on an older release; upgrade commands pinned to `9a985f5e` remain
-  current because the later merges (`60e4bf90`, `dbb51c36`, `dfa32b8f`) changed only docs, comments, tests, and CI; 24
-  migrations (`0000`–`0023`).
+  current because the later merges (`60e4bf90`, `dbb51c36`, `dfa32b8f`, `5fcb284c`, `bd8178df`) changed only docs,
+  comments, tests, and CI; 24 migrations (`0000`–`0023`).
 
 ## Increment 25: factory reset (merged 2026-12-24 as `9818d2ba`, PR #78)
 

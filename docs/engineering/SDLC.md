@@ -183,14 +183,32 @@ Notes on how the checks behave on this repository:
   stack job is re-run. Unit tests pin the step names, the always-run lists and the absence of `needs:` against
   both workflow files. Limits: the retry is one re-run on attempt 1 only, with no second automatic retry (a second
   refusal is still handled by hand); it does not change either port check script; it cannot turn a real failure
-  green; both workflows cancel a run in progress for the same branch, so a re-run of an older run can cancel a
-  newer run on that branch (and the other way round), and that newer run then needs a push or a hand re-run; and
+  green; both workflows cancel a run in progress for the same branch, so a newer run can still cancel a re-run
+  (the other direction is guarded, see N-P51 below); and
   the container end-to-end steps are skipped on a refusal, so the decision rests on the job's step list and log,
   never on the stack itself. The workflow file is compared exactly, with no suffix allowed, because a pull
   request could add a file named like the table's file followed by "@" and carrying the same workflow name. If
   GitHub ever appends a suffix such as "@main" to a run's workflow file, both retries turn off quietly (fail
   closed): the sign would be pre-flight refusals in the refusal table with no retry run after them. A unit test
   pins that a file with an "@" suffix gives no re-run, so this is a deliberate choice.
+- **Only the newest run is re-run (N-P51).** Before any re-run, the retry reads the latest 100 runs of the same
+  workflow (by its numeric workflow id, checked to be digits only) and re-runs nothing if a newer run (higher run
+  number) exists for the same branch from any event, so a re-run can no longer cancel a newer run of that branch.
+  The run must appear exactly once in that list, and a missing or malformed list, a run of another workflow in it,
+  or two runs with one number all mean no re-run. The check is part of the same pure decision function, with
+  fixture tests. "Newest run of the workflow" was chosen over "the run's commit is still the branch head" because
+  it needs only the numeric workflow id in the request (no branch name is ever put into a URL or the shell), it
+  also covers manual runs, and the branch-head check would need the branch name or a pull request number, which
+  is empty once a pull request is merged. Limits: a push made seconds before or after the decision may not yet
+  have a run, so a re-run can still race with it and cancel it, or be cancelled by it; a refused run that is
+  no longer among the latest 100 runs of its workflow is not re-run (fail closed); matching is by branch name
+  only, so a fork's pull request run on a branch of the same name also counts as newer and can block a re-run,
+  and counting every event means a push run can block a re-run of a pull request run on the same branch; both
+  only give fewer re-runs.
+  A run on that page whose branch name is not a string (for example null) makes the whole list malformed, so
+  every retry for that workflow is off until that run is no longer among the latest 100 (fail closed; the sign is
+  again pre-flight refusals in the refusal table with no retry run after them). Another run with an empty branch
+  name is simply never equal to the refused run's branch, and the refused run's own branch name must not be empty.
 - **Stalled package downloads in native-install (N-P47).** On the runner only, before any apt command,
   `scripts/ci/native-install-prepare.sh` writes `/etc/apt/apt.conf.d/99-readypackets-ci-runner-only` with
   `Acquire::http::Timeout "60"`, `Acquire::https::Timeout "60"` and `Acquire::Retries "3"`. It prints the apt
