@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Decides which native-install jobs are re-run automatically after the runner's pre-flight refusal
-// (scripts/ci/runner-port-check.sh, exit 75). Used by .github/workflows/ci-preflight-retry.yml, which embeds an
+// Decides which jobs are re-run automatically after the runner's pre-flight refusal (scripts/ci/runner-port-check.sh,
+// exit 75), for the workflows in WORKFLOWS. Used by .github/workflows/ci-preflight-retry.yml, which embeds an
 // identical copy of this file (scripts/ci/preflight-retry-decide.test.ts keeps the two equal).
 //
 //   node preflight-retry-decide.mjs <run.json> <jobs.json> <log-dir>
@@ -10,27 +10,53 @@
 // "rerun=failed-jobs", "rerun=job:<id>" or "rerun=none". It decides only; the workflow reads only that last line
 // and makes the API call.
 //
-// A failed job is eligible only when ALL of these hold: the run is attempt 1, from this repository and not from
-// Dependabot; the job is not the tests job; its only failed step is the pre-flight step (by name); every step
-// before it succeeded; every step after it was skipped, apart from the always-run steps named in ALWAYS_RUN; and
-// its complete log has the marker line, followed in the same step by GitHub's exit 75 line. A missing, empty or
+// The run's workflow is looked up in WORKFLOWS by its name, and its file must be the one in the table; a workflow
+// that is not in the table is never re-run. A failed job is eligible only when ALL of these hold: the run is
+// attempt 1, from this repository and not from Dependabot; the job is not the tests job, and is one of the table's
+// jobs when the table names them; its only failed step is that workflow's pre-flight step (by name); every step
+// before it succeeded; every step after it was skipped, apart from that workflow's own always-run steps; and its
+// complete log has the marker line, followed in the same step by GitHub's exit 75 line. A missing, empty or
 // truncated log is not eligible (fail closed).
 //
 // If every failed job is eligible, all of them are re-run once ("rerun-failed-jobs"). If any failed job is not
 // eligible, only the first eligible job is re-run and the other eligible jobs are reported and left red.
-// GitHub's re-run endpoints also re-run any job that depends on a re-run job; native-install has none (no
+// GitHub's re-run endpoints also re-run any job that depends on a re-run job; neither workflow has one (no
 // "needs:"), and scripts/ci/preflight-retry-decide.test.ts pins that.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 export const MARKER = "RP-PREFLIGHT-REFUSED exit=75";
-export const PREFLIGHT_STEP = "Make the runner look like a new server";
 export const EXIT_LINE = "##[error]Process completed with exit code 75.";
 export const LAST_LINE = "Cleaning up orphan processes";
-export const ALWAYS_RUN = { exact: ["Diagnostics (on failure)", "Complete job"], prefix: "Post " };
 
-const alwaysRuns = (name) => ALWAYS_RUN.exact.includes(name) || name.startsWith(ALWAYS_RUN.prefix);
+/**
+ * One entry per workflow, keyed by the workflow's name. path is the workflow file the run must come from; jobs,
+ * when not null, lists the only job names that can be eligible (in container, the compose stack job and never the
+ * docker-install matrix jobs); preflightStep and alwaysRun are pinned against each workflow file by the tests.
+ */
+export const WORKFLOWS = Object.freeze({
+  "native-install": Object.freeze({
+    path: ".github/workflows/native-install.yml",
+    jobs: null,
+    preflightStep: "Make the runner look like a new server",
+    alwaysRun: Object.freeze({ exact: Object.freeze(["Diagnostics (on failure)", "Complete job"]), prefix: "Post " }),
+  }),
+  container: Object.freeze({
+    path: ".github/workflows/container.yml",
+    jobs: Object.freeze(["compose stack (build, start, verify, restart)"]),
+    preflightStep: "Ports 80 and 443 are free on the runner",
+    alwaysRun: Object.freeze({
+      exact: Object.freeze(["Container logs (on failure)", "Remove the stack", "Complete job"]),
+      prefix: "Post ",
+    }),
+  }),
+});
+/** native-install's pre-flight step and always-run steps, under their earlier names. */
+export const PREFLIGHT_STEP = WORKFLOWS["native-install"].preflightStep;
+export const ALWAYS_RUN = WORKFLOWS["native-install"].alwaysRun;
+
+const alwaysRuns = (entry, name) => entry.alwaysRun.exact.includes(name) || name.startsWith(entry.alwaysRun.prefix);
 const TIMESTAMP = /^\uFEFF?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z /;
 
 /** Log lines with GitHub's timestamp prefix (and a step's leading byte-order mark) and a trailing CR removed. */
@@ -76,12 +102,16 @@ function decideLines({ run, jobs, logs, totalCount }) {
   if (head !== own) return none("fork");
   const actors = [run.actor?.login, run.triggering_actor?.login];
   if (actors.some((login) => typeof login === "string" && login.startsWith("dependabot"))) return none("dependabot");
+  // Own properties only, so a name such as "constructor" or "__proto__" is not in the table.
+  const entry = typeof run.name === "string" && Object.hasOwn(WORKFLOWS, run.name) ? WORKFLOWS[run.name] : null;
+  if (entry === null) return none(`workflow ${JSON.stringify(String(run.name))} is not in the table`);
+  if (run.path !== entry.path) return none(`workflow file ${JSON.stringify(String(run.path))} is not ${entry.path}`);
 
   // Every job that did not pass counts, so "rerun-failed-jobs" (which also re-runs cancelled jobs) never re-runs
   // more than the eligible set.
   const failed = jobs.filter((job) => !["success", "skipped", "neutral"].includes(job.conclusion));
   if (failed.length === 0) return none("no failed job");
-  const verdicts = failed.map((job) => ({ job, why: ineligible(job, logs[String(job.id)]) }));
+  const verdicts = failed.map((job) => ({ job, why: ineligible(entry, job, logs[String(job.id)]) }));
   const eligible = verdicts.filter((verdict) => verdict.why === null).map((verdict) => verdict.job);
   const label = (job) => `job ${job.id} (${String(job.name)})`;
   const lines = [];
@@ -103,18 +133,19 @@ function decideLines({ run, jobs, logs, totalCount }) {
   return { mode: "job", rerun: [chosen.id], lines };
 }
 
-function ineligible(job, log) {
+function ineligible(entry, job, log) {
   if (job.conclusion !== "failure") return `conclusion ${job.conclusion}`;
   if (job.run_attempt !== 1) return `attempt ${job.run_attempt}`;
   if (/^tests\b/.test(job.name)) return "tests job";
+  if (entry.jobs !== null && !entry.jobs.includes(job.name)) return "not a job this workflow re-runs";
   const steps = [...(job.steps ?? [])].sort((a, b) => a.number - b.number);
   const failedSteps = steps.filter((step) => step.conclusion === "failure");
   if (failedSteps.length !== 1) return `${failedSteps.length} failed steps`;
   const [step] = failedSteps;
-  if (step.name !== PREFLIGHT_STEP) return `failed step "${step.name}" is not the pre-flight step`;
+  if (step.name !== entry.preflightStep) return `failed step "${step.name}" is not the pre-flight step`;
   const notOk = steps.find((other) => other.number < step.number && other.conclusion !== "success");
   if (notOk) return `earlier step "${notOk.name}" is ${notOk.conclusion}`;
-  const ran = steps.find((other) => other.number > step.number && !alwaysRuns(other.name) && other.conclusion !== "skipped");
+  const ran = steps.find((other) => other.number > step.number && !alwaysRuns(entry, other.name) && other.conclusion !== "skipped");
   if (ran) return `later step "${ran.name}" is ${ran.conclusion}, not skipped`;
   if (!hasMarker(log)) return "marker missing, or log missing or incomplete";
   return null;
