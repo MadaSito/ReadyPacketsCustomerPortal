@@ -1,11 +1,25 @@
 # Workflow & Order Management Programme Map
 
 - **Baseline audited:** `main` at `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9` (includes Increment 24).
-- **In-flight PRs inspected:**
+- **In-flight PRs inspected (at the time of the audit; both have since merged, see Programme Status):**
   - PR #78 (`feat/increment-25-factory-reset`, head `49f604c7`) — Factory reset + `preview.backupsNotice`.
   - PR #80 (`feat/increment-26-workflow-cleanup`, head `4bbd92b9`) — Plain-text phase question templates, SharePoint folder opt-out toggles (`createDocuments` / `createAudio`), and UI cleanup.
-- **Security prerequisites folded in:** Reviewed against `main` `485a29a1` by `mfa_security_reviewer` for Sections 7, 9, 10, 13, and 16.
+- **Security prerequisites folded in:** Reviewed against `main` `485a29a1` by the security reviewer for Sections 7, 9, 10, 13, and 16.
 - **Scope:** Read-only engineering inventory and increment plan; no production code changes are made here.
+
+## Programme Status (as of `main` `bd8178df`)
+
+The requirement tables below record the audit of `main` `485a29a1`. They were not re-audited for this update, so an
+entry may describe a gap that a merged increment has since closed. The status of each increment is:
+
+| Increment | Status |
+| --- | --- |
+| 25 — Factory reset | Merged to `main` via PR #78; follow-ups merged via PR #102. |
+| 26 — Order workflow clean-up | Merged to `main` via PR #80. |
+| 27 — Administrator workflow studio | Merged to `main` via PR #87. |
+| 28 — Customer order workspace & dashboard | Contract only, still in draft (PR #85); no code. |
+| 29–36 | Not started. |
+
 
 ---
 
@@ -221,7 +235,7 @@
 
 ---
 
-## Security Prerequisites Folded In (`mfa_security_reviewer`, against `main` `485a29a1`)
+## Security Prerequisites Folded In (security reviewer, against `main` `485a29a1`)
 
 1. **Section 7 (Outbound API Center & Blocking Action Gates — Increment 34):**
    - Route all outbound calls through `fetchPinned` (`server/modules/webhooks/ssrf.ts`), rejecting private/link-local/metadata IPs after DNS resolution.
@@ -292,7 +306,7 @@ The following lead rulings resolve each divergence above and govern Increments 2
 
 ## Proposed Increment Split (Increments 27–36)
 
-Increments 25 (PR #78) and 26 (PR #80) merge to `main` first. Each increment is sized for independent review (target: no larger than Increment 24).
+Increments 25 (PR #78) and 26 (PR #80) were to merge to `main` first; both have merged, and so has Increment 27 (PR #87). Each increment is sized for independent review (target: no larger than Increment 24).
 
 ### Early UI Placement Assessment
 
@@ -319,7 +333,7 @@ Increments 25 (PR #78) and 26 (PR #80) merge to `main` first. Each increment is 
 ## Assumptions I Am Making
 
 1. **Single-installation deployment (confirmed by lead, R4):** ReadyPackets remains a single-installation self-hosted portal; references to multi-tenancy map to `installationId` and customer/order isolation with no `tenant_id` schema.
-2. **PR #78 and PR #80 merge first:** Increments 27–36 are cut from `main` after Increment 25 (PR #78) and Increment 26 (PR #80) land.
+2. **PR #78 and PR #80 merge first:** Increments 27–36 are cut from `main` after Increment 25 (PR #78) and Increment 26 (PR #80) land. Both have landed.
 3. **No vendor lock-in prior to owner/lead approval:** Managed malware scanner packaging (Increment 29) and real `.docx` editor selection (Increment 35) will be confirmed against official licence documentation before implementation begins.
 4. **No loss of existing order history:** Every increment uses additive migrations and preserves existing format-1/2/3 orders, files, audit chains, and portable backward compatibility.
 5. **Unverified sub-paths:** `server/modules/jobs/worker` dead-letter/jitter internals and `server/modules/siem/` backpressure exhaustion branches were not read in full during this pass and will be verified directly in Increment 34.
