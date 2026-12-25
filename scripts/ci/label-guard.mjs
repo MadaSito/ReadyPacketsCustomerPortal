@@ -26,7 +26,7 @@
 //
 // The patterns are built from parts, so this file and its test never contain the text they look for.
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -143,24 +143,66 @@ export function decode(bytes) {
   return bytes.includes(0) ? null : bytes.toString("utf8");
 }
 
+// Opened once: no symlink is followed, and a FIFO or device cannot block the open. A flag missing on this
+// platform is left out rather than stopping the script from loading.
+const OPEN_FLAGS = (constants.O_RDONLY ?? 0) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+
+/** An error that stops the guard with one line naming the path and the error code. */
+class ReadError extends Error {}
+
+/**
+ * Text of one tracked file, or null when it is skipped. The file is opened once and checked and read through that
+ * descriptor, so nothing can be swapped in between. Skipped: a symlink (ELOOP), a file missing from the working tree
+ * (ENOENT), and anything that is not a regular file (a directory such as a submodule entry, a FIFO, a device).
+ * Skips are counted in the summary line. A binary file is read and then left out (text null), but is not counted
+ * as a skip. Any other error fails the guard.
+ * @returns {{ text: string | null, skipped: boolean }}
+ */
+export function readTrackedFile(full, path = full) {
+  let fd;
+  try {
+    fd = openSync(full, OPEN_FLAGS);
+  } catch (error) {
+    if (error.code === "ELOOP" || error.code === "ENOENT") return { text: null, skipped: true };
+    throw new ReadError(`label guard: cannot read ${printable(path)}: ${error.code ?? "unknown error"}`);
+  }
+  try {
+    if (!fstatSync(fd).isFile()) return { text: null, skipped: true };
+    return { text: decode(readFileSync(fd)), skipped: false };
+  } catch (error) {
+    throw new ReadError(`label guard: cannot read ${printable(path)}: ${error.code ?? "unknown error"}`);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Tracked text files by path, and the number of tracked paths skipped as not regular files. */
 function trackedTextFiles(repo) {
   const names = execFileSync("git", ["-C", repo, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
   const files = Object.create(null); // no prototype, so a file named "__proto__" is scanned like any other
+  let skipped = 0;
   for (const name of names) {
-    const full = join(repo, name);
-    if (!existsSync(full) || !lstatSync(full).isFile()) continue;
-    files[name] = decode(readFileSync(full));
-    if (files[name] === null) delete files[name];
+    const { text, skipped: skip } = readTrackedFile(join(repo, name), name);
+    if (skip) skipped++;
+    else if (text !== null) files[name] = text;
   }
-  return files;
+  return { files, skipped };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const repo = process.argv[2] ?? ".";
   const allowFile = process.argv[3] ?? join(repo, "scripts/ci/label-guard-allow.txt");
-  const { findings, allowed, unused } = check({ files: trackedTextFiles(repo), allowlist: readFileSync(allowFile, "utf8") });
+  let tracked;
+  try {
+    tracked = trackedTextFiles(repo);
+  } catch (error) {
+    if (!(error instanceof ReadError)) throw error;
+    console.log(error.message);
+    process.exit(1);
+  }
+  const { findings, allowed, unused } = check({ files: tracked.files, allowlist: readFileSync(allowFile, "utf8") });
   for (const line of [...findings, ...unused]) console.log(line);
-  console.log(`label guard: ${findings.length} finding(s), ${allowed} allowed, ${unused.length} allowlist problem(s)`);
+  console.log(`label guard: ${findings.length} finding(s), ${allowed} allowed, ${unused.length} allowlist problem(s), ${tracked.skipped} skipped`);
   if (findings.length > 0) {
     const list = printable(relative(repo, allowFile) || allowFile);
     console.log(`label guard: to allow a legitimate phrase, add a line "<path> :: <text from that line>" to ${list}`);

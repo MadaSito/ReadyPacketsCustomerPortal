@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -245,16 +245,72 @@ describe("label guard command line", () => {
     write("untracked.ts", `// ${lead}\n`);
     write("allow.txt", "");
     git("add", "src/a.ts", "bin/blob.dat");
-    expect(run()).toEqual({ code: 1, out: "src/a.ts:1: label\nlabel guard: 1 finding(s), 0 allowed, 0 allowlist problem(s)\nlabel guard: to allow a legitimate phrase, add a line \"<path> :: <text from that line>\" to allow.txt\n" });
+    expect(run()).toEqual({ code: 1, out: "src/a.ts:1: label\nlabel guard: 1 finding(s), 0 allowed, 0 allowlist problem(s), 0 skipped\nlabel guard: to allow a legitimate phrase, add a line \"<path> :: <text from that line>\" to allow.txt\n" });
     write("allow.txt", "src/a.ts :: // Owner:\n");
-    expect(run()).toEqual({ code: 0, out: "label guard: 0 finding(s), 1 allowed, 0 allowlist problem(s)\n" });
+    expect(run()).toEqual({ code: 0, out: "label guard: 0 finding(s), 1 allowed, 0 allowlist problem(s), 0 skipped\n" });
     write("allow.txt", "src/a.ts :: // Owner:\nsrc/b.ts :: gone\n");
     expect(run().code).toBe(1);
     write("allow.txt", "src/a.ts :: // Owner:\n");
     write("__proto__", `// ${label("orders", "engineer")}\n`);
     git("add", "__proto__");
-    expect(run()).toEqual({ code: 1, out: "__proto__:1: label\nlabel guard: 1 finding(s), 1 allowed, 0 allowlist problem(s)\nlabel guard: to allow a legitimate phrase, add a line \"<path> :: <text from that line>\" to allow.txt\n" });
+    expect(run()).toEqual({ code: 1, out: "__proto__:1: label\nlabel guard: 1 finding(s), 1 allowed, 0 allowlist problem(s), 0 skipped\nlabel guard: to allow a legitimate phrase, add a line \"<path> :: <text from that line>\" to allow.txt\n" });
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  const repoWith = () => {
+    const dir = mkdtempSync(join(tmpdir(), "label-guard-"));
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+    const run = () => {
+      try {
+        return { code: 0, out: execFileSync(process.execPath, [scriptPath, dir, join(dir, "allow.txt")], { encoding: "utf8", stdio: "pipe", timeout: 20_000 }) };
+      } catch (error) {
+        // A blocked open (a FIFO opened without O_NONBLOCK) ends here through the timeout, with a null status.
+        const failed = error as { status: number | null; stdout: string; stderr: string };
+        return { code: failed.status, out: failed.stdout, err: failed.stderr };
+      }
+    };
+    git("init", "-q");
+    writeFileSync(join(dir, "allow.txt"), "");
+    return { dir, git, run, done: () => rmSync(dir, { recursive: true, force: true }) };
+  };
+  const text = `// ${label("orders", "engineer")}\n`;
+
+  it("skips a tracked symlink, a deleted tracked file, a directory entry and a FIFO, counts them, and still scans a normal file", () => {
+    const { dir, git, run, done } = repoWith();
+    writeFileSync(join(dir, "outside.txt"), text);
+    symlinkSync("outside.txt", join(dir, "link.ts"));
+    writeFileSync(join(dir, "gone.ts"), text);
+    writeFileSync(join(dir, "pipe.ts"), "clean\n");
+    writeFileSync(join(dir, "normal.ts"), text);
+    git("add", "link.ts", "gone.ts", "pipe.ts", "normal.ts");
+    // A submodule entry: a gitlink in the index, a directory in the working tree.
+    git("update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+    mkdirSync(join(dir, "sub"));
+    writeFileSync(join(dir, "sub", "inner.ts"), text);
+    rmSync(join(dir, "gone.ts"));
+    rmSync(join(dir, "pipe.ts"));
+    execFileSync("mkfifo", [join(dir, "pipe.ts")]);
+    const { code, out } = run();
+    expect({ code, out }).toEqual({
+      code: 1,
+      out:
+        "normal.ts:1: label\nlabel guard: 1 finding(s), 0 allowed, 0 allowlist problem(s), 4 skipped\n" +
+        'label guard: to allow a legitimate phrase, add a line "<path> :: <text from that line>" to allow.txt\n',
+    });
+    done();
+  });
+
+  it.skipIf(process.getuid?.() === 0)("fails closed, in one line naming the path and the error code, on a file it cannot read", () => {
+    const { dir, git, run, done } = repoWith();
+    writeFileSync(join(dir, "locked.ts"), "clean\n");
+    git("add", "locked.ts");
+    chmodSync(join(dir, "locked.ts"), 0o000);
+    const result = run();
+    chmodSync(join(dir, "locked.ts"), 0o644);
+    expect(result.code).toBe(1);
+    expect(result.out).toBe("label guard: cannot read locked.ts: EACCES\n");
+    expect(result.err ?? "").toBe("");
+    done();
   });
 });
 
