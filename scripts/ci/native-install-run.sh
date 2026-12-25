@@ -3,7 +3,7 @@
 #
 #   native-install-run.sh first <auto-install options...>    first installation
 #   native-install-run.sh again <auto-install options...>    second run on the installed machine
-#   native-install-run.sh diagnostics                        state of the machine after a failure
+#   native-install-run.sh diagnostics                        state of the machine after a failure or a cancel
 #
 # The installer's output is shown as it is produced, with the generated administrator password masked, so
 # that it does not end up in a public build log. The unmasked copy stays in a root-only file for the checks.
@@ -73,6 +73,20 @@ case $mode in
         printf '\n--- listeners\n'; ss -Hltnp || true
         printf '\n--- /etc/readypackets\n'; ls -la /etc/readypackets /etc/readypackets/secrets 2>/dev/null || true
         printf '\n--- memory\n'; free -m || true
+        # What was running, for a job that failed or was cancelled, for example while apt was fetching packages
+        # (N-P47). Command names only, never arguments, except for apt and dpkg below.
+        printf '\n--- processes by command name, newest first (kernel threads left out)\n'
+        timeout 20 ps --ppid 2 -p 2 --deselect -o pid,ppid,etime,stat,comm --sort=etimes | head -n 61 || true
+        printf '\n--- apt and dpkg processes\n'
+        timeout 20 ps -eo pid,ppid,etime,stat,args | grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/[a]pt/methods/' || true
+        printf '\n--- apt partial downloads\n'
+        timeout 20 ls -la /var/lib/apt/lists/partial /var/cache/apt/archives/partial 2>/dev/null || true
+        printf '\n--- apt log (last 40 lines)\n'
+        timeout 20 tail -n 40 /var/log/apt/term.log 2>/dev/null || true
+        # Only the connections of apt's download methods (processes named http or https), never the whole machine.
+        printf '\n--- connections of apt download methods (TCP state)\n'
+        apt_sockets=$(timeout 20 ss -Htinp state established | grep -A1 -E 'users:\(\("https?",' || true)
+        printf '%s\n' "${apt_sockets:-none}"
         ;;
     *) echo "unknown mode: $mode" >&2; exit 64 ;;
 esac
