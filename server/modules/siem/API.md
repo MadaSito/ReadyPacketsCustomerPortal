@@ -1,6 +1,6 @@
 # SIEM / Syslog Forwarding Module — Public API (v1)
 
-Owner: `siem_engineer` (`server/modules/siem/**`); Admin Console UI (`client/src/features/siem/**`) owned by `portable_ops_engineer`.
+Owner: SIEM maintainer (`server/modules/siem/**`); Admin Console UI (`client/src/features/siem/**`) owned by portable ops maintainer.
 
 ---
 

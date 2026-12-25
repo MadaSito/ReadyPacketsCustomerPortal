@@ -1,7 +1,7 @@
 # Security and correctness review: HTTP edge, security primitives, jobs
 
-Reviewer: portable_engineer (cross-model review, read-only outside this file).
-Scope: `server/http/**`, `server/security/**` (owner http_security_engineer); `server/modules/jobs/**` (owner jobs_engineer); `server/config/env.ts` lines 360–390 where it gates the profiles that these modules depend on.
+Reviewer: portable maintainer (cross-model review, read-only outside this file).
+Scope: `server/http/**`, `server/security/**` (owner HTTP security maintainer); `server/modules/jobs/**` (owner jobs maintainer); `server/config/env.ts` lines 360–390 where it gates the profiles that these modules depend on.
 Method: I traced each code path by hand at the HEAD at the time of review (`678946b`). One finding has an offline reproduction (H-2). No repository tests were added or changed, and no server, browser, or database was run. The evidence class for each finding is listed.
 
 ## Summary
@@ -87,7 +87,7 @@ I did not run code against MySQL and added no tests, so the race and skew analys
 
 ## Addendum: assurance (WebAuthn + TOTP + recovery codes)
 
-Scope: `server/modules/assurance/{passkeys,factors,store,policy,schema}.ts` (owner assurance_engineer), reviewed at `8c549b3` by
+Scope: `server/modules/assurance/{passkeys,factors,store,policy,schema}.ts` (owner assurance maintainer), reviewed at `8c549b3` by
 code-read only (no tests added or run). Severity summary: **1 Medium, 3 Info.**
 
 ### A-1 (Medium): no consecutive-failure limit on TOTP; budget-only throttling allows slow online guessing

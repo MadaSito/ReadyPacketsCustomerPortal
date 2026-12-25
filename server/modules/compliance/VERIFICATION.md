@@ -2,11 +2,11 @@
 
 ## 1. Scope & Ownership
 
-- **Module (`compliance_engineer`)**:
+- **Module (compliance maintainer)**:
   - `server/modules/compliance/**` — 13 Drizzle MySQL tables (`cmp_*` short FK names <= 64 chars), policy publishing & cryptographic acceptance evidence, versioned structured intake questionnaires & encrypted revision-tracked submissions, pure integer minor-unit billing/invoice ledger, dependency-free PDF 1.4 invoice renderer (`GET /api/compliance/invoices/:invoicePublicId/pdf`), disabled-scaffold provider event receipt hook, and portable v3 export/import hooks.
   - `shared/capabilities.ts` — compliance capability definitions (`policies.manage`, `intake.manage`, `intake.review`, `invoices.read_all`, `invoices.record_payment`, `invoices.manage`) and step-up bindings (`policies.manage`, `invoices.manage`, `invoices.record_payment` in `STEP_UP_CAPABILITIES`).
   - `client/src/features/compliance/shared.tsx` — XSS-free `SafePolicyText` React renderer (never parses HTML or uses `dangerouslySetInnerHTML`), `InvoiceStatusBadge`, `IntakeStatusBadge`, minor-unit input parsers, idempotency-key helper, and `sessionFetch`-backed `downloadInvoicePdf`.
-  - `client/src/features/compliance/routes.tsx` — exports `complianceFeature: FeatureRoutes` composing `complianceCustomerRoutes`, `complianceCustomerNav`, `complianceOrderTabs`, `complianceWidgets`, `complianceRouteWrappers` (from `customer/index.ts`, owned by `files_engineer`) and `complianceAdminRoutes`, `complianceAdminNav` (from `admin/index.ts`, owned by `orders_engineer`).
+  - `client/src/features/compliance/routes.tsx` — exports `complianceFeature: FeatureRoutes` composing `complianceCustomerRoutes`, `complianceCustomerNav`, `complianceOrderTabs`, `complianceWidgets`, `complianceRouteWrappers` (from `customer/index.ts`, owned by files maintainer) and `complianceAdminRoutes`, `complianceAdminNav` (from `admin/index.ts`, owned by orders maintainer).
 
 ## 2. Security, Financial & Transactional Invariants Verified
 
@@ -30,7 +30,7 @@
    - Manual payments, refunds, draft creation/updates, issuance, and voiding require `invoices.manage` + fresh step-up authentication (`STEP_UP_CAPABILITIES`), re-validate the live actor inside `tx` (`SELECT ... FOR UPDATE` on `users` + `identity.sessions`), enforce `idempotencyKey`, and check `amountMinor <= remainingBalance` / `alreadyRefunded + amountMinor <= pmt.amountMinor` under `SELECT ... FOR UPDATE` row locks.
    - Single-connection pool safety (`connectionLimit: 1`): settings reads (`readSetting(..., tx)`), notifications, mail enqueue, and `deps.audit.record(..., tx)` all run on the active `tx` (verified by dedicated 1-connection pool test).
 
-4. **Audit Coverage (`audit_engineer` C-1 & C-2)**:
+4. **Audit Coverage (audit maintainer C-1 & C-2)**:
    - Every state-changing completion emits an in-transaction durable audit event (`deps.audit.record(event, tx)`) with `snake_case` `attributes` and `safeCounts`; if `audit.record` throws, the transaction rolls back.
    - Every capability, remediation, or step-up denial emits `authz.compliance.denied` (`category: "security"`, `outcome: "denied"`, `severity: "WARN"`) **outside** any transaction after rollback (`runComplianceTx` / `denyComplianceAuthz`).
    - Financial refusals on manual payments and refunds (`PAYMENT_EXCEEDS_BALANCE_DUE`, `REFUND_EXCEEDS_PAYMENT`, `INVOICE_VOIDED`, `INVOICE_NOT_ISSUED`, `CURRENCY_MISMATCH`, `PAYMENT_NOT_FOUND`, `IMPORTED_INVOICE_READ_ONLY`, `ORDER_LOCKED`) emit `invoice.payment.refused` / `invoice.refund.refused` (`category: "business"`, `outcome: "refused"`, `reasonCode`) after rollback.

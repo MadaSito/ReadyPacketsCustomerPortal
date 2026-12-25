@@ -1,8 +1,8 @@
 # `client/src/features/integrations/production` — Public Client Contract (Part B T1 / B4)
 
-Owner: `siem_engineer` (`client/src/features/integrations/production/**`).
-Server partner: `integrations_engineer` (`server/modules/integrations/production/**`, `trpc.integrations.production.*`).
-Automation tab top-slot partner: `audit_engineer` (`client/src/features/automations/OrderWorkflowStageActionsPanel.tsx`).
+Owner: SIEM maintainer (`client/src/features/integrations/production/**`).
+Server partner: integrations maintainer (`server/modules/integrations/production/**`, `trpc.integrations.production.*`).
+Automation tab top-slot partner: audit maintainer (`client/src/features/automations/OrderWorkflowStageActionsPanel.tsx`).
 
 ---
 

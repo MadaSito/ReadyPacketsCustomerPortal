@@ -1,6 +1,6 @@
 # Public API v1 (`server/modules/publicApi`) — increment 04 package H
 
-Owner: portable_contract_engineer. Ships **disabled** (`publicApi.enabled = false`); while disabled every
+Owner: portable contract maintainer. Ships **disabled** (`publicApi.enabled = false`); while disabled every
 `/api/v1` route except `GET /openapi.json` answers 404 problem details. Enabling is step-up and audited.
 
 ## Ports for other modules (publish day one)
@@ -13,13 +13,13 @@ services.publicApi.registerProvider<K extends ProviderKey>(key: K, provider: Pub
 
 | Provider key | Owner | Methods |
 |---|---|---|
-| `customers` | identity_engineer | `list(query, caller)`, `get(publicId, caller)` |
-| `orders` | orders_engineer | `list`, `get`, `create(input, caller)`, `transition(publicId, input, caller)` |
-| `orderFiles` | files_engineer | `list(orderPublicId, query, caller)` → page or `null` (order not found) |
-| `invoices` | compliance_engineer | `list`, `get` |
-| `tickets` | engagement_engineer | `list`, `get`, `create` |
-| `knowledge` | engagement_engineer | `list`, `get` (published, customer audience only) |
-| `webhookSubscriptions` | integrations_engineer | `list`, `get` (never secrets; host only, no full URL) |
+| `customers` | identity maintainer | `list(query, caller)`, `get(publicId, caller)` |
+| `orders` | orders maintainer | `list`, `get`, `create(input, caller)`, `transition(publicId, input, caller)` |
+| `orderFiles` | files maintainer | `list(orderPublicId, query, caller)` → page or `null` (order not found) |
+| `invoices` | compliance maintainer | `list`, `get` |
+| `tickets` | engagement maintainer | `list`, `get`, `create` |
+| `knowledge` | engagement maintainer | `list`, `get` (published, customer audience only) |
+| `webhookSubscriptions` | integrations maintainer | `list`, `get` (never secrets; host only, no full URL) |
 
 - `ApiCaller = { kind: "api_key", keyPublicId, scopes, requestId, replay, idempotencyKey? }` — a service
   principal bound to scopes, never a user. Scope enforcement happens before the provider is called.
@@ -33,7 +33,7 @@ services.publicApi.registerProvider<K extends ProviderKey>(key: K, provider: Pub
 - Writes: record your own durable audit with `actor: { role: "system" }`, `correlationId: caller.requestId`.
 - Unregistered provider → 503 `RESOURCE_UNAVAILABLE`.
 
-## Raw HTTP routes (mounted by http_security_engineer)
+## Raw HTTP routes (mounted by HTTP security maintainer)
 
 `createPublicApiHttpRouter(services: Services): Router` from `server/modules/publicApi/http.ts`, relative to
 `/api/v1`. Needs: raw JSON body as `Buffer` ≤ 256 KiB, no session, no CSRF, no CORS.

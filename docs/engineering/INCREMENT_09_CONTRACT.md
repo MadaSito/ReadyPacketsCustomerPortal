@@ -18,30 +18,30 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 ## 0. Working rules
 
 - Branch `feat/increment-09` is checked out in the shared tree. Nobody switches branches, pushes, builds or
-  starts servers (only `/root`).
+  starts servers (only the lead).
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>`.
 - Verify with the FULL type check (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0` and
   your tests one file at a time (`source scripts/dev/env.sh; NO_COLOR=1 pnpm exec vitest run <file>`), eslint
   and vitest under `flock /tmp/rp-light.lock`. Add or update tests for everything you change. The host has
   2 vCPUs: never run the full suite.
-- `/root` generates `migrations/0009_increment_09.sql` once. **Additive only**: new tables, new nullable
+- The lead generates `migrations/0009_increment_09.sql` once. **Additive only**: new tables, new nullable
   columns or columns with defaults, new indexes, enum widening. Declare them in your module's `schema.ts` and
-  report **"schema final"** to `/root` as early as you can. Do not run `drizzle-kit`. No backfill in SQL.
+  report **"schema final"** to the lead as early as you can. Do not run `drizzle-kit`. No backfill in SQL.
 - New capabilities, module mounts (`server/trpc/root.ts`, `server/container.ts`, `client/src/app/registry.ts`),
-  service ports on the container and raw HTTP routes are added by `/root`. Ask with exact names and signatures.
+  service ports on the container and raw HTTP routes are added by the lead. Ask with exact names and signatures.
   Already added: capabilities `trash.read`, `trash.manage`, `trash.purge` (step-up), `trash.retention.manage`
   (step-up); administrators only.
 - Never put real names, e-mail addresses, customer IDs, keys or signing secrets in code, tests or documents.
   Synthetic examples only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`).
 - CodeQL blocks security severity ≥ 7. Fix, never baseline.
 - Existing data keeps working. API v1 responses stay backward compatible (new fields may be added).
-- Report to `/root` in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
+- Report to the lead in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
 
-## 1. Decisions (settled; do not reopen without `/root`)
+## 1. Decisions (settled; do not reopen without the lead)
 
-### D1 Clickable links in e-mail (jobs_engineer; UI part ui_foundation_engineer + page owners)
+### D1 Clickable links in e-mail (jobs maintainer; UI part UI foundation maintainer + page owners)
 
-Found by `/root`: `server/modules/jobs/mail.ts` `htmlAlternative(text)` and the text-derived
+Found by the lead: `server/modules/jobs/mail.ts` `htmlAlternative(text)` and the text-derived
 `defaultBodyHtml` in `mailTemplates/systemCatalogue.ts` escape the text into `<p>…</p>`, so a URL in the HTML
 part is plain text. Many mail clients do not turn that into a link. Templates without an explicit HTML seed
 (for example `orders.confirmed`), and any stored/published template whose HTML carries a bare `{{link}}` in a
@@ -62,7 +62,7 @@ text node, are affected. A relative `portalPath` value is never a link.
 - Mail preview and test-send in the admin template editor use the same path.
 - Portal UI: an e-mail address shown as contact information or as a person's address (customer detail, staff
   list, support/legal contact lines, invoice/receipt views) is a `mailto:` link through one shared component
-  `EmailLink` in `client/src/ui` (ui_foundation_engineer builds it; each page owner uses it in their own
+  `EmailLink` in `client/src/ui` (UI foundation maintainer builds it; each page owner uses it in their own
   paths). Long addresses wrap (`overflow-wrap: anywhere`); visible focus; no colour-only cue.
 
 ### D2 Trash, restore, permanent deletion, retention
@@ -128,9 +128,9 @@ text node, are affected. A relative `portalPath` value is never a link.
 
 #### D2.5 Coordinator and participants (the contract in code)
 
-`server/modules/trash/**` (recovery_ops_engineer) owns the coordinator, the registry, the settings, the tRPC
+`server/modules/trash/**` (recovery ops maintainer) owns the coordinator, the registry, the settings, the tRPC
 router, the job handler and the purge run table. Every other module takes part through this port
-(`server/modules/trash/ports.ts`; recovery_ops_engineer publishes the file first, shape fixed here):
+(`server/modules/trash/ports.ts`; recovery ops maintainer publishes the file first, shape fixed here):
 
 ```ts
 export type TrashEntityKind = "order" | "customer";
@@ -160,10 +160,10 @@ export interface TrashParticipant {
   (`trash_purge_runs`: public id, kind, entity public id, trigger `manual|retention`, status, per-module counts,
   timestamps, safe error code).
 - Central gates (so most modules need no list changes):
-  - orders_engineer: the order access resolver every module uses answers not-found for a trashed or tombstoned
+  - Orders maintainer: the order access resolver every module uses answers not-found for a trashed or tombstoned
     order for every principal and for the system actor, **except** the Trash centre read path; exposes
     `orders.isTrashedInTx(tx, orderId)` and a reusable SQL predicate for joins.
-  - identity_engineer: session resolution, sign-in, password reset, invitations, SSO and every customer
+  - Identity maintainer: session resolution, sign-in, password reset, invitations, SSO and every customer
     list/picker exclude trashed and tombstoned accounts; exposes `identity.users.isTrashedInTx(tx, userId)` and
     a reusable predicate.
   - Every module owner greps their own lists, counts, searches, jobs and exports that read orders or
@@ -194,13 +194,13 @@ export interface TrashParticipant {
 
 #### D2.7 UI
 
-- **Trash centre** `/admin/trash` (audit_engineer): tabs Orders and Customers; columns item, owner/customer ID,
+- **Trash centre** `/admin/trash` (audit maintainer): tabs Orders and Customers; columns item, owner/customer ID,
   moved by, moved on, reason, deletes on, state (in trash / deleting / failed); filters (text, date range,
   moved by, due within N days), sort, pagination, bulk restore / bulk delete permanently (each with the same
   confirmation, typed word `DELETE <count>` for bulk), retention settings panel, last clean-up run and next due
   count, empty state, link from the admin navigation with a count badge. Mobile: cards, no horizontal scroll.
-- Order detail (orders_engineer) and order list row action: **Move to trash**. Customer detail
-  (identity_engineer): **Move to trash**, enabled only when suspended, otherwise disabled with the visible
+- Order detail (orders maintainer) and order list row action: **Move to trash**. Customer detail
+  (identity maintainer): **Move to trash**, enabled only when suspended, otherwise disabled with the visible
   reason "Suspend this account first" (not a tooltip only).
 - After moving: toast with **Undo** (restores, same permission) and return to the list.
 
@@ -250,9 +250,9 @@ export interface TrashParticipant {
 - **Mail provenance**: only template literal text and trusted link variables may become anchors; a URL inside a
   free-form value is never linked and never makes rendering fail.
 
-### D3 New logo and brand files (ui_foundation_engineer; documents platform_engineer)
+### D3 New logo and brand files (UI foundation maintainer; documents platform maintainer)
 
-- Source of truth committed by `/root` under `docs/brand/master/`: the two 4096 px square lockups and
+- Source of truth committed by the lead under `docs/brand/master/`: the two 4096 px square lockups and
   `MASTER-ReadyPacketsBrandIdentity.zip` exactly as supplied (package 2026.10.15.2, "Document-Stack consistent
   full-lockup system"). Unpacked for reference at `/tmp/brandzip/2026-document-stack-complete-identity/` (read
   `docs/LOGO_USAGE.md`, `docs/DIGITAL_SYSTEM.md`, `docs/BRAND_ROLLOUT.md`, `platform-and-print-exports/README.md`).
@@ -270,11 +270,11 @@ export interface TrashParticipant {
   `ReadyPackets — Your Business, Professionally Packeted`), `manifest.webmanifest`, `favicon.ico`, Open Graph /
   Twitter / JSON-LD logo, offline page, PWA precache list. Remove the superseded `readypackets-approved-*` files
   from live paths once nothing references them.
-- Mail header/footer and invoice / receipt PDFs (jobs_engineer, compliance_engineer): where a logo is shown
+- Mail header/footer and invoice / receipt PDFs (jobs maintainer, compliance maintainer): where a logo is shown
   today, switch to the horizontal full lockup of the new package (light); where none is shown, add none.
 - Forced-colours mode and dark panels keep working (`.rp-brand-on-dark`); contrast of the dark lockup on the
   navy surface and the light lockup on white checked; logo link has a name; decorative duplicates `alt=""`.
-- `docs/brand/BRAND_GUIDE.md` rewritten for the new package (platform_engineer), including the note that the
+- `docs/brand/BRAND_GUIDE.md` rewritten for the new package (platform maintainer), including the note that the
   package README calls itself a production candidate and that the owner supplied it for use on 2026-11-27.
 
 ### D1/D3 security addendum (accepted from the design review; binding)
@@ -291,9 +291,9 @@ export interface TrashParticipant {
   root (`docs/brand/master/`); no CSP relaxation; every changed runtime, manifest and Open Graph asset gets a
   new versioned name; the service worker cache is rotated so the offline page never shows the old lockup and
   never caches personalised responses; assurance MFA factors of a purged customer are erased by an assurance
-  trash participant (assurance_engineer).
+  trash participant (assurance maintainer).
 
-### D4 Documents (platform_engineer; checklist assurance_engineer)
+### D4 Documents (platform maintainer; checklist assurance maintainer)
 
 Session log for prompts 35–37, `STATUS`, `CHANGELOG`, `APPLICATION_CONTEXT`, upgrade notes (this increment HAS a
 database migration), administrator guide for the Trash centre (what is erased / kept, backups, Stripe,
@@ -304,22 +304,22 @@ permanent deletion for an order and a customer, retention job, logo in both them
 
 | Package | Owner | Paths |
 |---|---|---|
-| Mail links, mail logo, mail templates, reminders skip trash, clean-up job schedule | jobs_engineer | `server/modules/jobs/**`, `server/modules/mailTemplates/**`, `server/modules/opsAlerts/**` |
-| Trash coordinator, registry, settings, router, job handler, purge runs; cart | recovery_ops_engineer | `server/modules/trash/**`, `server/modules/cart/**`, `client/src/features/cart/**` |
-| Trash centre UI; audit event categories | audit_engineer | `client/src/features/trash/**`, `server/modules/audit/**` |
-| Customers: columns, trash/restore/tombstone, gates, customer detail action | identity_engineer | `server/modules/identity/**`, `client/src/features/identity/**`, `client/src/features/auth/**` |
-| Orders: columns, trash/restore/tombstone, access gate, group rules, order pages | orders_engineer | `server/modules/orders/**`, `client/src/features/orders/**` |
-| Files, recordings, archives, storage copies | files_engineer | `server/modules/files/**`, `server/modules/storage/**`, `client/src/features/files/**` |
-| Invoices, receipts, intake, policies, billing profile; PDF logo | compliance_engineer | `server/modules/compliance/**`, `server/modules/billingProfile/**`, their client features |
-| Payments, production webhooks, SharePoint | integrations_engineer | `server/modules/payments/**`, `server/modules/integrations/**`, `server/modules/sharepoint/**`, their client features |
-| Messages, tickets, notifications, community, knowledge | engagement_engineer | `server/modules/engagement/**`, `server/modules/community/**`, `server/modules/knowledge/**`, their client features |
-| SIEM catalogue, promotions, referrals, reports, public API, automations | siem_engineer | `server/modules/siem/**`, `promotions/**`, `referrals/**`, `reports/**`, `publicApi/**`, `automations/**`, their client features |
-| Export / import / backup coverage of trash state and tombstones | portable_contract_engineer | `server/modules/portable/**`, `portable/**`, `server/modules/backup/**` |
-| Logo, brand assets, `EmailLink`, shells, public pages | ui_foundation_engineer | `client/public/**`, `client/src/ui/**`, `client/src/app/shell/**`, `shared/brand.ts`, `client/index.html`, public/legal page layouts |
-| Checklist, accessibility review of new UI, assurance module | assurance_engineer | `docs/operations/GO_LIVE_CHECKLIST.md`, `server/modules/assurance/**` |
-| Documents, session log, brand guide; platform and protection modules | platform_engineer | `docs/**` except the checklist and this contract, `server/modules/platform/**`, `server/modules/protection/**` |
-| Security review of the increment | http_security_engineer | findings to owners and `/root` |
-| QA sweep routes, isolation probes for the new procedures | portable_ops_engineer | `scripts/qa/**`, `tests/integration/**` |
+| Mail links, mail logo, mail templates, reminders skip trash, clean-up job schedule | jobs maintainer | `server/modules/jobs/**`, `server/modules/mailTemplates/**`, `server/modules/opsAlerts/**` |
+| Trash coordinator, registry, settings, router, job handler, purge runs; cart | recovery ops maintainer | `server/modules/trash/**`, `server/modules/cart/**`, `client/src/features/cart/**` |
+| Trash centre UI; audit event categories | audit maintainer | `client/src/features/trash/**`, `server/modules/audit/**` |
+| Customers: columns, trash/restore/tombstone, gates, customer detail action | identity maintainer | `server/modules/identity/**`, `client/src/features/identity/**`, `client/src/features/auth/**` |
+| Orders: columns, trash/restore/tombstone, access gate, group rules, order pages | orders maintainer | `server/modules/orders/**`, `client/src/features/orders/**` |
+| Files, recordings, archives, storage copies | files maintainer | `server/modules/files/**`, `server/modules/storage/**`, `client/src/features/files/**` |
+| Invoices, receipts, intake, policies, billing profile; PDF logo | compliance maintainer | `server/modules/compliance/**`, `server/modules/billingProfile/**`, their client features |
+| Payments, production webhooks, SharePoint | integrations maintainer | `server/modules/payments/**`, `server/modules/integrations/**`, `server/modules/sharepoint/**`, their client features |
+| Messages, tickets, notifications, community, knowledge | engagement maintainer | `server/modules/engagement/**`, `server/modules/community/**`, `server/modules/knowledge/**`, their client features |
+| SIEM catalogue, promotions, referrals, reports, public API, automations | SIEM maintainer | `server/modules/siem/**`, `promotions/**`, `referrals/**`, `reports/**`, `publicApi/**`, `automations/**`, their client features |
+| Export / import / backup coverage of trash state and tombstones | portable contract maintainer | `server/modules/portable/**`, `portable/**`, `server/modules/backup/**` |
+| Logo, brand assets, `EmailLink`, shells, public pages | UI foundation maintainer | `client/public/**`, `client/src/ui/**`, `client/src/app/shell/**`, `shared/brand.ts`, `client/index.html`, public/legal page layouts |
+| Checklist, accessibility review of new UI, assurance module | assurance maintainer | `docs/operations/GO_LIVE_CHECKLIST.md`, `server/modules/assurance/**` |
+| Documents, session log, brand guide; platform and protection modules | platform maintainer | `docs/**` except the checklist and this contract, `server/modules/platform/**`, `server/modules/protection/**` |
+| Security review of the increment | HTTP security maintainer | findings to owners and the lead |
+| QA sweep routes, isolation probes for the new procedures | portable ops maintainer | `scripts/qa/**`, `tests/integration/**` |
 
 If a module you own reads orders or customers and is not named in your row, it is still yours to check. If a
 path listed here was another peer's in an earlier increment, the row above wins for this increment.
@@ -328,4 +328,4 @@ path listed here was another peer's in an earlier increment, the row above wins 
 
 Type check, eslint and the touched test files pass; every new write is permission-checked, audited and
 idempotent; no new personal data in logs; both themes; no overflow 240–1440 px; axe WCAG 2.2 AA tags clean on
-changed routes; documents updated; `/root` has verified the behaviour on the QA server.
+changed routes; documents updated; the lead has verified the behaviour on the QA server.

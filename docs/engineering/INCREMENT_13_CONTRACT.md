@@ -1,6 +1,6 @@
 # Increment 13 contract — default order folders (template) and creation for every order
 
-Lead: /root. Branch: `feat/increment-13` (from `main` 7d542b5). Migration: `0013_increment_13` (additive only).
+Branch: `feat/increment-13` (from `main` 7d542b5). Migration: `0013_increment_13` (additive only).
 
 ## Request (owner, 2026-12-04, message 44)
 
@@ -21,7 +21,7 @@ Never copy a folder, order or customer name from the screenshots into code, test
 
 ### D1 — the template (shared, pure, tested)
 
-`shared/orderFolderTemplate.ts` (pure, no I/O), owner orders_engineer.
+`shared/orderFolderTemplate.ts` (pure, no I/O), owner orders maintainer.
 
 - Shape: `OrderFolderTemplateNode = { name: string; children: OrderFolderTemplateNode[] }`; the template is `{ folders: OrderFolderTemplateNode[] }`. Literal names only. No tokens: `{` and `}` are refused, so tokens can be added later without ambiguity.
 - Name rules (one exported `orderFolderNameIssue(name): code | null`, used by server and client): NFC; 1 to 80 characters and at most 120 UTF-8 bytes; equal to its trimmed form; does not end with `.`; none of `/ \ % # : " < > ? * | { }` or control characters; not reserved (the `reserved` rule of `shared/orderFileFolder.ts`; export it rather than copying it). The result must also pass `isResolvedOrderFileFolder([name])`.
@@ -31,7 +31,7 @@ Never copy a folder, order or customer name from the screenshots into code, test
 
 ### D2 — the plan includes the template
 
-`shared/orderFolderPlan.ts`, owner orders_engineer.
+`shared/orderFolderPlan.ts`, owner orders maintainer.
 
 - `resolveOrderFolderPlan(source, values, template?)`. `template` is the flattened relative paths (already validated; validate again here and drop + count what is invalid).
 - **Order folder on route A** = `orderFolderBaseOf(source.template)`: the template segments before the first segment that holds `{phase}` or a file token (`{slot}`, `{yyyy}`, `{mm}`), expanded with the order tokens. The base must contain `{order_ref}` or `{order_name}`; otherwise the template folders are not created on route A for that workflow (each counted in `orderFilesSkippedInvalid`) and the plan reports `templateBase: "missing"`. With the default template the base is `customers/{customer_ref}/orders/{order_ref}`.
@@ -42,7 +42,7 @@ Never copy a folder, order or customer name from the screenshots into code, test
 
 ### D3 — storage: template store, destinations, plan, folder list
 
-Owner portable_ops_engineer. Migration `0013_increment_13` (additive only).
+Owner portable ops maintainer. Migration `0013_increment_13` (additive only).
 
 - Table `storage_order_folder_templates` (immutable versions; the current template is the highest `version`; no row = empty template): `id`, `version` (unique, starts at 1), `template` JSON (the validated tree), `extra_connection_public_ids` JSON (see below), `folder_count`, `created_by_user_id`, `created_at`. Keep the newest 50 versions (prune inside the save transaction).
 - tRPC (all `storage.manage`, admin, full session):
@@ -56,7 +56,7 @@ Owner portable_ops_engineer. Migration `0013_increment_13` (additive only).
 
 ### D4 — existing orders (bulk run)
 
-Owner portable_ops_engineer (Orders port by orders_engineer).
+Owner portable ops maintainer (Orders port by orders maintainer).
 
 - tRPC `storage.orderFolders.bulkStart({ scope: "open" | "all" })` (`storage.manage`, **step-up**, `expensive` rate limit) and `storage.orderFolders.bulkStatus` → `{ run: { state: "running" | "completed" | "failed" | "canceled", scope, scanned, staged, startedAt, finishedAt, reasonCode } | null, eligibleOrders: { open, all } }`; `storage.orderFolders.bulkCancel` (`storage.manage`).
 - Table `storage_order_folder_runs`: `id`, `public_id`, `state`, `scope`, `cursor_order_id`, `scanned`, `staged`, `template_version`, `requested_by_user_id`, `job_public_id`, `reason_code`, `created_at`, `updated_at`, `finished_at`. At most one `running` run (enforced in the database, not only in code).
@@ -67,17 +67,17 @@ Owner portable_ops_engineer (Orders port by orders_engineer).
 
 ### D5 — admin section and order page
 
-- **Page** `/admin/storage/order-folders`, nav "Order folders" in group Integrations after "Storage connections" (`storage.manage`). Owner recovery_ops_engineer. Sections:
+- **Page** `/admin/storage/order-folders`, nav "Order folders" in group Integrations after "Storage connections" (`storage.manage`). Owner recovery ops maintainer. Sections:
   1. **Default folders** — the tree editor. Starts empty ("No default folders yet"). Actions: Add folder (top level), and per folder: Add subfolder, Rename, Move up, Move down, Remove. Removing a folder that has subfolders asks for confirmation and says how many go with it. "Add several at once" opens a dialog with a text box (one path per line, for example `Stage One/Notes`), using `parseOrderFolderOutline`; bad lines are listed with their line number and nothing is added until the text is clean. Inline validation with `orderFolderNameIssue` and the tree rules; a count "n of 60 folders". Save (step-up) and Discard changes; an unsaved-changes warning on leaving. A permanent note: "Removing a folder here does not delete anything in Microsoft 365. Folders already created stay where they are."
   2. **Where folders are created** — the Microsoft 365 connections from `get`: those already used for order files or phases are listed as always included; the others have a checkbox (the extra destinations). When no connection would receive folders, a warning says so and links to Storage connections. A hint shows the order folder: "Inside each order's folder, for example `customers/RPCUS-A1B2CJJG5/orders/RP-000123`" (default template; the page says a workflow's own storage folder setting changes this).
   3. **Existing orders** — "Create folders for existing orders": scope choice (Open orders / All orders) with the eligible counts, confirmation dialog, step-up, then progress from `bulkStatus` (polled while running, bounded like the order page: stops on error and after completion), Cancel. Disabled with an explanation while there are unsaved changes.
   4. **Folders your workflows create** — read-only list per published workflow and phase of the phase Document and Audio folder (from D6), so the administrator can keep names consistent with the template.
 - **Tree editor accessibility.** Nested lists with ordinary buttons (not an ARIA tree widget). Each button's accessible name includes the folder's full path. After Add, focus moves to the new name field; after Remove, to the previous sibling, else the parent, else the Add folder button. Changes are announced in a polite live region. 44 px targets, visible focus, no information by colour alone, no horizontal scrolling at 320 px (indent capped), works in dark theme and forced colours. Move up/down instead of drag and drop.
-- **Order page**, "Folders in Microsoft 365" section (owner ui_foundation_engineer): a "Show folders" disclosure per destination listing `paths`; the `order_folders` route label ("Order folders only"); when `templateBase` is `missing`, a plain sentence: the workflow's storage folder has no order folder (no `{order_ref}` before `{phase}`), so the default folders were skipped.
+- **Order page**, "Folders in Microsoft 365" section (owner UI foundation maintainer): a "Show folders" disclosure per destination listing `paths`; the `order_folders` route label ("Order folders only"); when `templateBase` is `missing`, a plain sentence: the workflow's storage folder has no order folder (no `{order_ref}` before `{phase}`), so the default folders were skipped.
 
 ### D6 — what workflows create (read-only)
 
-Orders port `orders.listWorkflowFolderSummaries(tx)` (owner orders_engineer): for each published workflow (current version), `{ workflowPublicId, name, format, storageFolderBase: string (unresolved, from orderFolderBaseOf), hasOrderToken, phases: [{ key, label, documents: string, audio: string }] }` with `{phase_key}` already replaced and other tokens left as written. At most 100 workflows. Exposed as `storage.orderFolderTemplate.workflowFolders` (`storage.manage`).
+Orders port `orders.listWorkflowFolderSummaries(tx)` (owner orders maintainer): for each published workflow (current version), `{ workflowPublicId, name, format, storageFolderBase: string (unresolved, from orderFolderBaseOf), hasOrderToken, phases: [{ key, label, documents: string, audio: string }] }` with `{phase_key}` already replaced and other tokens left as written. At most 100 workflows. Exposed as `storage.orderFolderTemplate.workflowFolders` (`storage.manage`).
 
 ### D7 — not in this increment
 
@@ -93,7 +93,7 @@ Per-workflow templates; tokens in template names; moving files into template fol
 - `usedFor: "phase_files"` means an active, approved phase-mode destination; it does not mean every order uses it. Such a connection stays selectable as an extra destination. `selectable` = enabled, Microsoft kind, supports the `order_files` purpose, and not currently assigned to `order_files`. In section 2 of the page only `order_files` connections are described as "included for every order"; phase destinations are described as "included for orders whose workflow phase selects it".
 - Orders port `countOrderIdsForFolders(tx)` → `{ open, all }` for the eligible counts.
 
-### A2 — security design review rulings (http_security_engineer on 030f233; lead decisions)
+### A2 — security design review rulings (HTTP security maintainer on 030f233; lead decisions)
 
 These replace the earlier text wherever they differ, including A1's third point.
 
@@ -107,7 +107,7 @@ These replace the earlier text wherever they differ, including A1's third point.
 - A connection is accepted at save time only if it passes the same checks an `order_files` assignment requires (enabled, Microsoft kind, provider supports `order_files`, and whatever test/authorisation state the assignment guard demands). Use the existing shared guard; do not write a second one.
 - `resolve()` includes an extra destination only when the live connection still passes that guard and its `destinationVersion` equals the approved one. A retargeted connection is not a destination until an administrator approves it again; `get` reports it as `needsReapproval`. The existing worker fences (ledger row destination version, enabled state, `beforeWrite`) apply unchanged, so a queued job never writes to the old or the new location after a retarget.
 - An extra destination is used for folder creation only. It never becomes a file-copy destination.
-- Folder creation stays under the connection's configured root, one segment at a time, create-or-reuse with `conflictBehavior: fail`; an existing item that is not an ordinary folder (a file, a shortcut or remote item) is a refusal with a fixed reason code, never a rename or a follow. portable_ops_engineer confirms this in the Graph adapter and adds the missing test if there is none.
+- Folder creation stays under the connection's configured root, one segment at a time, create-or-reuse with `conflictBehavior: fail`; an existing item that is not an ordinary folder (a file, a shortcut or remote item) is a refusal with a fixed reason code, never a rename or a follow. Portable ops maintainer confirms this in the Graph adapter and adds the missing test if there is none.
 - When one connection is a destination through more than one route, its paths are merged, de-duplicated and capped at 80 together (as today).
 
 **Bulk run (D4, blocker and medium).**
@@ -134,7 +134,7 @@ These replace the earlier text wherever they differ, including A1's third point.
 - Golden tests: with no template row, and with an empty template and no extra destination, the serialised plan and hash are byte-identical to increment 11 for route A, route B and mixed fixtures. The hash covers only the effective paths per destination (never the template version or view fields). The migration stages nothing.
 - Saving a template identical to the current one creates no new version (`save` returns the current `version` and `changed: false`).
 
-### A3 — clarifications to A2 (http_security_engineer; lead decisions)
+### A3 — clarifications to A2 (HTTP security maintainer; lead decisions)
 
 - **Revoking an extra destination.** The worker's existing re-check (`readCurrent`, also run as `beforeWrite`) calls `resolve()`, which reads the current template. A removed extra destination is therefore no longer a destination (the job stops with `DESTINATION_INACTIVE`), or, if the connection still qualifies through route A or B, its plan hash differs (the job stops with `PLAN_CHANGED`). A queued job never writes on the strength of a revoked approval. A test pins both cases.
 - **Path length.** The 320-character budget is the portal's own conservative limit, not a guarantee of Microsoft's 400-character limit, because the site and library part is not known. When the provider refuses a path as too long, the result is a fixed, non-retryable reason code and no other target is tried. Documents must not promise that every path fits.
@@ -160,14 +160,14 @@ Nothing changes on upgrade: no template row means an empty template, no extra de
 
 | Part | Owner |
 | --- | --- |
-| D1, D2, D6 port, Orders port for D4, tests, `orders/API.md` | orders_engineer |
-| D3, D4 (migration, schema, service, tRPC, job, audit), tests against `graphDriveFake`, `storage/API.md` | portable_ops_engineer |
-| D5 page `/admin/storage/order-folders` + component and a11y tests | recovery_ops_engineer |
-| D5 order page changes + tests; a11y review of the tree editor | ui_foundation_engineer |
-| Audit catalogue / SIEM mapping for the new events | audit_engineer |
-| Docs: ADMIN_GUIDE, CHANGELOG, STATUS, APPLICATION_CONTEXT, UPGRADE.md (migration 0013), go-live rows `FTP-*`, session log `2026-12-04-session-03.md` | platform_engineer |
-| Independent tests of the whole path; isolation and authorization probes for every new procedure | assurance_engineer |
-| Security review: design now, code when landed | http_security_engineer |
+| D1, D2, D6 port, Orders port for D4, tests, `orders/API.md` | orders maintainer |
+| D3, D4 (migration, schema, service, tRPC, job, audit), tests against `graphDriveFake`, `storage/API.md` | portable ops maintainer |
+| D5 page `/admin/storage/order-folders` + component and a11y tests | recovery ops maintainer |
+| D5 order page changes + tests; a11y review of the tree editor | UI foundation maintainer |
+| Audit catalogue / SIEM mapping for the new events | audit maintainer |
+| Docs: ADMIN_GUIDE, CHANGELOG, STATUS, APPLICATION_CONTEXT, UPGRADE.md (migration 0013), go-live rows `FTP-*`, session log `2026-12-04-session-03.md` | platform maintainer |
+| Independent tests of the whole path; isolation and authorization probes for every new procedure | assurance maintainer |
+| Security review: design now, code when landed | HTTP security maintainer |
 | Contract, integration, lint/typecheck/tests/build, live QA, PR, merge, preview | lead |
 
 ## Rules for everyone

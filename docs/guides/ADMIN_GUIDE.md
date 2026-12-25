@@ -500,7 +500,7 @@ See [Webhooks administration](../integrations/WEBHOOKS_ADMIN_GUIDE.md) and [Prod
 
 ## Alerts
 
-<!-- platform_engineer: from jobs_engineer's D6 handoff; acknowledge and resolve checked in the lead's QA of 2026-11-25. -->
+<!-- From jobs maintainer's D6 handoff; acknowledge and resolve checked in the lead's QA of 2026-11-25. -->
 
 Operational alerts collect failures that need a person ([ADR 0058](../adr/0058-outbound-webhooks-and-operational-alerts.md)). They come from:
 
@@ -522,7 +522,7 @@ Each failure raises one alert, not one per retry.
 
 ## Microsoft 365 file sync
 
-<!-- platform_engineer: from portable_ops_engineer's D12 handoff. Lead QA 2026-11-25: covered by peer-reported tests against mocked Graph only; no real SharePoint site. -->
+<!-- From portable ops maintainer's D12 handoff. Lead QA 2026-11-25: covered by peer-reported tests against mocked Graph only; no real SharePoint site. -->
 
 File sync copies order files from the portal to SharePoint, one way, phase by phase ([ADR 0061](../adr/0061-microsoft-365-file-sync.md)). The portal stays authoritative: nothing done in SharePoint changes the portal. Remote deletes and moves are never made, and files from before you switch sync on are not copied (no historical backfill).
 
@@ -555,7 +555,7 @@ From increment 18, files for new orders land under `customers/<customer ID>/orde
 
 ## Increment 18: order flow, decision message and customer-ID folders
 
-<!-- delivery_builder (increment 18). Checked against the code at 438cd069 (files 083356eb, daba7a3b, 5aa2372f; orders ea82a514, 71eecfd5; client 711e9d48, 407d17e8, 7914dfa0, 6a2f8cac). Folder details are in "Customer-ID folders (increment 18)" above (storage, 321fd4fa). -->
+<!-- delivery maintainer (increment 18). Checked against the code at 438cd069 (files 083356eb, daba7a3b, 5aa2372f; orders ea82a514, 71eecfd5; client 711e9d48, 407d17e8, 7914dfa0, 6a2f8cac). Folder details are in "Customer-ID folders (increment 18)" above (storage, 321fd4fa). -->
 
 ### Customers removing their own files
 
@@ -655,7 +655,7 @@ edge cases: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-
 
 ## Increment 21: order button, phase completion, restore, file versions and policies
 
-<!-- delivery_builder: strings checked against feat/increment-21-policies-order-flow (client/src/ui/phases/PhaseForm.tsx,
+<!-- Strings checked against feat/increment-21-policies-order-flow (client/src/ui/phases/PhaseForm.tsx,
 orders/pages/workflows/{fields,RestoreVersionButton}.tsx, files/FileUploadPanel.tsx, compliance/admin/*.tsx,
 server/modules/platform/settings.ts, shared/workflowStages.ts). Upgrade notes: ../operations/UPGRADE.md. -->
 
@@ -845,7 +845,7 @@ for real, use its feature switch.
 
 ## Increment 26: workflow clean-up, cloning, phase questions and folder switches
 
-<!-- delivery_builder: strings checked against feat/increment-26-workflow-cleanup at ea765c73
+<!-- Strings checked against feat/increment-26-workflow-cleanup at ea765c73
 (client/src/features/orders/pages/workflows/{WorkflowDesignerPage,RemoveStatusDialog,CloneWorkflowDialog,
 RestoreVersionButton,WorkflowVersionsPage}.tsx, AdminWorkflowsPage.tsx, client/src/ui/phases/{PhaseForm,
 PhaseQuestionsSection}.tsx, client/src/features/storage/phaseSlots.tsx, client/src/features/orders/stages/
@@ -1030,7 +1030,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## E-mail branding
 
-<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. Page labels from recovery_ops_engineer (27d2390, 8938525, 1f67536, ae295f3, b275b3e, bf6d054, 43df9c2, 51aa767), read against EmailBrandingPage.tsx; layout from ui_foundation_engineer (fa99049); audit from audit_engineer (ae39969). -->
+<!-- From INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. Page labels from recovery ops maintainer (27d2390, 8938525, 1f67536, ae295f3, b275b3e, bf6d054, 43df9c2, 51aa767), read against EmailBrandingPage.tsx; layout from UI foundation maintainer (fa99049); audit from audit maintainer (ae39969). -->
 
 Every e-mail the portal sends uses the same company-branded layout: the ReadyPackets logo in a header band, the message in a white card, buttons in the accent colour, and a footer with the company name. This covers every message: sign-up and password e-mails, order and invoice notices, receipts, policy notices, automation e-mails, template tests and the connection tests on **E-mail delivery**. You do not have to edit any template, and subjects do not change.
 
@@ -1124,7 +1124,7 @@ Check your messages after setting up branding with the go-live rows `EML-01` onw
 
 ## Welcome wizard
 
-<!-- platform_engineer, increment 12. Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049), recovery_ops (a954756), engagement (7db6081, 8c67be0, d3aec7f), integrations (7f5eb3f, 2acbdc1). -->
+<!-- platform maintainer, increment 12. -->
 
 The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
 
@@ -1303,7 +1303,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ## Default order folders
 
-<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
+<!-- From INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
 
 You can choose a set of folders, with subfolders, that ReadyPackets creates in SharePoint or OneDrive for every order. For example, you can give each order a `Stage One` folder with `Notes`, `Drafts`, `Final` and `Review` inside it. These default folders are created alongside the folders your workflows already create for each phase.
 
@@ -1428,7 +1428,7 @@ This feature was tested against a local stand-in for Microsoft Graph only. It ha
 
 ## Order folders in Microsoft 365
 
-<!-- platform_engineer, increment 11. Job, audit, alert and reason codes from portable_ops_engineer (744eb1c, bcfd4ec); screen labels from ui_foundation_engineer (0a434d5, fb2a689); orders rules from orders_engineer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
+<!-- platform maintainer, increment 11. Job, audit, alert and reason codes from portable ops maintainer (744eb1c, bcfd4ec); screen labels from UI foundation maintainer (0a434d5, fb2a689); orders rules from orders maintainer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
 
 When an order is synced to SharePoint or OneDrive, ReadyPackets now creates that order's folders ahead of its files. The folders are the ones set in the order's workflow, and any that are missing are created. Before increment 11, a folder appeared only when the first file was copied into it. So an order could show a single sub-folder, `unphased`, and nothing for its phases.
 
@@ -1570,7 +1570,7 @@ audit event is listed for SIEM rules in the same place.
 - **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`): "Microsoft 365 order folders could not be created". The alert clears when the folders are created.
 - **Audit centre.** Each attempt is recorded under the category **integration** as `storage.order_folders.attempted`, `completed` or `failed`. A request from the button is recorded as `storage.order_folders.requested`. These entries hold only IDs, counts and reason codes.
 
-<!-- Reason codes and states confirmed by portable_ops_engineer. -->
+<!-- Reason codes and states confirmed by portable ops maintainer. -->
 
 `PROVIDER_RETRY` is shown while the state is still pending. `PROVIDER_FAILED` means failed. The other four codes mean blocked: something in the portal has to change first.
 
@@ -1588,7 +1588,7 @@ This feature was tested against a local stand-in for Microsoft Graph only. It ha
 
 ## Increment 10: status colours and policy acknowledgement on a phase (draft)
 
-<!-- DRAFT by platform_engineer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). compliance (c6b6bca); orders labels read from the landed source. -->
+<!-- DRAFT by platform maintainer. -->
 
 ### Status colours
 
@@ -1683,7 +1683,7 @@ If the policy were updated to version 4 before Zeus submitted, his submission wo
 
 ## Increment 09: Trash centre (draft)
 
-<!-- DRAFT by platform_engineer from INCREMENT_09_CONTRACT.md D2. Settings, states and job name confirmed by recovery_ops_engineer; storage copies by files_engineer. PENDING-OWNER audit_engineer, orders_engineer, identity_engineer: screen labels. -->
+<!-- DRAFT by platform maintainer from INCREMENT_09_CONTRACT.md D2. Settings, states and job name confirmed by recovery ops maintainer; storage copies by files maintainer. PENDING-OWNER audit maintainer, orders maintainer, identity maintainer: screen labels. -->
 
 The Trash centre is at **Administration → Trash** (`/admin/trash`). It has an **Orders** tab and a **Customers** tab. Only administrators can use it:
 
@@ -2052,7 +2052,7 @@ Open **Storage → Copy log** (`/admin/storage/copies`) as an administrator. The
 
 ## Where to switch things on
 
-<!-- platform_engineer: paths checked against the client route definitions on feat/increment-07. -->
+<!-- Paths checked against the client route definitions on feat/increment-07. -->
 
 Each feature's switch is on the page where you use it and in **Platform → Settings** (`/admin/settings`). Every switch needs step-up and is audited. Turning a feature off breaks nothing; existing records stay.
 
@@ -2142,7 +2142,7 @@ short-lived and checked again when the action is applied. If you cancel, nothing
 
 ### Customer IDs (increment 16)
 
-<!-- platform_engineer: Labels from 9349c52 (ui_foundation_engineer); rules from 7f0c9f9 and e708de4 (identity_engineer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
+<!-- Labels from 9349c52 (UI foundation maintainer); rules from 7f0c9f9 and e708de4 (identity maintainer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
 
 **The standard format.** A new customer gets a customer ID built like this:
 
@@ -2204,7 +2204,7 @@ What is converted and what is not:
 This applies to **Change customer ID** and to **Convert all customers at once**. Nothing is moved or renamed outside the portal.
 
 - **Existing orders keep the old ID for their files.** An order keeps using the customer ID it recorded (see the next point). A new upload, **Copy now**, a retried copy and live files for that order all go to the order's existing SharePoint or OneDrive folder, named with the old ID. Orders created after the change use the new ID.
-<!-- platform_engineer: anchor from d3c587f, a790b7e, 31a7a28; storage and files resolve through it from d9180f8 (not yet reviewed). -->
+<!-- Anchor from d3c587f, a790b7e, 31a7a28; storage and files resolve through it from d9180f8 (not yet reviewed). -->
 - **Each order remembers its customer ID.** From increment 16, an order records which customer ID applied when it was created, or when it was moved to another customer with **Reassign customer**; a moved order then uses the new customer's ID as it was at the move. Folder names, uploads, **Copy now**, retries and live files all use that recorded ID. Orders created before this release follow the date rule: the customer ID the customer had at the moment the order was created. An addition to an existing project uses the same customer ID as the project's first order. In the rare case where an older order's history is ambiguous, adding packets to it is refused with "Packets can no longer be added to this project." (`ADD_ON_TARGET_UNAVAILABLE`), rather than risk a second folder. If an order's record of its customer ID cannot be confirmed, or its customer is missing or permanently deleted, the portal builds no folder path for it: its folder list is empty, live files show as unavailable, and **Copy now** and **Retry** are refused. The order's pages and lists still open. One error is logged with the order's public ID and the correlation ID, and no name (`ORDER_REF_ANCHOR_INVALID`).
 - **Order numbers don't change.** Issued order numbers keep the 4 characters they were built from. New orders use the last 4 characters of the new ID.
 - **Issued invoices and receipts keep the old ID.** They show the customer ID they were issued with. Draft invoices, the policy acceptance log and its CSV show the current ID.
@@ -2267,7 +2267,7 @@ All of these are audited. You never see a user's existing password or codes.
 
 ## Sign-in verification
 
-<!-- delivery_builder (increment 17): written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity settings (MFA_DEFAULT_METHOD_CUSTOMER), jobs/mail.ts readiness, mailTemplates lockedTemplate and the client pages on feat/increment-17-email-mfa. -->
+<!-- delivery maintainer (increment 17): written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity settings (MFA_DEFAULT_METHOD_CUSTOMER), jobs/mail.ts readiness, mailTemplates lockedTemplate and the client pages on feat/increment-17-email-mfa. -->
 
 **Available from increment 17.** Every account still needs a second step after the password. Each account has one of
 three **verification methods**:
@@ -2313,7 +2313,7 @@ To give that person administrator rights, create a new account for them.
 
 ### Default for new customers and customer self-service
 
-<!-- delivery_builder (increment 23): labels from client/src/features/platform/pages/SignInVerificationPage.tsx, client/src/lib/mfaMethod.ts, client/src/features/assurance/components/SignInVerificationCard.tsx, client/src/features/auth/pages/MfaChoicePage.tsx and CredentialsTab.tsx; rules from server/modules/identity/mfaMethod.ts, server/modules/assurance/factors.ts and methodChange.ts on feat/increment-23-mfa-self-choice, and docs/engineering/INCREMENT_23_CONTRACT.md. -->
+<!-- delivery maintainer (increment 23): labels from client/src/features/platform/pages/SignInVerificationPage.tsx, client/src/lib/mfaMethod.ts, client/src/features/assurance/components/SignInVerificationCard.tsx, client/src/features/auth/pages/MfaChoicePage.tsx and CredentialsTab.tsx; rules from server/modules/identity/mfaMethod.ts, server/modules/assurance/factors.ts and methodChange.ts on feat/increment-23-mfa-self-choice, and docs/engineering/INCREMENT_23_CONTRACT.md. -->
 
 **Settings** → **Sign-in verification** (`/admin/settings/sign-in-verification`). Administrators only. Saving needs a
 fresh strong step-up (authenticator app or passkey). Each changed setting writes its own audit event. These settings are not in

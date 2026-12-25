@@ -128,7 +128,7 @@ ceremony clean-up job; expiry is enforced synchronously regardless.
 
 ## D11 — Process
 
-- Security design review by `http_security_engineer` **before** coding (threat model: mailbox takeover,
+- Security design review by HTTP security maintainer **before** coding (threat model: mailbox takeover,
   code guessing, session/purpose confusion, mail bombing, downgrade from authenticator to e-mail, lock-out).
 - Commit only your own paths with `scripts/dev/commit.sh` run plainly; push; report hash, what you ran, what
   you did not verify. Synthetic data only. No secrets, codes or real addresses in tests, logs or docs.
@@ -185,7 +185,7 @@ For an administrator that is the whole portal. Therefore:
 - Any method change, credential reset, password reset/change, session revocation or sign-out invalidates
   outstanding e-mail codes for the affected user/session and purges their queued mail payload.
 
-### R4 — Code delivery (security review, Medium; jobs_engineer's plan accepted)
+### R4 — Code delivery (security review, Medium; jobs maintainer's plan accepted)
 
 - The issuance records the verified address it was issued for (as a keyed digest or version marker, not a
   second clear copy). The issuance is valid only while: that address is still the account's verified
@@ -221,7 +221,7 @@ For an administrator that is the whole portal. Therefore:
 
 - Recovery-code behaviour at step-up is left exactly as it is on `main`. D7's "excluded as today" was a
   wrong description; do not change existing behaviour in this increment.
-- Entra sessions: assurance_engineer and the security reviewer agree the rule under these constraints —
+- Entra sessions: assurance maintainer and the security reviewer agree the rule under these constraints —
   never e-mail for an administrator; an account whose method is `email` must still have a way to step up;
   no silent widening for accounts that have a stronger local factor enrolled. Record the agreed rule in
   `server/modules/assurance/API.md`.
@@ -300,7 +300,7 @@ E-mail codes are for accounts and sessions that sign in with a local password. I
   strong-proof session.
 - Every authenticator, passkey and recovery-code mutation checks the live effective method at start and at
   finish: none are available when it is `email`.
-- Whether recovery codes remain acceptable at local step-up is settled between assurance_engineer and the
+- Whether recovery codes remain acceptable at local step-up is settled between assurance maintainer and the
   security reviewer under one constraint: a user who signed in with a recovery code after losing a device
   must still be able to set up a new authenticator app without an administrator. Record the outcome in
   `server/modules/assurance/API.md` and tell the lead.

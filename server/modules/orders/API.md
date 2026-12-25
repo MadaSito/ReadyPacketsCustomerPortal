@@ -1,6 +1,6 @@
 # Orders, catalog, workflow, locks, sharing — API
 
-Owner: orders_engineer. Status: v2. Server implementation committed; see VERIFICATION.md for what is tested.
+Owner: orders maintainer. Status: v2. Server implementation committed; see VERIFICATION.md for what is tested.
 
 Import types from `server/modules/orders/index.ts`; reach the instance as `deps.services.orders` **at call time**.
 
@@ -77,7 +77,7 @@ Rules (all re-evaluated on every call, no caching):
 ## 2. Hooks other modules call
 
 ```ts
-// Portable (portable_ops_engineer)
+// Portable (portable ops maintainer)
 portableOrders(tx: DbOrTx, sel: { after?: number; limit: number /* ≤ 200 */; customerIds?: number[]; orderIds?: number[] }):
   Promise<{ items: PortableOrder[]; nextAfter: number | null }>
 // PortableOrder = { id, publicId, reference, retiredReferences: string[], ownerUserId, projectName, statusKey,
@@ -109,11 +109,11 @@ checkCatalogViability(items: { productPublicId?: string; name: string; currency:
 //   ImportOrderInput accepts the same fields as OPTIONAL (absent ⇒ subtotal = total + discount, discount 0, label null, no packet).
 //   Preflight: subtotal − discount = total, 0 ≤ discount ≤ subtotal, Σ lines = subtotal, packetNumber/tier both set or both null.
 
-// Production webhooks (integrations_engineer): trusted — the caller authorises first. Runs in the caller's tx, no locks.
+// Production webhooks (integrations maintainer): trusted — the caller authorises first. Runs in the caller's tx, no locks.
 getProductionScope(orderId: number, opts?: { tx?: DbOrTx }): Promise<{ orderId; orderPublicId; reference; ownerUserId; statusKey; statusCanceled: boolean;
   lockState; origin; packets: { packetNumber: number; tier: "Basic" | "Standard" | "Premium" }[] /* ascending */; otherItemCount: number } | null>
 
-// Offerings import (scripts/ops/catalog-import.ts, portable_contract_engineer)
+// Offerings import (scripts/ops/catalog-import.ts, portable contract maintainer)
 catalog.upsertFromOfferings(actor: SessionPrincipal | { system: "ops.catalog_import" }, doc: OfferingsImportInput, opts?: { dryRun?: boolean }):
   Promise<{ dryRun; groups: { created; updated; unchanged }; products: { created; versioned; unchanged }; bundleRule: "created" | "updated" | "unchanged" | "skipped" }>
 // One transaction. A session actor is re-validated in-tx (catalog.manage); the system actor is in-process only (never routed) and is
@@ -313,7 +313,7 @@ Setting `orders.console_access.enabled` (default **false**) gates `access.grant`
 
 ### C3: release on cancel (decision G-C3-02)
 
-On cancellation the orders transaction asks `services.compliance.orderPaymentExposureInTx(tx, orderPublicId)`. It calls `promotions.releaseForOrderInTx(tx, { orderPublicId, reason: "order_cancelled" })` only when the answer is **exactly** `{ grossPaidMinor: 0, payableInvoiceOpen: false, providerCapturePending: false, providerAttemptEver: false }`. Under /root's conservative scope decision, a provider payment attempt row that has **ever** existed for the order, in any status (failed, cancelled, expired or ambiguous), keeps the code used. A missing field counts as exposure.
+On cancellation the orders transaction asks `services.compliance.orderPaymentExposureInTx(tx, orderPublicId)`. It calls `promotions.releaseForOrderInTx(tx, { orderPublicId, reason: "order_cancelled" })` only when the answer is **exactly** `{ grossPaidMinor: 0, payableInvoiceOpen: false, providerCapturePending: false, providerAttemptEver: false }`. Under the lead's conservative scope decision, a provider payment attempt row that has **ever** existed for the order, in any status (failed, cancelled, expired or ambiguous), keeps the code used. A missing field counts as exposure.
 
 Any exposure, a missing port or an error keeps the redemption used, and the cancel still succeeds. A refund never releases a redemption. A manual release is `promotions.admin.releaseRedemption`, which the promotions module owns.
 
@@ -394,7 +394,7 @@ The result is `{ importPublicId, replayed, results: { key, action, workflowKey, 
 - `workflow.import_previewed` (outcome `denied` plus reason_code when blocked);
 - `workflow.imported` (digest, source_label, outcome, gates_removed; counts created / drafted / skipped; import id).
 
-**Body size:** `packageText` is capped at 2 MiB by zod. The per-path HTTP body cap (about 6 MiB for preview and applyImport) is owned by http_security_engineer.
+**Body size:** `packageText` is capped at 2 MiB by zod. The per-path HTTP body cap (about 6 MiB for preview and applyImport) is owned by HTTP security maintainer.
 
 ## Increment 06 — D8 customer tasks, D10 transfer default, D14 order agreement gate
 
@@ -444,7 +444,7 @@ Status: **landed** (77cdfc3 service and ports, 6bc604b module wiring, 927c1eb ro
 
 - `workflowStageSchema`, `workflowStagesSchema`, types `WorkflowStage` / `WorkflowStageInput`, constants (`MAX_STAGES` 20, `STAGE_ACTION_KEYS`, `STAGE_ACK_POLICIES`, `STAGE_PROGRESSIONS`, `STAGE_ADMIN_TASKS`, `STAGE_COMPLETES_ON`, `STAGE_ALERT_SEVERITIES`, `STAGE_UPLOAD_INTENTS`, `STAGE_WEBHOOK_TARGET`), `validateStages(stages, statusKeys)` → `StageIssue[]` (`path` like `stages.2.statusKeys.0`, codes `STAGE_*`), `deriveStages(definition)` for formats 1/2, `computeProgress(...)` (pure D3 formula).
 - `workflowDefinitionSchema.stages` (optional, 1–20). A definition with `stages` is format 3 and must not also use `phases` / `state.phase`. Each status belongs to at most one stage; `stageActions.setStatusKey` must be a status of the workflow. At most one stage `completesOn: "payment"`.
-- Stage fields: `key`, `customerLabel`, `staffLabel`, `statusKeys[1..10]`, `actions {uploadDocuments, answerQuestions, recordAudio, uploadAudio, teamFileReview}`, `governance?` (D8, nullable ints: `documentCount`, `documentMaxBytes`, `audioCount`, `audioMaxBytes`, `recordingMaxSeconds`, `totalAudioMaxSeconds`), `folders? {documents?, audio?}`, `fileSync? {originals, conversionStaging, intakeDelivery}` (storage target public id or null = do not transfer; validated by portable_ops' port at save), `acknowledgement {policy, message?}`, `content? {markdown ≤ 4000}`, `progression`, `adminTasks[]`, `stageActions? {emailTemplateKey?, setStatusKey?, completion?, webhookTargetKey?, dashboardAlert?}`, `completesOn`, `weight`.
+- Stage fields: `key`, `customerLabel`, `staffLabel`, `statusKeys[1..10]`, `actions {uploadDocuments, answerQuestions, recordAudio, uploadAudio, teamFileReview}`, `governance?` (D8, nullable ints: `documentCount`, `documentMaxBytes`, `audioCount`, `audioMaxBytes`, `recordingMaxSeconds`, `totalAudioMaxSeconds`), `folders? {documents?, audio?}`, `fileSync? {originals, conversionStaging, intakeDelivery}` (storage target public id or null = do not transfer; validated by the portable ops maintainer's port at save), `acknowledgement {policy, message?}`, `content? {markdown ≤ 4000}`, `progression`, `adminTasks[]`, `stageActions? {emailTemplateKey?, setStatusKey?, completion?, webhookTargetKey?, dashboardAlert?}`, `completesOn`, `weight`.
 - Transfer packages become `formatVersion: 3` when any exported definition has stages; import accepts 1–3. On import, installation-local phase targets are cleared with a warning: `fileSync` targets (`STAGE_FILE_SYNC_CLEARED`) and managed webhook subscriptions (`STAGE_WEBHOOK_CLEARED`); canonical `production:P*01` targets are kept.
 - Draft save (phases that parse) and publish (all phases) call `integrations.workflowWebhooks.validateTargetKey` for each `stageActions.webhookTargetKey` and `storageConnections.validateStageFileSyncTargets(stages, tx)` when any `fileSync` target is set (`stageTargets.ts`). A missing port fails closed (`STAGE_WEBHOOK_TARGET_UNAVAILABLE`, `STAGE_FILE_SYNC_UNAVAILABLE`, or `STAGE_TARGETS_UNCHECKED` on publish). For disabled phases (Increment 27, N-27au), unavailable-policy warnings surface on `drafts.get` and `drafts.save`, broken webhook/file-sync target warnings surface on `drafts.save` only, and `publishDraft` returns no issue list (recording only the total warning count in `workflow.changed`).
 - Start-up job `orders.increment07.startup` (every 10 min, idempotent): a fresh install with no workflow and no order gets the format-3 "ReadyPackets standard workflow" (`readypackets_standard`) as default. Otherwise, when no published version or draft has phases, the default workflow gets one draft with phases derived from its statuses, ready to review and publish. Nothing is published automatically and no order is re-pinned.
@@ -518,7 +518,7 @@ stages.applyCompletionPercent(input: { orderPublicId: string; percent: number; e
 payments.onInvoicePaidInTx(input: { orderPublicId: string; invoicePublicId: string; paidAt: Date; method: "stripe" | "manual"; amountMinor: number; currency: string }, tx)
   : Promise<{ paymentState: OrderPaymentState; stageCompleted: string | null; advancedTo: string | null }>   // history reason INVOICE_PAID
 stages.resolveQuestionStage(order: OrderAccessView, stageKey: string, db): Promise<ResolvedQuestionStage | null>   // assurance's D4 resolver (wired into phaseWork)
-stages.getOrderStageFileSync(input: { orderPublicId: string; stageKey: string }, tx): Promise<StageFileSyncPlan | null>   // portable_ops' D6 plan; null = unknown order/stage
+stages.getOrderStageFileSync(input: { orderPublicId: string; stageKey: string }, tx): Promise<StageFileSyncPlan | null>   // the portable ops maintainer's D6 plan; null = unknown order/stage
 phaseWork.questions / phaseWork.adminTasks   // assurance's D4/D5 services, created with resolveQuestionStage + refreshAttentionInTx
 payments.onPaymentEventInTx(input: { orderPublicId: string; kind: "pending_async" | "failed" | "refunded" | "partially_refunded"; eventRef: string }, tx)
   : Promise<{ paymentState: OrderPaymentState }>
@@ -532,7 +532,7 @@ payments.onPaymentEventInTx(input: { orderPublicId: string; kind: "pending_async
 
 Attention = stage state first (`submitted` / `in_review` ⇒ `staff_review`; open required question ⇒ `customer_response`), else the status's catalogue attention; written in the same transaction as every status or stage change; `attention_since` changes only when the value changes.
 
-### Audit events (names agreed with audit_engineer)
+### Audit events (names agreed with audit maintainer)
 
 `order.stage.advanced`, `order.stage.submitted`, `order.stage.reviewed`, `order.stage.reopened`, `order.stage.status_overridden`, `order.progress.lowered`, `order.progress.completion_applied`, `order.payment_state.changed`; system events `workflow.changed` (reason `STANDARD_V3_INSTALLED`) and `workflow.draft.changed` (reason `PHASES_UPGRADE_DRAFT`) from the start-up job.
 
@@ -557,7 +557,7 @@ See [D4 phase work API](./questions/API.md) for the `orders.questions` and `orde
 
 ## Increment 11 — order folders in Microsoft 365 (D1 plan source, D2 phase folders)
 
-Shared, pure (no I/O): `shared/orderFolderPlan.ts`. Storage (portable_ops) owns the job, ledger and resolution values.
+Shared, pure (no I/O): `shared/orderFolderPlan.ts`. Storage (portable ops maintainer) owns the job, ledger and resolution values.
 
 ### Ports (`services.orders.*`, trusted, PINNED workflow version only)
 

@@ -1,6 +1,6 @@
 # App composition, session and auth/dashboard API
 
-Owner: ui_foundation_engineer. The UI kit is documented in `client/src/ui/README.md`.
+Owner: UI foundation maintainer. The UI kit is documented in `client/src/ui/README.md`.
 
 ## Session (`@/lib/session`)
 

@@ -1,6 +1,6 @@
 # Backup & Disaster Recovery Module — API (v1)
 
-Owner: `recovery_ops_engineer`. Owned paths: `server/modules/backup/**`, `scripts/ops/{backup,restore}/**`, `docs/operations/BACKUP_AND_RESTORE.md` (`deploy/**` owned by `files_engineer`, `.github/**` by `portable_contract_engineer`, `client/src/features/backup/**` by `audit_engineer`).
+Owner: recovery ops maintainer. Owned paths: `server/modules/backup/**`, `scripts/ops/{backup,restore}/**`, `docs/operations/BACKUP_AND_RESTORE.md` (`deploy/**` owned by files maintainer, `.github/**` by portable contract maintainer, `client/src/features/backup/**` by audit maintainer).
 
 Status markers: **[impl]** implemented + tested against MySQL 8.4.
 

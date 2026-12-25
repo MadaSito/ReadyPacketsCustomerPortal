@@ -1,6 +1,6 @@
 # Platform module API
 
-Owner: platform_engineer. Paths: `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`,
+Owner: platform maintainer. Paths: `server/config/**`, `server/security/fieldCrypto.ts`, `server/modules/platform/**`,
 `client/src/features/platform/**`, `scripts/ops/keys/**`.
 
 Status markers: **[impl]** implemented + tested, **[sig]** signature published, implementation in progress.
@@ -69,7 +69,7 @@ These helpers work against the core `SettingsStore` interface, so they also work
   Reads with `tx` bypass the cache and read inside the transaction (team rule: never a second pool connection in a tx).
 
 `SETTING_GROUPS`: `general, presentation, security, identity, mail, integrations, observability, backup, jobs,
-files, orders, engagement, compliance, portable, analytics, features`. Ask platform_engineer to add a group.
+files, orders, engagement, compliance, portable, analytics, features`. Ask platform maintainer to add a group.
 
 ### 1a. Form descriptions, labels, write capability, owning page (increment 03, package A)
 
@@ -103,7 +103,7 @@ Labels default to the humanised property name (`retention_days` → "Retention d
 schema's `.describe()` text. The form is a convenience only: writes are validated by the declared schema on the
 server, and `INVALID_SETTING_VALUE` errors carry `details.fields` (dot paths, `_` = root) that the client maps
 to form fields. `SettingView` also carries `managedBy` / `writeCapability` when declared. The form renderer
-lives in `client/src/features/platform/SettingFieldsForm.tsx` (feature-local; ask ui_foundation to promote it
+lives in `client/src/features/platform/SettingFieldsForm.tsx` (feature-local; ask the UI foundation maintainer to promote it
 to `@/ui` if another feature needs it).
 
 ## 2. Service interface — `deps.services.platform: PlatformModule`
@@ -288,7 +288,7 @@ time. No user agent and no IP in clear.
 - `applyConsentDecision(choices, { policyVersion, receipt?, decidedAt?, bySignal? })`, `attachConsentReceipt(receipt)`, `consentReceipt()`, `removalsOnly(choices)`. Before the ledger call only `current ∩ requested` is applied (removals); the full choice, including any new grant, is applied after the server recorded it. With no previous decision, an all-off choice is applied first.
 - The store re-checks on `storage` events (other tabs), `focus`/`visibilitychange`/`pageshow`, and a timer at the renewal deadline; `has()` never returns a cached grant past expiry. Withdrawal in any tab removes reachable vendor cookies/storage and notifies subscribers.
 
-#### Retention (decided by /root)
+#### Retention (decided by the lead)
 - Setting `privacy.consent.retention_months` (12–72, default 36): a record is deleted that many months after it was superseded by a newer decision of the same browser, or after it expired (renewal period).
 - Job `platform.consent.purge` every 6 h, batches of 1000, audits `privacy.consent.purged` with counts only.
 - `ctx.services.platform` internals: `consent.forgetUser(userPublicId, tx?)` — account erasure unlinks the person (sets `userPublicId` null); the anonymous record stays until retention ends. Identity's erasure flow should call it.
@@ -303,7 +303,7 @@ time. No user agent and no IP in clear.
   - the generic writes `platform.admin.settings.update` and `setSecret` (`assertGenericWriteAllowed`);
   - configuration export, which leaves them out;
   - configuration import, which rejects them as `NOT_EXPORTABLE` in the preview and refuses them again in apply.
-  `describe` marks them with `ownerWriteOnly: true`, and the settings page shows them read-only with a link to `managedBy`. The flag is opt-in: other `managedBy` settings keep the generic write, because the mail and consent pages use it. The first users are the three `trash.*` retention settings (recovery_ops_engineer).
+  `describe` marks them with `ownerWriteOnly: true`, and the settings page shows them read-only with a link to `managedBy`. The flag is opt-in: other `managedBy` settings keep the generic write, because the mail and consent pages use it. The first users are the three `trash.*` retention settings (recovery ops maintainer).
 
 ## Increment 24 (owner-only settings, C10)
 

@@ -1,6 +1,6 @@
 # Discount codes and links
 
-Administrator guide chapter (increment 05, promotions module). Owner: `siem_engineer`. The feature ships switched off.
+Administrator guide chapter (increment 05, promotions module). Owner: SIEM maintainer. The feature ships switched off.
 
 ## Settings and permissions
 

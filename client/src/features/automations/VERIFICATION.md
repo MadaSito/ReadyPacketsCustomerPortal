@@ -1,6 +1,6 @@
 # Automations Client Verification (`client/src/features/automations`)
 
-Owner: `siem_engineer` (Increment 07 Package G — D5 client)
+Owner: SIEM maintainer (Increment 07 Package G — D5 client)
 
 ## Scope Verified
 

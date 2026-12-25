@@ -1,7 +1,7 @@
 # ReadyPackets portal — requirements-to-evidence register
 
 Status: refreshed after the lead declared integration complete at `f07f0f2`, 2026-11-20. Owner of this
-document: orders_engineer. Every module now has a `VERIFICATION.md`, so no row remains "pending owner report".
+document: orders maintainer. Every module now has a `VERIFICATION.md`, so no row remains "pending owner report".
 
 ## How to read this register
 
@@ -314,10 +314,10 @@ The owner's request of 2026-12-09 (message 52, [session log](../session-logs/202
 
 | ID | Requirement | Owner evidence and scope | Status |
 | --- | --- | --- | --- |
-| INC17-01 | "use email codes as a form of MFA" | assurance: `sendEmailCode` and the e-mail code factor (`c3b73fd4`, `f0abbc9b`); jobs `b97f3df4`; adapters `831eb202`; template lock `f02e2da4`; client `60059d2a` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder; not verified on the owner's server or with real mail providers |
-| INC17-02 | "set a user to use MFA QR code enrollment or receive an email or to have both" | identity `c18168b9`, `b4df11db`, `7c9cb03b`; assurance `assurance.admin.setMfaMethod` (`c3b73fd4`); client `cbb6a806`; migration 0015 (`de3bc424`, `9aff7bab`) | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder; not verified on the owner's server or with real mail providers |
-| INC17-03 | Default method for new customers (lead's D2, R15) | identity `identity.admin.mfaDefault` (`c18168b9`, `7c9cb03b`); client `dc4bedc0` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder |
-| INC17-04 | Administrators and single-sign-on accounts never use e-mail codes; e-mail-capable accounts never promoted (R1, R9, R16, R19–R21) | identity `b4df11db`; assurance `c3b73fd4` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability_builder |
+| INC17-01 | "use email codes as a form of MFA" | assurance: `sendEmailCode` and the e-mail code factor (`c3b73fd4`, `f0abbc9b`); jobs `b97f3df4`; adapters `831eb202`; template lock `f02e2da4`; client `60059d2a` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability maintainer; not verified on the owner's server or with real mail providers |
+| INC17-02 | "set a user to use MFA QR code enrollment or receive an email or to have both" | identity `c18168b9`, `b4df11db`, `7c9cb03b`; assurance `assurance.admin.setMfaMethod` (`c3b73fd4`); client `cbb6a806`; migration 0015 (`de3bc424`, `9aff7bab`) | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability maintainer; not verified on the owner's server or with real mail providers |
+| INC17-03 | Default method for new customers (lead's D2, R15) | identity `identity.admin.mfaDefault` (`c18168b9`, `7c9cb03b`); client `dc4bedc0` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability maintainer |
+| INC17-04 | Administrators and single-sign-on accounts never use e-mail codes; e-mail-capable accounts never promoted (R1, R9, R16, R19–R21) | identity `b4df11db`; assurance `c3b73fd4` | implemented; CI passed at `460639df` (read by the lead); live QA at `69a791c7` reported by observability maintainer |
 
 ## Increment 18
 
@@ -393,19 +393,19 @@ so.
 
 ## Refresh log
 
-- 2026-11-20 — first complete draft (orders_engineer).
-- 2026-11-20 — refresh at integration HEAD `f07f0f2` (orders_engineer): all modules reported; counts
+- 2026-11-20 — first complete draft (orders maintainer).
+- 2026-11-20 — refresh at integration HEAD `f07f0f2` (orders maintainer): all modules reported; counts
   recomputed; see "Changes at this refresh".
-- 2026-11-20 — increment 02 §B rows added (orders_engineer, commits `d0129c8`, `3bcfba9`); sections A, C, D, E pending
+- 2026-11-20 — increment 02 §B rows added (orders maintainer, commits `d0129c8`, `3bcfba9`); sections A, C, D, E pending
   their owners.
 - 2026-11-21 — increment 03 rows INC03-1 to INC03-10 added by the integrator; MP-3.21, MP-5.9 and MP-8.2 moved
   from "Not implemented" to "Partially implemented". Other rows were not re-examined at this refresh (several
   notes above, such as "CI never run" and "no remote configured", predate the GitHub push and are stale).
-- 2026-11-21 — increment 04 rows INC04-A1 to INC04-A4 and INC04-13 added by orders_engineer.
-- 2026-11-21 — increment 04 part B rows INC04-B1 to INC04-B6 added by platform_engineer. Their status is the owners' claims until the integrator verifies them.
-- 2026-11-21 — orders_engineer filled in the INC04-B5 evidence. INC04-B4 and INC04-B6 have orders-side evidence (gate port, designer fields, folder routing) in the orders VERIFICATION.md.
-- 2026-12-08 — increment 16 rows INC16-01 and INC16-02 added by platform_engineer. Their status is the owners' claims until the lead verifies them.
+- 2026-11-21 — increment 04 rows INC04-A1 to INC04-A4 and INC04-13 added by orders maintainer.
+- 2026-11-21 — increment 04 part B rows INC04-B1 to INC04-B6 added by platform maintainer. Their status is the owners' claims until the integrator verifies them.
+- 2026-11-21 — orders maintainer filled in the INC04-B5 evidence. INC04-B4 and INC04-B6 have orders-side evidence (gate port, designer fields, folder routing) in the orders VERIFICATION.md.
+- 2026-12-08 — increment 16 rows INC16-01 and INC16-02 added by platform maintainer. Their status is the owners' claims until the lead verifies them.
 - 2026-12-08 — after the merge of PR #49 (`345a412`): INC16-01 CI passed; INC16-02 corrected to verified by the lead in a browser (`5a70d35`, `d9180f8`).
-- 2026-12-09 — increment 17 rows INC17-01 to INC17-04 added by delivery_builder. Their status is the owners' claims until the lead verifies them.
+- 2026-12-09 — increment 17 rows INC17-01 to INC17-04 added by delivery maintainer. Their status is the owners' claims until the lead verifies them.
 - 2026-12-09 — INC17-01 to INC17-04 updated: CI passed at `460639df` (read by the lead); live QA at `69a791c7` engineer-reported; not verified on the owner's server.
 - 2026-12-09 — after the merge of PR #51 (`4be7480`): final head `b305605d` CI 16 success, 2 skipped (Dependency review, SBOM), read by the lead.

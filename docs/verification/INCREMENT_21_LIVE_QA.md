@@ -1,11 +1,11 @@
 # Increment 21 live QA record
 
 Code head checked first: `1334df96` on `feat/increment-21-policies-order-flow` (base `a52f31e1` plus a print-style change in
-`client/src/styles/index.css` only). Final code head: `435aadbd` (tree `baecb62d`), see [On the final head](#on-the-final-head). Live QA by observability_builder on an isolated local installation with synthetic
+`client/src/styles/index.css` only). Final code head: `435aadbd` (tree `baecb62d`), see [On the final head](#on-the-final-head). Live QA by observability maintainer on an isolated local installation with synthetic
 data only (customers and companies under `example.test`); no outbound e-mail or webhooks. The screenshots, PDFs and
 database used are kept outside the repository.
 
-Status of these results: engineer-reported (observability_builder), for the first run and for the click-through pass. The lead confirmed on GitHub that `a52f31e1` to
+Status of these results: engineer-reported (observability maintainer), for the first run and for the click-through pass. The lead confirmed on GitHub that `a52f31e1` to
 `1334df96` changes only `client/src/styles/index.css`. The other results have not been checked independently.
 
 How the first run was driven: mostly through the API. Most screens were rendered, screenshotted and checked with axe
@@ -34,7 +34,7 @@ driven" gives the detail per case. A second pass operated by real clicks is reco
 
 ## Click-through pass
 
-A second pass by observability_builder operated the screens by real clicks in Chromium. Each result below is
+A second pass by observability maintainer operated the screens by real clicks in Chromium. Each result below is
 recorded against the exact code it ran on. Results count for the merge only once they are re-run on the final head.
 
 ### On `3d314197` (no fixes applied)
@@ -88,7 +88,7 @@ and a server test; re-run below.
 ### Case g re-run with the fix (all twelve fix commits)
 
 Code tree `3f3a923e1d47ceb26c3cd63a49dafb2104b268a4` (`3d314197` plus the twelve fix commits), the same tree as
-delivery_builder's own application of the twelve patches. Operated entirely by clicks, with no API calls.
+delivery maintainer's own application of the twelve patches. Operated entirely by clicks, with no API calls.
 
 | Case | What was clicked | Result |
 | --- | --- | --- |
@@ -134,7 +134,7 @@ Defect found when case 8 was re-clicked on `acbdbf7c`: a phase that locks when t
 inside the same phase carries a customer requirement (here an acknowledgement). After **Submit phase 1** the phase was
 submitted and waiting for the team; the customer saw "Nothing is needed from you right now" with no way to accept the
 requirement, and a staff member's status change was refused because the requirement was not met. Neither side could
-move the order on. The same dead end exists on `main` at `a853de0f` (a probe test by assurance_builder), so it was
+move the order on. The same dead end exists on `main` at `a853de0f` (a probe test by assurance maintainer), so it was
 not introduced by this increment. Fixed here for customer acknowledgements: the phase workspace now reports how many
 acknowledgements the customer can accept (`customerAcknowledgementsPending`), and the customer sees **Read and accept**
 on a submitted or locked phase (`4302201d` server, `435aadbd` client). A customer upload or document requirement on such a status is still not shown
@@ -145,7 +145,7 @@ customer is shown the item; **Waive** exists only on orders without phases).
 
 Code head `435aadbd`, tree `baecb62df426ecddec9d4d0a315b8fa12ae04a7e` (eighteen commits after `3d314197`), rebuilt on the QA
 copy with the same tree. These are the results that count for the merge. Each row says how it was driven; screenshots
-are kept outside the repository under the names given. Engineer-reported (observability_builder).
+are kept outside the repository under the names given. Engineer-reported (observability maintainer).
 
 | Case | What was checked | How it was driven | Screenshot | Result |
 | --- | --- | --- | --- | --- |

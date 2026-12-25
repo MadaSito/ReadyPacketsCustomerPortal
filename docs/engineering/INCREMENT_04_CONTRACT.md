@@ -23,21 +23,21 @@ Owner input (2026-11-21, after upgrading the live server to increment 03), thirt
 conventions). The working rules of `INCREMENT_03_CONTRACT.md` §0 apply unchanged, with these differences:
 
 - Branch `feat/increment-04` is checked out in the shared tree. Nobody switches branches or pushes.
-- `/root` generates `migrations/0003_*.sql` once. Additive only (the live server will be upgraded). If you
-  need something drizzle-kit cannot express (FULLTEXT index), give `/root` the exact statement.
-- Capabilities already added by `/root` (see `shared/capabilities.ts`, block "increment 04").
-- New server modules are mounted by `/root` in `server/trpc/root.ts` and `server/container.ts`; new client
-  features in `client/src/app/registry.ts`. Tell `/root` the export names when the module compiles. Until
+- The lead generates `migrations/0003_*.sql` once. Additive only (the live server will be upgraded). If you
+  need something drizzle-kit cannot express (FULLTEXT index), give the lead the exact statement.
+- Capabilities already added by the lead (see `shared/capabilities.ts`, block "increment 04").
+- New server modules are mounted by the lead in `server/trpc/root.ts` and `server/container.ts`; new client
+  features in `client/src/app/registry.ts`. Tell the lead the export names when the module compiles. Until
   then build and test in your own folder.
 - Raw HTTP routes (API v1, webhook receivers, payment return / webhook routes) are **mounted by
-  http_security_engineer** in `server/http`; the owning module exports an Express router factory and states
+  HTTP security maintainer** in `server/http`; the owning module exports an Express router factory and states
   what it needs (raw body, size limit, auth mode). No module adds its own body parser or CORS rule.
-- Pre-approved dependencies: `mmdb-lib` (MIT, country lookup; http_security_engineer). Everything else: ask.
+- Pre-approved dependencies: `mmdb-lib` (MIT, country lookup; HTTP security maintainer). Everything else: ask.
   No payment SDKs, no cloud SDKs: signed HTTPS through `integrations/egress.ts`.
-- `ffmpeg` is a system package (installer and image add it; portable_ops_engineer). It is never a Node dependency.
-- Reports to `/root`: at most 150 words. Keep messages to other owners short; publish interfaces in `API.md`.
+- `ffmpeg` is a system package (installer and image add it; portable ops maintainer). It is never a Node dependency.
+- Reports to the lead: at most 150 words. Keep messages to other owners short; publish interfaces in `API.md`.
 
-## 1. Decisions (ADRs 0029–0037, written by /root)
+## 1. Decisions (ADRs 0029–0037, written by the lead)
 
 1. **Phases.** A workflow definition may group statuses into ordered phases. When an order leaves a phase the
    phase is locked: its uploads, acknowledgements and customer-editable data become read-only. Staff with
@@ -131,11 +131,11 @@ conventions). The working rules of `INCREMENT_03_CONTRACT.md` §0 apply unchange
 
 ## 2. Work packages
 
-### A. Workflow rules, phase locks, admin order actions — orders_engineer
+### A. Workflow rules, phase locks, admin order actions — orders maintainer
 Server (`server/modules/orders`): extend the workflow definition (draft validation, publish, standard
 workflow untouched by default) with `phases` and per-status `requirements` (decisions 1–2); tables for
 phase-lock state, acknowledgement records and requirement fulfilment; transition guard; unlock procedure;
-`orders.requirements.forOrder` for the client. Ports: ask files_engineer for "files in slot" counts.
+`orders.requirements.forOrder` for the client. Ports: ask files maintainer for "files in slot" counts.
 Client: designer wizard + canvas gain Phases and Requirements steps; order page shows a phase rail, a
 checklist ("what is needed before the next step"), acknowledgement dialog (full text scroll, explicit
 checkbox, typed name optional), lock badges and the staff unlock dialog.
@@ -144,7 +144,7 @@ Item 13: console **New order for a customer** (customer picker → the normal or
 customer's orders to another platform user by e-mail lookup; `orders.access.grant`, step-up, audited,
 both parties notified) reachable from the console Orders list, order page and customer page.
 
-### B. Uploads, audio recording and conversion — files_engineer
+### B. Uploads, audio recording and conversion — files maintainer
 Slot-aware upload (`slotKey`, order, status) with the existing quarantine / classification pipeline;
 client `AudioRecorder` (MediaRecorder with permission prompt explained beforehand, level meter with a text
 alternative, pause / resume, elapsed time announced politely, max duration / size, review before upload,
@@ -153,29 +153,29 @@ full keyboard operation, graceful "recording is not supported in this browser");
 settings (enabled, max minutes, bitrate, keep original). Real `ffmpeg` exists in the sandbox at
 `/usr/bin/ffmpeg`: test against it, and test the "missing binary" path.
 
-### C. Protection: firewall rules, IP lists, geo, rate-limit controls — http_security_engineer
+### C. Protection: firewall rules, IP lists, geo, rate-limit controls — HTTP security maintainer
 New module `server/modules/protection` + hook early in the pipeline (after trusted-proxy resolution,
 before body parsing where possible), decision 4. Rate-limit policies become administrator-tunable within
 safe bounds (floor and ceiling per policy, reset to default), with a view of current blocks and "release".
 Event log table (time, IP, country, rule, action, path, method, user agent, correlation id) with filters
 and export; events also go to the audit / SIEM stream as security events. Client
 `client/src/features/protection`: Overview (mode, counters), Rules, IP lists, Countries, Rate limits,
-Events. Also mounts the raw routes of packages H, I, K. Reviewer for this package: assurance_engineer.
+Events. Also mounts the raw routes of packages H, I, K. Reviewer for this package: assurance maintainer.
 
-### D. Session centre and restrictions — identity_engineer
+### D. Session centre and restrictions — identity maintainer
 Decision 5 in `server/modules/identity` + console pages **Sessions** (live, filters, end) and **Sign-in
 log**; restrictions settings and their enforcement at session creation and on each request; customer
 Security page (password, two-factor, active sessions with "Sign out all others", recent sign-in
 activity) modelled on the previous system. Enforces decision 6 at local sign-in, registration and SSO
 (port from package E). Accepts the referral code at registration (port from package G: validate + attribute).
 
-### E. Customer maintenance mode — jobs_engineer
+### E. Customer maintenance mode — jobs maintainer
 Decision 6: settings + schedule, `maintenance.customerAccess()` port for identity, public status
 endpoint, sign-in banner component (uses `role="status"`, not a modal), console Maintenance page section
 next to the existing drain controls, optional "end customer sessions now" (calls identity), mail template
 "maintenance window" hook, audit.
 
-### F. Knowledge base — engagement_engineer
+### F. Knowledge base — engagement maintainer
 New module `server/modules/knowledge` + `client/src/features/knowledge`. Categories (ordered, nested one
 level), articles (slug, title, summary, sanitised rich body, tags, audience `customers | staff`, state
 `draft | published | archived`, versions with restore, author, reviewed-on date, related articles),
@@ -186,14 +186,14 @@ Console: list with filters, editor with preview, publish / unpublish, reorder. C
 (search first, categories, article page with table of contents and print style), contextual "Related
 articles" widget slot for the support-ticket form.
 
-### G. Referrals — siem_engineer
+### G. Referrals — SIEM maintainer
 New module `server/modules/referrals` + client feature. Decision 8. Console: programme settings form,
 referrals list with filters, review (approve / reject with reason), reward ledger, mark credited / paid,
 export. Customer `/account/referrals`: code, copy code, copy link, share (Web Share API when available),
 e-mail my link (dialog, template from mailTemplates), stat cards (total, pending, approved, reward value),
 history table. Ports: identity (attribute at registration), compliance (`onInvoicePaid` event), jobs (mail).
 
-### H. Inbound API v1, keys, request log, replay — portable_contract_engineer
+### H. Inbound API v1, keys, request log, replay — portable contract maintainer
 New module `server/modules/publicApi`. Decisions 9 and 11. First resource set (read unless noted):
 customers, orders (+ create, + transition where the workflow allows `api` actor), order files metadata,
 invoices, tickets (+ create), knowledge articles, webhook subscriptions. Cursor pagination, consistent
@@ -201,14 +201,14 @@ problem-details errors, correlation id echoed, rate-limit headers. OpenAPI docum
 same Zod schemas. Console: API keys (create → shown once, scopes, expiry, IP list, rotate, revoke, last
 used), API log with filters, request detail, replay.
 
-### I. Webhooks: subscriptions, inbound endpoints, delivery log, re-run — integrations_engineer
+### I. Webhooks: subscriptions, inbound endpoints, delivery log, re-run — integrations maintainer
 In `server/modules/integrations/webhooks/**`. Decisions 10 and 11. Console: Subscriptions (URL must match
 an egress allow-list rule, events, secret shown once / rotate, test delivery, pause), Inbound endpoints,
 Deliveries log (filters: direction, subscription, event, status, time, correlation id, text search),
 detail with attempts, redeliver / reprocess. Publishes events to automations as triggers and subscribes
-to the automation trigger catalogue (ask audit_engineer / engagement_engineer for the catalogue port).
+to the automation trigger catalogue (ask audit maintainer / engagement maintainer for the catalogue port).
 
-### J. Cookie consent and privacy centre — platform_engineer
+### J. Cookie consent and privacy centre — platform maintainer
 Decision 14. Server: consent ledger, policy version, cookie inventory, settings; public endpoints for
 reading the inventory and recording a decision (rate-limited, no session required). Client: banner
 (not a focus trap, does not cover the sign-in form on small screens, reachable first in tab order),
@@ -216,9 +216,9 @@ preference centre dialog, persistent footer link + account "Privacy and cookies"
 choices, download), wiring to the existing analytics loader (`client/src/features/integrations/consent.tsx`):
 PostHog `opt_in_capturing` / `opt_out_capturing` and cookieless until consent; Clarity loaded only after
 consent and told through its consent API; both removed on withdrawal. Console: inventory editor, consent
-statistics, ledger search / export. Coordinate CSP changes with http_security_engineer.
+statistics, ledger search / export. Coordinate CSP changes with HTTP security maintainer.
 
-### K. Payments — compliance_engineer
+### K. Payments — compliance maintainer
 New module `server/modules/payments` + console page. Decision 12. Provider interface
 `{ key; createCheckout(attempt) → { redirectUrl, providerRef }; verifyWebhook(rawBody, headers);
 fetchPayment(ref) }` with Stripe (Checkout Sessions, form-encoded, `Stripe-Signature`) and Square
@@ -229,7 +229,7 @@ reconciliation job for attempts left `redirected`; books the payment in the invo
 (test / live shown clearly), success / cancel paths, currency. Replaces the disabled Stripe scaffold.
 Test with local protocol fakes that verify our request shape and sign webhooks the way the provider does.
 
-### L. Cart and checkout — recovery_ops_engineer
+### L. Cart and checkout — recovery ops maintainer
 New module `server/modules/cart` + `client/src/features/cart`. Decision 13. Add packet + tier from the
 catalogue / order form, cart page (edit, remove, totals, bundle rule explanation), cart badge in the
 shell, checkout review (billing details, policies to accept through compliance), place order →
@@ -237,14 +237,14 @@ redirect (port from K) or "pay by invoice" when provider is `none`; return pages
 confirmation with polling, cancelled → cart restored); abandoned-cart expiry job; console read-only view
 of open carts (`carts.read_all`).
 
-### M. Community forum — audit_engineer
+### M. Community forum — audit maintainer
 New module `server/modules/community` + client feature. Decision 7. Enable switch (`community.manage`),
 categories, topics, replies (flat with quote), display-name profile, reactions (helpful), subscriptions
 with notification through engagement, edit window, reporting, moderation queue (`community.moderate`),
 word filter, new-member posting limits, search, soft delete, per-user suspension. When disabled every
 community route returns not-found and navigation entries disappear.
 
-### N. Navigation, theme control, responsive and shared components — ui_foundation_engineer
+### N. Navigation, theme control, responsive and shared components — UI foundation maintainer
 Decision 16 in `client/src/app/shell` and `client/src/ui`. `NavItem.group` applies to the customer area
 (`undefined` main, `"Support"`, `"Account"`); `NavItem.enabledBy` hook for entries that depend on a
 feature switch (community, referrals, cart). Breadcrumbs on nested pages; command / search entry kept.
@@ -257,7 +257,7 @@ phones; `hover: none` and coarse pointers; print styles for articles, invoices, 
 Owns `scripts/qa/responsive-check.mjs` (headless browser over every route × widths 240, 320, 390, 768,
 1024, 1440, 1920, 2560 × both themes: fails on horizontal overflow, clipped text, tap targets < 24 px).
 
-### O. Accessibility and review — assurance_engineer
+### O. Accessibility and review — assurance maintainer
 §4.2. Owns `client/src/test/a11y.tsx` helper (axe-core is already a dev dependency) and the rule that
 every new page has an axe test in light and dark; `scripts/qa/a11y-check.mjs` (axe in a real browser over
 every route, both themes, zoom 200 % and 400 % reflow at 320 px); a public **Accessibility** page
@@ -266,14 +266,14 @@ checklist in `docs/verification/ACCESSIBILITY.md` (keyboard path, focus order, s
 contrast measurements of both themes' tokens, reduced motion, forms errors, timeouts, media) with results
 per page filled in honestly ("not checked" where not checked). Security reviewer of package C.
 
-### P. Installer, image, CI, operations documents — portable_ops_engineer
+### P. Installer, image, CI, operations documents — portable ops maintainer
 `ffmpeg` in `deploy/` installer, upgrade and Docker image (version reported in health); directory and
 permissions for the MMDB file (`/var/lib/readypackets/geo`), documented download of a free country
 database by the operator; `native-install` upgrade job baseline moved to `89c5cb8`; new env switches in
 `.env.example` and `server/config/env.ts` docs; `docs/operations/UPGRADE.md` section for 0003; admin
 guide chapters collected from owners.
 
-### Q. Security review — http_security_engineer (packages H, I, K, L, G, M, F) and assurance_engineer (C, D, J)
+### Q. Security review — HTTP security maintainer (packages H, I, K, L, G, M, F) and assurance maintainer (C, D, J)
 Written findings in `docs/verification/INCREMENT_04_SECURITY_REVIEW.md`, severity and status; owners fix.
 
 ## 3. Ports (owners publish exact types in their `API.md` on day one)
@@ -290,7 +290,7 @@ Written findings in `docs/verification/INCREMENT_04_SECURITY_REVIEW.md`, severit
 | `protection.clientCountry(req)` | protection | identity (session list, restrictions) |
 | `consent.has(category)` (client) | platform | integrations analytics loader, theme storage |
 | `features.enabled(key)` (client, from one public bootstrap query) | platform | shell navigation |
-| raw route registration | http (http_security_engineer) | publicApi, webhooks, payments |
+| raw route registration | http (HTTP security maintainer) | publicApi, webhooks, payments |
 
 ## 4. Security requirements reviewers will check
 
@@ -315,7 +315,7 @@ Written findings in `docs/verification/INCREMENT_04_SECURITY_REVIEW.md`, severit
   of API calls, enumeration of referral codes / API key prefixes — each has a test.
 - Everything ships disabled or in detect mode and is audited when switched on.
 
-### 4.2 Accessibility requirements (WCAG 2.2 AA; every owner, checked by assurance_engineer)
+### 4.2 Accessibility requirements (WCAG 2.2 AA; every owner, checked by assurance maintainer)
 
 - Semantic landmarks and one `h1` per page; headings in order; page title set; focus moved to the main
   heading on navigation (existing `RouteFocus`).
@@ -350,4 +350,4 @@ Written findings in `docs/verification/INCREMENT_04_SECURITY_REVIEW.md`, severit
    what is not verified), an administrator-guide section and a customer-help article draft (Markdown) in
    your module folder.
 5. Works at 320 px and in dark mode; no text in colour only; every control has an accessible name.
-6. Report to `/root`: done / commits / not done / needs — at most 150 words. Then schema final → `/root`.
+6. Report to the lead: done / commits / not done / needs — at most 150 words. Then schema final → the lead.

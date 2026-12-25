@@ -1,8 +1,8 @@
 # Increment 26 — Order Workflow Clean-up Contract (Revision 2.5)
 
 - **Branch:** `feat/increment-26-workflow-cleanup` (cut from `main` `7580adb5`, merged `485a29a1`)
-- **Owners:** `client_builder` (contract + designer/customer screens) · `observability_builder` (server, storage/folders, transfer, SIEM/audit)
-- **Status:** Revision 2.5 — incorporates lead review (`1`–`12`) and `mfa_security_reviewer` findings (`L-26a`–`L-26k`, `N-26a`–`N-26z`).
+- **Owners:** Client maintainer (contract + designer/customer screens) · observability maintainer (server, storage/folders, transfer, SIEM/audit)
+- **Status:** Revision 2.5 — incorporates lead review (`1`–`12`) and security reviewer findings (`L-26a`–`L-26k`, `N-26a`–`N-26z`).
 - **Database migration required:** **Yes — one additive migration** for W4 (`order_questions`), numbered **`0022_increment_26.sql`** (following `0021_increment_24.sql` from `main`).
 
 ---
@@ -146,7 +146,7 @@ Both owner candidates are enlarged (`client/src/ui/phases/AcknowledgementSection
     (In MySQL/InnoDB, multiple `NULL` values in `template_key` do not collide, so ad-hoc staff questions with `template_key = NULL` are unaffected.)
 - **Downgrade behaviour:** Fully additive. An older release ignores the new `template_key` column, and `questions.ts:80` already uses `leftJoin(askActor, eq(questions.askedByUserId, askActor.id))`, reading rows with `asked_by_user_id = NULL` cleanly (`askedByPublicId: null`).
 - **Increment 24 portable column lists:** Verified on `origin/feat/increment-24-portable-selection-config` and `server/modules/portable/API.md:61` that `phase-workspace` (`order_questions`, `order_question_answers`, `order_stage_progress`, etc.) is excluded from portable export; no Increment 24 column-list change is required.
-- **Increment 25 factory-reset manifest:** Verified on `origin/feat/increment-25-factory-reset` (`server/modules/factoryReset/manifest.ts:162,306`) that `order_questions` is already in `class: "REMOVE"` and no new table is added. Making `asked_by_user_id` nullable does not change deletion order (`order_question_answers` → `order_questions` → `orders`); `assurance_builder` confirms when this lands after increment 25.
+- **Increment 25 factory-reset manifest:** Verified on `origin/feat/increment-25-factory-reset` (`server/modules/factoryReset/manifest.ts:162,306`) that `order_questions` is already in `class: "REMOVE"` and no new table is added. Making `asked_by_user_id` nullable does not change deletion order (`order_question_answers` → `order_questions` → `orders`); assurance maintainer confirms when this lands after increment 25.
 
 ### Runtime application, idempotency, caps, atomicity, and consumers
 

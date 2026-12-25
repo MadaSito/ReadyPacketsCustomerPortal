@@ -326,7 +326,7 @@ These flows have not yet been checked in real browsers or on physical devices.
 
 ## What's new (increment 12): the welcome screens
 
-<!-- platform_engineer; customer wording from ui_foundation_engineer (d6b8058, eb80049) and compliance_engineer (2649b64). -->
+<!-- Customer wording from UI foundation maintainer (d6b8058, eb80049) and compliance maintainer (2649b64). -->
 
 The first time you sign in, we may show you a few welcome screens before you reach the portal. If you already use two-step verification, they start right after you sign in. The top of each screen shows the title, for example "Welcome to ReadyPackets", and "Step n of m".
 
@@ -344,7 +344,7 @@ The first time you sign in, we may show you a few welcome screens before you rea
 
 ## What's new (increment 10)
 
-<!-- platform_engineer; customer wording confirmed by engagement_engineer (4496e6a). -->
+<!-- Customer wording confirmed by engagement maintainer (4496e6a). -->
 
 - **Status colours.** Order statuses can now have their own colour. The status name and its icon are always shown too, so you never need to tell statuses apart by colour alone.
 - **Accepting a policy before you submit a phase.** Some phases ask you to read and accept one of our policies, a note, or both, before **Submit**.

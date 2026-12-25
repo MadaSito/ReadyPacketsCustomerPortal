@@ -1,6 +1,6 @@
 # SharePoint module API (increment 03)
 
-Owner: portable_contract_engineer. Ships disabled. Tested against local fakes only (see VERIFICATION.md).
+Owner: portable contract maintainer. Ships disabled. Tested against local fakes only (see VERIFICATION.md).
 
 ## Storage adapters
 `init()` registers `sharepoint` (purposes `order_files`, `backups`, `order_data`) and `onedrive` (`order_files`, `backups`) with `services.storageConnections.registerAdapter`, backed by `server/modules/storage/adapters/graphDrive*.ts`.

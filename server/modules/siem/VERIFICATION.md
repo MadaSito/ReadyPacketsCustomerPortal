@@ -3,7 +3,7 @@
 ## 1. Scope & Ownership Summary
 
 - **Owned & Implemented here:** `server/modules/siem/**` (`types.ts`, `schema.ts`, `settings.ts`, `catalogue.ts`, `projection.ts`, `rfc5424.ts`, `formats.ts`, `transport.ts`, `validation.ts`, `router.ts`, `index.ts`, `testPki.ts`, `rfc5424.test.ts`, `siem.test.ts`, `API.md`, `VERIFICATION.md`), `tests/integration/siem-forwarding.test.ts`, + `siem.read` capability registration in `shared/capabilities.ts`.
-- **Client UI ownership:** `client/src/features/siem/**` (`/admin/siem`) was reassigned by `/root` to `portable_ops_engineer` and integrated against `server/modules/siem/API.md` & `router.ts`.
+- **Client UI ownership:** `client/src/features/siem/**` (`/admin/siem`) was reassigned by the lead to portable ops maintainer and integrated against `server/modules/siem/API.md` & `router.ts`.
 
 ---
 
