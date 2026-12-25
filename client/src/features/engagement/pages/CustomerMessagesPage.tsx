@@ -132,7 +132,7 @@ export default function CustomerMessagesPage() {
               <div className="flex min-w-0 flex-col gap-0.5">
                 <Link
                   href={`/orders/${row.orderPublicId}/messages`}
-                  className="font-semibold text-action underline-offset-2 hover:underline"
+                  className="inline-flex min-h-11 items-center font-semibold text-action underline-offset-2 hover:underline"
                 >
                   {row.orderReference}
                 </Link>

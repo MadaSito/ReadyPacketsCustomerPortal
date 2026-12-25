@@ -92,7 +92,7 @@ export function Breadcrumbs({ items, className }: { items: readonly Crumb[]; cla
           return (
             <li key={`${crumb.label}-${index}`} className="inline-flex min-w-0 items-center gap-1">
               {crumb.href && !last ? (
-                <Link href={crumb.href} className="truncate rounded underline-offset-2 hover:text-ink hover:underline">
+                <Link href={crumb.href} className="inline-flex min-h-11 items-center truncate rounded px-1 underline-offset-2 hover:text-ink hover:underline">
                   {crumb.label}
                 </Link>
               ) : (

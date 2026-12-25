@@ -132,7 +132,7 @@ export default function OrdersListPage() {
               primary: true,
               cell: (order) => (
                 <span className="flex min-w-0 flex-col">
-                  <Link href={`/orders/${order.publicId}`} className="font-semibold break-words text-action underline-offset-2 hover:underline">
+                  <Link href={`/orders/${order.publicId}`} className="inline-flex min-h-11 items-center font-semibold break-words text-action underline-offset-2 hover:underline">
                     {order.projectName}
                   </Link>
                   <span className="text-sm break-words text-muted">{order.reference}</span>

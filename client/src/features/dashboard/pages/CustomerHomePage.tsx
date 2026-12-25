@@ -245,7 +245,7 @@ function CustomerDashboardContent({
                       <div className="min-w-0 flex-1">
                         <Link
                           href={`/orders/${order.publicId}`}
-                          className="font-semibold break-words text-action underline-offset-2 hover:underline"
+                          className="inline-flex min-h-11 items-center font-semibold break-words text-action underline-offset-2 hover:underline"
                         >
                           {order.projectName}
                         </Link>
@@ -299,7 +299,7 @@ function CustomerDashboardContent({
                 <div className="min-w-0">
                   <Link
                     href={`/orders/${upNext.publicId}`}
-                    className="font-semibold break-words text-ink underline-offset-2 hover:text-action hover:underline"
+                    className="inline-flex min-h-11 items-center font-semibold break-words text-ink underline-offset-2 hover:text-action hover:underline"
                   >
                     {upNext.projectName}
                   </Link>

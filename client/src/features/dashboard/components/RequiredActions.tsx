@@ -58,7 +58,7 @@ export function RequiredActions() {
                   <h3 className="font-semibold text-ink">{a.title}</h3>
                   <p className="mt-1 text-sm text-body">{a.body}</p>
                 </div>
-                <Button asChild variant="secondary" size="sm" className="self-start">
+                <Button asChild variant="secondary" size="sm" className="min-h-11 self-start">
                   <Link href={a.href}>{a.cta}</Link>
                 </Button>
               </Card>
