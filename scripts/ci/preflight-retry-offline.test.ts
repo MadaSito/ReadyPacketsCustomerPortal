@@ -46,7 +46,7 @@ function inputs(failed: FailedJob[]) {
   const dir = mkdtempSync(join(tmpdir(), "offline-inputs-"));
   dirs.push(dir);
   const repo = { full_name: REPO };
-  const run = { run_attempt: 1, actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
+  const run = { run_attempt: 1, name: "native-install", path: ".github/workflows/native-install.yml", actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
   const jobs = failed.map(({ id, preflight }) => ({
     id,
     name: `upgrade ${id}`,
@@ -61,6 +61,50 @@ function inputs(failed: FailedJob[]) {
   writeFileSync(join(dir, "run.json"), JSON.stringify(run));
   writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: jobs.length, jobs }));
   for (const { id, log } of failed) if (log !== undefined) writeFileSync(join(dir, `job-${id}.log`), log);
+  return dir;
+}
+
+const containerLog = load("scripts/ci/fixtures/container-preflight-refusal-log-raw.txt");
+type ApiJob = { id: number; name: string; conclusion: string; run_attempt: number; steps: { number: number; name: string; conclusion: string }[] };
+/** The compose stack job of container.yml: refused at the pre-flight step, or failed in the end-to-end checks. */
+function stackJob(id: number, how: "refusal" | "end-to-end"): ApiJob {
+  const refused = how === "refusal";
+  const names: [number, string, string][] = [
+    [1, "Set up job", "success"],
+    [2, "Run actions/checkout@v7", "success"],
+    [3, "Shell scripts (ShellCheck)", "success"],
+    [4, "Compose file is valid", "success"],
+    [5, "Ports 80 and 443 are free on the runner", refused ? "failure" : "success"],
+    [6, "Set up the stack exactly as an operator would (self-signed certificate for localhost)", refused ? "skipped" : "success"],
+    [7, "End-to-end checks", refused ? "skipped" : "failure"],
+    [8, "Image contents", "skipped"],
+    [9, "Container logs (on failure)", "success"],
+    [10, "Remove the stack", "success"],
+    [20, "Post Run actions/checkout@v7", "success"],
+    [21, "Complete job", "success"],
+  ];
+  const steps = names.map(([number, name, conclusion]) => ({ number, name, conclusion }));
+  return { id, name: "compose stack (build, start, verify, restart)", conclusion: "failure", run_attempt: 1, steps };
+}
+function dockerInstallJob(id: number): ApiJob {
+  const steps = [
+    [1, "Set up job", "success"],
+    [2, "Run actions/checkout@v7", "success"],
+    [3, "install-vps.sh installs Docker from the signed repository on a clean system", "failure"],
+    [6, "Post Run actions/checkout@v7", "success"],
+    [7, "Complete job", "success"],
+  ].map(([number, name, conclusion]) => ({ number: number as number, name: name as string, conclusion: conclusion as string }));
+  return { id, name: "Docker install path (debian:12)", conclusion: "failure", run_attempt: 1, steps };
+}
+/** Inputs for a container run, as they would be fetched by hand. */
+function containerInputs(jobs: ApiJob[], logsById: Record<number, string>) {
+  const dir = mkdtempSync(join(tmpdir(), "offline-inputs-"));
+  dirs.push(dir);
+  const repo = { full_name: REPO };
+  const run = { run_attempt: 1, name: "container", path: ".github/workflows/container.yml", actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: jobs.length, jobs }));
+  for (const [id, log] of Object.entries(logsById)) writeFileSync(join(dir, `job-${id}.log`), log);
   return dir;
 }
 
@@ -183,6 +227,34 @@ describe("pre-flight retry step, run offline", () => {
       else process.env.BASH_ENV = saved;
     }
     expect(existsSync(join(dir, "sourced"))).toBe(false);
+  });
+
+  it("container refusal (raw log of the compose stack job): re-run of the failed jobs; the POST is recorded and not served (N-P49)", () => {
+    const out = offline(containerInputs([stackJob(70, "refusal")], { 70: containerLog }));
+    expect(lastLine(out.decision)).toBe("rerun=failed-jobs");
+    expect(out.calls).toEqual([
+      `served gh api repos/${REPO}/actions/runs/7`,
+      `served gh api repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`,
+      `served gh api --allow-escape-sequences repos/${REPO}/actions/jobs/70/logs`,
+      `denied gh api -X POST repos/${REPO}/actions/runs/7/rerun-failed-jobs --silent`,
+    ]);
+    expect(out.status).toBe(1);
+    expect(out.summary).not.toContain(MARKER);
+  });
+
+  it("container end-to-end failure: rerun=none, nothing posted (N-P49)", () => {
+    const out = offline(containerInputs([stackJob(71, "end-to-end")], { 71: containerLog }));
+    expect(out.status).toBe(0);
+    expect(lastLine(out.decision)).toBe("rerun=none");
+    expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
+  });
+
+  it("container docker-install failure, even with the refusal log: rerun=none, nothing posted (N-P49)", () => {
+    const out = offline(containerInputs([dockerInstallJob(72)], { 72: containerLog }));
+    expect(out.status).toBe(0);
+    expect(lastLine(out.decision)).toBe("rerun=none");
+    expect(out.decision).toContain("not a job this workflow re-runs");
+    expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
   });
 
   it("refuses to run when the step cannot be found", () => {

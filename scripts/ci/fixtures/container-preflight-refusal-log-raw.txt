@@ -1,0 +1,24 @@
+﻿2026-12-25T06:24:55.3418583Z Current runner version: '2.338.2'
+2026-12-25T06:24:55.9199647Z Complete job name: compose stack (build, start, verify, restart)
+2026-12-25T06:25:00.5972138Z ##[group]Run sudo bash scripts/ci/runner-port-check.sh 80 443
+2026-12-25T06:25:00.5972662Z [36;1msudo bash scripts/ci/runner-port-check.sh 80 443[0m
+2026-12-25T06:25:00.6000908Z shell: /usr/bin/bash -e {0}
+2026-12-25T06:25:00.6001304Z ##[endgroup]
+2026-12-25T06:25:00.7004455Z runner not usable: a runner-owned process (outbound-proxy) listens on <loopback>:443; re-run this job
+2026-12-25T06:25:00.7115169Z LISTEN 0      4096         <any>:22  <peer> users:(("systemd",pid=1,fd=100))
+2026-12-25T06:25:00.7116715Z LISTEN 0      4096   <loopback>%lo:53  <peer> users:(("systemd-resolve",pid=1001,fd=15))
+2026-12-25T06:25:00.7117300Z LISTEN 0      4096      <loopback>:53  <peer> users:(("systemd-resolve",pid=1001,fd=17))
+2026-12-25T06:25:00.7117915Z LISTEN 0      4096       <loopback>:443 <peer> users:(("outbound-proxy",pid=1000,fd=4))
+2026-12-25T06:25:00.7125540Z LISTEN 0      4096            <any6>:22    <peer> users:(("systemd",pid=1,fd=101))
+2026-12-25T06:25:00.7126570Z RP-PREFLIGHT-REFUSED exit=75
+2026-12-25T06:25:00.7145617Z ##[error]Process completed with exit code 75.
+2026-12-25T06:25:00.7216233Z ##[group]Run sudo docker compose --project-directory deploy/docker --file deploy/docker/compose.yaml \
+2026-12-25T06:25:00.7217077Z [36;1msudo docker compose --project-directory deploy/docker --file deploy/docker/compose.yaml \[0m
+2026-12-25T06:25:00.7218783Z [36;1m  --env-file deploy/docker/.env logs --no-color --tail=300 || true[0m
+2026-12-25T06:25:00.7991117Z couldn't find env file: <workspace>/deploy/docker/.env
+2026-12-25T06:25:00.8732874Z couldn't find env file: <workspace>/deploy/docker/.env
+2026-12-25T06:25:00.8798275Z ##[group]Run sudo bash deploy/docker/rp-docker.sh destroy --confirm localhost || true
+2026-12-25T06:25:00.8798949Z [36;1msudo bash deploy/docker/rp-docker.sh destroy --confirm localhost || true[0m
+2026-12-25T06:25:01.2599697Z ReadyPackets: the stack has not been set up yet. Run: rp-docker.sh up --domain <host>
+2026-12-25T06:25:01.2733276Z Post job cleanup.
+2026-12-25T06:25:01.4802211Z Cleaning up orphan processes
