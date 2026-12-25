@@ -80,15 +80,15 @@ function transitionForwardMeta(transition: Transition | null): { forward: boolea
   return { forward, forwardWording };
 }
 
-export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false, stageNumber = 1, decisionMessage = null, overviewFiles, allFilesHref, onSeeAllFiles }: {
+export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNextPhase = false, stageLabel, decisionMessage = null, overviewFiles, allFilesHref, onSeeAllFiles }: {
   orderId: string;
   /** What the order waits for when the customer has nothing to do (payment, team, delivered, canceled …). */
   waitingKind: WaitingKind;
   waitingAction?: ReactNode;
   /** True when another phase follows the current one (R1/S3: fallback says "Continue to the next phase", never "Finish order"). */
   hasNextPhase?: boolean;
-  /** 1-based number of the current derived phase (R1/S2: "Submit phase N"). */
-  stageNumber?: number;
+  /** Server-owned customer label of the current derived phase (O3 / N-28t: "Submit <stageLabel>"). */
+  stageLabel?: string;
   /** Optional plain-text message replacing the default status_action body (R15/R30). */
   decisionMessage?: string | null;
   /** Files for the phase shown inside the "Your decision is needed" notice (R13). */
@@ -182,7 +182,7 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
   const open = openRequirements(steps);
   const reviewStep = steps[steps.length - 1];
   const forwardMeta = transitionForwardMeta(finish);
-  const finalLabel = derivedPhaseActionLabel(finish?.actionLabel, hasNextPhase, stageNumber, forwardMeta);
+  const finalLabel = derivedPhaseActionLabel(finish?.actionLabel, hasNextPhase, stageLabel ?? "this phase", forwardMeta);
   const finalHint = derivedPhaseActionHint(forwardMeta);
   const changed = async () => {
     await Promise.all([

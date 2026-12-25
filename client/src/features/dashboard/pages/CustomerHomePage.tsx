@@ -421,9 +421,10 @@ function CustomerDashboardContent({
 }
 
 export default function CustomerHomePage() {
-  const { me } = useSession();
+  const { me, view } = useSession();
   const user = me?.user;
   const staffViewer = useIsStaffViewer();
+  const isCustomerViewer = view.status === "full" && !staffViewer;
   const firstName = user?.greetingName?.trim() || user?.name.trim().split(/\s+/)[0];
   // Retain banner/policy widgets (e.g. compliance-required-policies) while replacing the old orders/engagement cards.
   const bannerWidgets = user
@@ -439,7 +440,7 @@ export default function CustomerHomePage() {
           <WidgetGrid widgets={bannerWidgets} />
         </div>
       ) : null}
-      <CustomerDashboardContent staffViewer={staffViewer} isCustomerViewer={Boolean(user) && !staffViewer} />
+      <CustomerDashboardContent staffViewer={staffViewer} isCustomerViewer={isCustomerViewer} />
     </div>
   );
 }

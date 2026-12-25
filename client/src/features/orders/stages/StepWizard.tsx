@@ -143,6 +143,7 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
                     onClick={final.run}
                     loading={final.busy}
                     disabled={Boolean(reason)}
+                    className="h-auto min-h-11 max-w-full whitespace-normal break-words text-center"
                     aria-describedby={[reason ? reasonId : null, final.hint ? finalHintId : null].filter(Boolean).join(" ") || undefined}
                   >
                     {final.label}

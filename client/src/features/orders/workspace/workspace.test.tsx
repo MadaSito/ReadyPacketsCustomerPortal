@@ -1,0 +1,444 @@
+import { screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Route } from "wouter";
+import type * as trpcModule from "@/lib/trpc";
+import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
+import OrderDetailPage from "../pages/OrderDetailPage";
+import {
+  derivedPhaseActionHint,
+  derivedPhaseActionLabel,
+  finalPhaseAction,
+  openPhaseLabel,
+  type WizardWorkspace,
+} from "../stages/wizardModel";
+import { PhaseWizard } from "../stages/PhaseWizard";
+import { PROJECT_TEAM_ALLOWED_PROPS, ProjectTeamCard } from "./ProjectTeamCard";
+
+const { handlers, calls } = vi.hoisted(() => ({
+  handlers: new Map<string, (input: unknown) => unknown>(),
+  calls: [] as { path: string; input: unknown }[],
+}));
+
+function proxy(path: string[]): unknown {
+  const key = path.join(".");
+  const run = async (input: unknown) => {
+    calls.push({ path: key, input });
+    const handler = handlers.get(key);
+    if (!handler) throw new Error(`no handler for ${key}`);
+    return handler(input);
+  };
+  const api = {
+    queryOptions: (input: unknown, opts: Record<string, unknown> = {}) => ({ queryKey: [key, input], queryFn: () => run(input), ...opts }),
+    infiniteQueryOptions: (input: unknown, opts: Record<string, unknown> = {}) => ({
+      queryKey: [key, input, "infinite"],
+      queryFn: ({ pageParam }: { pageParam: unknown }) => run({ ...(input as object), cursor: pageParam ?? undefined }),
+      initialPageParam: null,
+      ...opts,
+    }),
+    mutationOptions: (opts: Record<string, unknown> = {}) => ({ mutationFn: run, ...opts }),
+    queryKey: (input?: unknown) => (input === undefined ? [key] : [key, input]),
+    pathKey: () => [key],
+  };
+  return new Proxy(api, { get: (target, prop: string) => (prop in target ? target[prop as keyof typeof api] : proxy([...path, prop])) });
+}
+
+vi.mock("@/lib/trpc", async (original) => ({
+  ...(await original<typeof trpcModule>()),
+  useTRPC: () => proxy([]),
+  useTRPCClient: () => proxy([]),
+}));
+
+const ORDER_ID = "01JTESTORDER00000000000099";
+const now = "2026-12-25T10:00:00.000Z";
+
+function baseOrder(overrides: Record<string, unknown> = {}) {
+  return {
+    publicId: ORDER_ID,
+    reference: "RP-2026-000099",
+    projectName: "Synthetic Workspace Order",
+    statusKey: "in_progress",
+    statusLabel: "In progress",
+    statusTone: "info" as const,
+    statusColor: "teal",
+    statusCategory: "active",
+    lockState: "none",
+    version: 2,
+    accessRole: "owner",
+    canShare: true,
+    canAddPackets: false,
+    origin: "portal",
+    createdAt: now,
+    submittedAt: now,
+    updatedAt: now,
+    currency: "USD",
+    subtotalMinor: 10000,
+    discountMinor: 0,
+    discountLabel: null,
+    totalMinor: 10000,
+    customerOrderAction: "continue" as const,
+    lineItems: [
+      {
+        publicId: "01JITEM000000000000000001",
+        name: "Synthetic Packet",
+        description: "Test packet",
+        quantity: 1,
+        unitPriceMinor: 10000,
+        lineTotalMinor: 10000,
+        currency: "USD",
+        tier: null,
+        outcome: null,
+        timeline: null,
+        deliverables: [],
+      },
+    ],
+    transitions: [],
+    notes: [],
+    history: [],
+    group: null,
+    console: null,
+    ...overrides,
+  };
+}
+
+function makeWorkspace(overrides: Partial<WizardWorkspace> = {}): WizardWorkspace {
+  return {
+    orderId: ORDER_ID,
+    derived: false,
+    workflowVersionId: "wf_1",
+    progress: { percent: 50, canceled: false, currentIndex: 1, total: 2, currentLabel: "Phase 1 intake" },
+    currentStageKey: "intake",
+    next: { number: 2, label: "Team Review", opensImmediately: false },
+    customerAcknowledgementsPending: 0,
+    stages: [
+      {
+        key: "done_phase",
+        index: 0,
+        customerLabel: "Initial Setup",
+        state: "accepted",
+        completed: true,
+        viewable: true,
+        waitingOn: null,
+        decisionMessage: null,
+        futureReason: null,
+        canNext: false,
+        canSubmit: false,
+        progression: "submit_lock",
+        contentMarkdown: null,
+        actions: { answerQuestions: false, uploadDocuments: false, uploadAudio: false, teamFileReview: false },
+        acknowledgement: { policy: "none", source: "none", message: null, textSha256: null, policyDocument: null, evidence: null },
+      },
+      {
+        key: "intake",
+        index: 1,
+        customerLabel: "Phase 1 intake",
+        state: "open",
+        completed: false,
+        viewable: true,
+        waitingOn: null,
+        decisionMessage: null,
+        futureReason: null,
+        canNext: false,
+        canSubmit: true,
+        progression: "submit_lock",
+        contentMarkdown: null,
+        actions: { answerQuestions: false, uploadDocuments: false, uploadAudio: false, teamFileReview: false },
+        acknowledgement: { policy: "none", source: "none", message: null, textSha256: null, policyDocument: null, evidence: null },
+      },
+    ],
+    ...overrides,
+  } as unknown as WizardWorkspace;
+}
+
+describe("Increment 28 Slice 3 — phase-name action wording (O3, N-28t, N-28u, N-28v)", () => {
+  it("covers every row of §3.1 item 5 for 'Phase 1 intake' at index 1 with zero /phase 2/i text", () => {
+    const label = "Phase 1 intake";
+
+    // Last phase (next === null)
+    const last = finalPhaseAction(label, null);
+    expect(last).toEqual({ label: "Submit Phase 1 intake", hint: "This completes your order." });
+
+    // Next opens immediately, !canSubmit
+    const immContinue = finalPhaseAction(label, { number: 2, label: "Team Review", opensImmediately: true }, { canSubmit: false });
+    expect(immContinue).toEqual({ label: "Continue to the next phase", hint: null });
+
+    // Next opens immediately, canSubmit: true
+    const immSubmit = finalPhaseAction(label, { number: 2, label: "Team Review", opensImmediately: true }, { canSubmit: true });
+    expect(immSubmit).toEqual({ label: "Submit Phase 1 intake", hint: null });
+
+    // Next opens after team review with workspace.next.label
+    const reviewWithLabel = finalPhaseAction(label, { number: 2, label: "Team Review", opensImmediately: false }, { canSubmit: true });
+    expect(reviewWithLabel).toEqual({
+      label: "Submit Phase 1 intake",
+      hint: "Team Review opens after our team has reviewed this phase.",
+    });
+
+    // Next opens after team review with blank workspace.next.label fallback
+    const reviewBlankLabel = finalPhaseAction(label, { number: 2, label: "   ", opensImmediately: false }, { canSubmit: true });
+    expect(reviewBlankLabel).toEqual({
+      label: "Submit Phase 1 intake",
+      hint: "The next phase opens after our team has reviewed this phase.",
+    });
+
+    // Derived format 1/2 forward cases
+    expect(derivedPhaseActionLabel("Finish order", true, label, { forward: true, forwardWording: "continue" })).toBe("Continue to the next phase");
+    expect(derivedPhaseActionLabel("Finish order", true, label, { forward: true, forwardWording: "submit" })).toBe("Submit Phase 1 intake");
+    expect(derivedPhaseActionLabel("Finish order", false, label, { forward: true, forwardWording: "complete" })).toBe("Submit Phase 1 intake");
+    expect(derivedPhaseActionHint({ forward: true, forwardWording: "complete" })).toBe("This completes your order.");
+
+    // Derived !forward with and without admin-written label
+    expect(derivedPhaseActionLabel("Send to reviewer", true, label)).toBe("Send to reviewer");
+    expect(derivedPhaseActionLabel(null, true, label)).toBe("Continue to the next phase");
+    expect(derivedPhaseActionLabel(null, false, label)).toBe("Submit Phase 1 intake");
+
+    // openPhaseLabel (N-28v): fixed verb + current phase's customerLabel
+    expect(openPhaseLabel(label)).toBe("Open Phase 1 intake");
+
+    // Zero /phase 2/i anywhere
+    const allStrings = [
+      last.label, last.hint ?? "",
+      immContinue.label, immSubmit.label,
+      reviewWithLabel.label, reviewWithLabel.hint ?? "",
+      reviewBlankLabel.label, reviewBlankLabel.hint ?? "",
+      openPhaseLabel(label),
+    ];
+    for (const text of allStrings) {
+      expect(text).not.toMatch(/phase 2/i);
+    }
+  });
+
+  it("N-28u & N-28v: wraps an 80-character phase name across buttons and dialog title at 320px without truncation", async () => {
+    const longPhaseName = "Comprehensive Compliance Intake Documentation Verification And Submission Review";
+    expect(longPhaseName.length).toBeGreaterThanOrEqual(80);
+    const base = makeWorkspace();
+    const ws: WizardWorkspace = {
+      ...base,
+      stages: [
+        { ...base.stages[0]!, key: "done_phase", customerLabel: "Initial Setup" },
+        { ...base.stages[1]!, key: "intake", customerLabel: longPhaseName },
+      ],
+    };
+    const user = userEvent.setup();
+    renderUi(
+      <div style={{ width: "320px" }}>
+        <PhaseWizard
+          workspace={ws}
+          busy={false}
+          error={null}
+          onNext={async () => undefined}
+          onSubmit={async () => undefined}
+          renderAction={() => null}
+        />
+      </div>,
+    );
+
+    const submitBtn = screen.getByRole("button", { name: `Submit ${longPhaseName}` });
+    expect(submitBtn.className).toContain("min-h-11");
+    expect(submitBtn.className).toContain("whitespace-normal");
+    expect(submitBtn.className).toContain("break-words");
+    expect(submitBtn.className).not.toContain("truncate");
+
+    // Confirmation dialog exposes full text as accessible name
+    await user.click(submitBtn);
+    const dialog = await screen.findByRole("dialog", { name: `Submit ${longPhaseName}?` });
+    const confirmBtn = within(dialog).getByRole("button", { name: `Submit ${longPhaseName}` });
+    expect(confirmBtn.className).toContain("min-h-11");
+    expect(confirmBtn.className).toContain("whitespace-normal");
+    expect(confirmBtn.className).toContain("break-words");
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    // N-28v: viewing the completed phase shows "Open <currentStage.customerLabel>", NOT the viewed phase name.
+    await user.click(screen.getByRole("button", { name: /Initial Setup/i }));
+    const openCurrentBtn = await screen.findByRole("button", { name: `Open ${longPhaseName}` });
+    expect(openCurrentBtn.className).toContain("min-h-11");
+    expect(openCurrentBtn.className).toContain("whitespace-normal");
+    expect(openCurrentBtn.className).toContain("break-words");
+    expect(openCurrentBtn.textContent).not.toMatch(/Initial Setup|phase 2/i);
+  });
+});
+
+describe("Increment 28 Slice 3 — ProjectTeamCard strict zero-staff-PII (§7.2)", () => {
+  it("accepts only the 4 allowlisted props and renders public support text as inert plain text", async () => {
+    expect([...PROJECT_TEAM_ALLOWED_PROPS].sort()).toEqual([
+      "accessRole",
+      "orderPublicId",
+      "orderReference",
+      "supportText",
+    ]);
+
+    // Compile-time guard: passing a 5th prop must be rejected by TypeScript.
+    const compileCheck = () => (
+      <ProjectTeamCard
+        orderPublicId={ORDER_ID}
+        orderReference="RP-2026-000099"
+        accessRole="owner"
+        supportText="Call desk <img src=x onerror=alert(1)>"
+        // @ts-expect-error §7.2: 5th prop (staff PII) must fail typecheck
+        coordinatorEmail="staff@example.test"
+      />
+    );
+    expect(typeof compileCheck).toBe("function");
+
+    const { container } = renderUi(
+      <ProjectTeamCard
+        orderPublicId={ORDER_ID}
+        orderReference="RP-2026-000099"
+        accessRole="owner"
+        supportText="Support hours 9-5 <script>alert(1)</script>"
+      />,
+    );
+
+    expect(screen.getByRole("heading", { name: "ReadyPackets team" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Message team" })).toHaveAttribute("href", `/orders/${ORDER_ID}/messages`);
+    expect(screen.getByRole("link", { name: "Open a support ticket" })).toHaveAttribute("href", "/support/new");
+    expect(screen.getByText("Support hours 9-5 <script>alert(1)</script>")).toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
+    expect(screen.getByText("RP-2026-000099")).toBeInTheDocument();
+    await expectNoAxeViolations(container);
+  });
+});
+
+describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-28e, N-28w)", () => {
+  beforeEach(() => {
+    handlers.clear();
+    calls.length = 0;
+  });
+
+  const renderWorkspace = (path: string) =>
+    renderUi(
+      <>
+        <Route path="/orders/:orderId">
+          <OrderDetailPage />
+        </Route>
+        <Route path="/orders/:orderId/:tab">
+          <OrderDetailPage />
+        </Route>
+      </>,
+      {
+        path,
+        api: fakeAuthApi({
+          presentation: async () => ({
+            slides: [],
+            slideshow: { autoAdvance: false, intervalSeconds: 8 },
+            supportText: "Mon-Fri 9am-5pm EST",
+            announcement: null,
+            preview: false,
+          }),
+        }),
+      },
+    );
+
+  it("renders 6 always-visible tabs, E4 mobile shortcuts, E5 single lifted workspace query, N-28c unknown-tab fallback, and passes axe", async () => {
+    handlers.set("orders.get", () => baseOrder());
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
+    handlers.set("orders.requirements.forOrder", () => ({
+      uploads: [],
+      acknowledgements: [],
+      approvals: [],
+      tasks: [],
+      locked: false,
+    }));
+    handlers.set("files.list", () => ({ items: [], nextCursor: null, policy: { maxBytes: 1000, allowedExtensions: [] }, slots: [] }));
+
+    const user = userEvent.setup();
+    const { container } = renderWorkspace(`/orders/${ORDER_ID}/bogus_tab_probe`);
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" })).toBeInTheDocument();
+    // Wait for lifted orders.stages.workspace to settle.
+    expect(await screen.findByText("Action needed")).toBeInTheDocument();
+    // N-28c: unknown :tab falls back silently to Overview and is never reflected.
+    expect(container.textContent).not.toContain("bogus_tab_probe");
+
+    // 6 always-visible tabs (no "Order details" toggle button).
+    expect(screen.queryByRole("button", { name: "Order details" })).not.toBeInTheDocument();
+    const tablist = screen.getByRole("tablist", { name: "Order sections" });
+    const tabNames = within(tablist).getAllByRole("tab").map((el) => el.textContent?.trim());
+    expect(tabNames).toEqual([
+      "Overview",
+      "Your tasksAction needed",
+      "Files",
+      "Messages",
+      "Questions & answers",
+      "Activity",
+    ]);
+
+    // E4: compact mobile shortcuts row directly below tabs.
+    const mobileShortcuts = screen.getByRole("navigation", { name: "Order billing and sharing" });
+    expect(within(mobileShortcuts).getByRole("link", { name: "Invoices" })).toHaveAttribute("href", `/orders/${ORDER_ID}/invoices`);
+    expect(within(mobileShortcuts).getByRole("link", { name: "Sharing" })).toHaveAttribute("href", `/orders/${ORDER_ID}/sharing`);
+
+    // Next-action banner on Overview routes directly to /tasks.
+    expect(screen.getByRole("link", { name: "Continue order" })).toHaveAttribute("href", `/orders/${ORDER_ID}/tasks`);
+
+    // E5: Switching to Your tasks reuses the single lifted workspace query (never fires a 2nd workspace request).
+    await user.click(within(tablist).getByRole("tab", { name: /Your tasks/i }));
+    await screen.findByRole("button", { name: "Submit Phase 1 intake" });
+    const workspaceCalls = calls.filter((c) => c.path === "orders.stages.workspace");
+    expect(workspaceCalls.length).toBe(1);
+
+    // E7: zero procedures outside §7.1's Order Workspace allowlist.
+    const allowed = new Set([
+      "orders.get",
+      "orders.stages.workspace",
+      "orders.requirements.forOrder",
+      "files.list",
+      "files.archives.list",
+      "compliance.acceptance.forOrder",
+      "compliance.invoices.listForOrder",
+      "engagement.messages.unreadSummary",
+      "engagement.messages.listByOrder",
+    ]);
+    expect(calls.map((c) => c.path).filter((p) => !allowed.has(p))).toEqual([]);
+
+    await expectNoAxeViolations(container);
+  });
+
+  it("N-28w & N-28e: Viewer landing on /orders/:id/tasks sees calm read-only state (never an error or action button), and Viewer on payment waiting sees View invoice (never Pay now)", async () => {
+    const base = makeWorkspace();
+    const paymentWs: WizardWorkspace = {
+      ...base,
+      stages: [
+        {
+          ...base.stages[1]!,
+          key: "pay_phase",
+          index: 0,
+          customerLabel: "Payment confirmation",
+          waitingOn: "payment",
+          canSubmit: false,
+        },
+      ],
+      currentStageKey: "pay_phase",
+    };
+
+    handlers.set("orders.get", () => baseOrder({ accessRole: "viewer", canShare: false }));
+    handlers.set("orders.stages.workspace", () => paymentWs);
+    handlers.set("compliance.invoices.listForOrder", () => ({
+      items: [
+        {
+          invoicePublicId: "01JINV000000000000000001",
+          invoiceNumber: "INV-2026-001",
+          status: "issued",
+          issuedAt: now,
+          balanceDueMinor: 10000,
+        },
+      ],
+    }));
+
+    // 1. Viewer on /orders/:id/tasks (N-28w)
+    const tasksRender = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    expect(await screen.findByText("View-only access")).toBeInTheDocument();
+    expect(screen.getByText(/Only the order owner or a contributor can complete tasks/i)).toBeInTheDocument();
+    expect((await screen.findAllByText("Payment confirmation")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Submit|Continue|Pay now/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/couldn't|error|failed/i)).not.toBeInTheDocument();
+    await expectNoAxeViolations(tasksRender.container);
+    tasksRender.unmount();
+
+    // 2. Viewer on Overview with waitingOn === "payment" (N-28e)
+    const overviewRender = renderWorkspace(`/orders/${ORDER_ID}`);
+    expect(await screen.findByText(/Only the order owner or a contributor can pay this invoice/i)).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "View invoice" })).toHaveAttribute("href", "/invoices/01JINV000000000000000001");
+    expect(screen.queryByRole("link", { name: "Pay now" })).not.toBeInTheDocument();
+    await expectNoAxeViolations(overviewRender.container);
+  });
+});

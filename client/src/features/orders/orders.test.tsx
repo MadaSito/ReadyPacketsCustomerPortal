@@ -604,10 +604,16 @@ describe("order detail host", () => {
     handlers.set("orders.get", () => detail);
     const { container } = renderDetail(`/orders/${ORDER_ID}`);
     expect(await screen.findByRole("heading", { level: 1, name: "Synthetic project" })).toBeInTheDocument();
-    // Increment 08: customers land on the wizard; the former tabs sit behind "Order details".
-    await userEvent.setup().click(screen.getByRole("button", { name: "Order details" }));
+    // Increment 28: all 6 customer workspace tabs are always visible on Overview.
     const tabs = screen.getByRole("tablist", { name: "Order sections" });
-    expect(within(tabs).getAllByRole("tab").map((t) => t.textContent)).toEqual(["Overview", "Files", "Notes", "Sharing"]);
+    const tabLabels = within(tabs).getAllByRole("tab").map((t) => t.textContent);
+    expect(tabLabels).toHaveLength(6);
+    expect(tabLabels[0]).toBe("Overview");
+    expect(tabLabels[1]).toBe("Your tasks");
+    expect(tabLabels[2]).toBe("Files");
+    expect(tabLabels[3]).toBe("Messages");
+    expect(tabLabels[4]).toBe("Questions & answers");
+    expect(tabLabels[5]).toBe("Activity");
     expect(screen.getAllByText("Synthetic item").length).toBeGreaterThan(0);
     expectStatusBadge("Submitted", "teal", "info");
     await expectNoAxeViolations(container);
@@ -646,7 +652,6 @@ describe("order detail host", () => {
     await screen.findByRole("heading", { level: 1, name: "Synthetic project" });
     // R2: customer header never renders TransitionControl buttons.
     expect(within(header!).queryByRole("button", { name: "Cancel order" })).toBeNull();
-    await user.click(await screen.findByRole("button", { name: "Order details" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     const dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
     expectStatusBadge("Canceled", "brown", "danger", dialog);
@@ -669,7 +674,6 @@ describe("order detail host", () => {
     });
     const user = userEvent.setup();
     renderDetail(`/orders/${ORDER_ID}`);
-    await user.click(await screen.findByRole("button", { name: "Order details" }));
     await user.click(await screen.findByRole("button", { name: "Cancel order" }));
     let dialog = await screen.findByRole("dialog", { name: "Cancel this order?" });
     await user.type(within(dialog).getByLabelText(/Note/), "No longer needed");
@@ -691,7 +695,6 @@ describe("order detail host", () => {
     handlers.set("orders.get", () => detail);
     const user = userEvent.setup();
     renderDetail(`/orders/${ORDER_ID}`);
-    await user.click(await screen.findByRole("button", { name: "Order details" }));
     const action = await screen.findByRole("button", { name: "Cancel order" });
     expect(screen.queryByRole("button", { name: "Canceled" })).not.toBeInTheDocument();
     await user.click(action);
@@ -1025,7 +1028,6 @@ describe("increment 02 display", () => {
       </Route>,
       { path: `/orders/${ORDER_ID}` },
     );
-    await user.click(await screen.findByRole("button", { name: "Order details" }));
     expect((await screen.findAllByText("Premium")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("1 - 2 synthetic days").length).toBeGreaterThan(0);
     expect(screen.getAllByText(/Synthetic outcome/).length).toBeGreaterThan(0);
@@ -1200,10 +1202,10 @@ describe("increment 04 part B — console order workspace (S1)", () => {
       acceptancePending: true,
     }));
     renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
     expect(await screen.findByText(`Gate banner for ${ORDER_ID} in customer`)).toBeInTheDocument();
     expect(screen.queryByText("Console only banner")).not.toBeInTheDocument();
@@ -1316,10 +1318,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     }));
     const user = userEvent.setup();
     renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
     const nonTerminalBtn = await screen.findByRole("button", { name: "Send for team synthesis" });
     const terminalBtn = screen.getByRole("button", { name: "Approve and close now" });
@@ -1503,10 +1505,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
 
     const user = userEvent.setup();
     const { container } = renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     const notice = await waitFor(() => {
@@ -1604,10 +1606,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     }));
 
     const { container } = renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     const notice = await waitFor(() => {
@@ -1685,10 +1687,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     }));
 
     const { container } = renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     const notice = await waitFor(() => {
@@ -1763,10 +1765,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     handlers.set("files.list", () => ({ items: [], nextCursor: null, canUpload: false, uploadPolicy: null, uploadSlots: null, audio: null, stageUploadsRequired: false }));
 
     renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     const readAcceptButtons = await screen.findAllByRole("button", { name: /Read and accept/i });
@@ -1850,10 +1852,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     }));
 
     const { container } = renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     // Upload documents step is present in DerivedOrderWizard.
@@ -1938,10 +1940,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     handlers.set("files.list", () => ({ items: [], nextCursor: null, canUpload: false, uploadPolicy: null, uploadSlots: null, audio: null, stageUploadsRequired: false }));
 
     const { container } = renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     const notice = await waitFor(() => {
@@ -2035,10 +2037,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
     });
 
     const { container } = renderUi(
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab">
         <OrderDetailPage />
       </Route>,
-      { path: `/orders/${ORDER_ID}` },
+      { path: `/orders/${ORDER_ID}/tasks` },
     );
 
     const notice = await waitFor(() => {
@@ -2124,10 +2126,10 @@ describe("Increment 21 QA: terminal choice hint (contract S2a)", () => {
       }));
 
       const { container, unmount } = renderUi(
-        <Route path="/orders/:orderId">
+        <Route path="/orders/:orderId/:tab">
           <OrderDetailPage />
         </Route>,
-        { path: `/orders/${ORDER_ID}` },
+        { path: `/orders/${ORDER_ID}/tasks` },
       );
 
       const notice = await waitFor(() => {
