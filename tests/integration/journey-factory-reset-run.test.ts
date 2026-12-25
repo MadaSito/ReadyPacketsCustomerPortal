@@ -21,7 +21,7 @@ import { HELD_SQL, HELD_SQL_DB_CLOCK, isHeld } from "../../server/modules/factor
 import { REASON_TEXT } from "../../server/modules/factoryReset/service.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
 import { ATOMIC_GROUP_MAX_ROWS, FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
-import { CONFIGURATION_PREREQUISITES, STAGE_TABLES, TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
+import { CONFIGURATION_ATOMIC_GROUP_SPECS, CONFIGURATION_PREREQUISITES, STAGE_TABLES, TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
 import { ulid } from "../../server/core/ids.js";
 import { createObjectStorage } from "../../server/modules/files/storage.js";
 import { MAIL_CAPTURE } from "../../server/modules/jobs/mail.js";
@@ -1928,12 +1928,16 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     /**
      * The progress the runner records for a table it found empty (runner.ts tableBatch / atomicTablesBatch): the table
      * is added to done, its watermark is COALESCE(MAX(id), 0) = 0 when it has an id column and null otherwise, and
-     * nothing is added to removed. Written for every configuration table before firstGroupTable, in runner order.
+     * nothing is added to removed. Written for every configuration table before the group that holds groupTable, in
+     * runner order. Rows may remain in those tables (a watermark of 0 would let verify() pass over them), so the run
+     * must not reach verify: it must stop at the group and be abandoned, which the caller asserts.
      */
-    const markConfigurationDoneBeforeGroup = async (runPublicId: string, firstGroupTable: string) => {
+    const markConfigurationDoneBeforeGroup = async (runPublicId: string, groupTable: string) => {
       const order = [...CONFIGURATION_PREREQUISITES, ...STAGE_TABLES.configuration];
-      const before = order.slice(0, order.indexOf(firstGroupTable));
+      const group = CONFIGURATION_ATOMIC_GROUP_SPECS.find((g) => g.tables.includes(groupTable))!;
+      const before = order.slice(0, Math.min(...group.tables.map((table) => order.indexOf(table))));
       expect(before.length).toBeGreaterThan(0);
+      expect(group.tables.filter((table) => before.includes(table))).toEqual([]);
       const [idRows] = (await sys.t.pool.query(
         "SELECT table_name AS t FROM information_schema.columns WHERE table_schema = DATABASE() AND column_name = 'id'",
       )) as unknown as [{ t: string }[]];
@@ -1992,7 +1996,8 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       expect(runnerErrA.safeMessage).toContain("earlier steps erased no records");
       expect(runnerErrA.safeMessage).not.toContain("already erased data");
       await freshStepUp();
-      Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runConfigOnly, confirmationHost: HOST }));
+      const abandonedA = Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runConfigOnly, confirmationHost: HOST }));
+      expect(abandonedA.state).toBe("abandoned"); // N-25da: the run marked done above never reaches verify.
 
       // Branch 2: run where customers were removed before the configuration stage (earlierErased === true).
       // Mutations caught: swapping earlierErased ternary branches in runner.ts and in service.ts.

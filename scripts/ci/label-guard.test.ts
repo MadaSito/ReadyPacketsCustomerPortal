@@ -322,7 +322,7 @@ describe("label guard open flags (N-P46 b)", () => {
   const flags = { O_RDONLY: 0, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 };
   const { O_NOFOLLOW: _gone, ...withoutNoFollow } = flags;
 
-  // Mutation caught: leaving O_NOFOLLOW out silently (\`?? 0\`) instead of refusing to load.
+  // Mutation caught: leaving O_NOFOLLOW out silently ("?? 0") instead of refusing to load.
   it("refuses to load outside Windows when O_NOFOLLOW is missing, naming the platform", () => {
     for (const platform of ["linux", "darwin", "freebsd"]) {
       expect(() => openFlags(withoutNoFollow, platform)).toThrow(`label guard: O_NOFOLLOW is not available on ${platform}; refusing to run`);
