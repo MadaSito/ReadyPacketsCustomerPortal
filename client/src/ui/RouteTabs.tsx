@@ -31,6 +31,8 @@ export interface RouteTabsProps {
   replace?: boolean;
   /** Id prefix linking tabs and the panel; defaults to a generated id. Pass the same id to RouteTabPanel. */
   idBase?: string;
+  /** Narrow-screen presentation (< 480 px): "select" (default) swaps to a native select; "scroll" keeps the WAI-ARIA tablist scrollable at all widths. */
+  narrowMode?: "select" | "scroll";
   className?: string;
 }
 
@@ -69,7 +71,7 @@ const countText = (count: number | undefined) => (count === undefined ? "" : cou
  *   scroll the focused tab into view, so keyboard users have an equivalent.
  * - Below 480 px the strip is replaced by a labelled native select listing the same tabs.
  */
-export function RouteTabs({ items, value, label, replace = true, idBase: idBaseProp, className }: RouteTabsProps) {
+export function RouteTabs({ items, value, label, replace = true, idBase: idBaseProp, narrowMode = "select", className }: RouteTabsProps) {
   const generated = useId();
   const idBase = idBaseProp ?? `rp-rt${generated.replace(/[^A-Za-z0-9_-]/g, "")}`;
   const [, navigate] = useLocation();
@@ -169,8 +171,11 @@ export function RouteTabs({ items, value, label, replace = true, idBase: idBaseP
     measure();
   };
 
-  const tabClass =
-    "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-t px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-selected:text-ink after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-selected:after:bg-action";
+  const tabClass = cn(
+    "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-t px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-selected:text-ink after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-selected:after:bg-action",
+    narrowMode === "scroll" &&
+      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-1",
+  );
   const scrollButton = (direction: -1 | 1, visible: boolean): ReactNode => (
     <button
       type="button"
@@ -190,7 +195,7 @@ export function RouteTabs({ items, value, label, replace = true, idBase: idBaseP
 
   return (
     <div ref={rootRef} className={cn("min-w-0", className)}>
-      <div className="relative hidden min-[480px]:block">
+      <div className={narrowMode === "scroll" ? "relative block" : "relative hidden min-[480px]:block"}>
         {scrollButton(-1, edges.start)}
         <div
           ref={listRef}
@@ -244,24 +249,26 @@ export function RouteTabs({ items, value, label, replace = true, idBase: idBaseP
         </div>
         {scrollButton(1, edges.end)}
       </div>
-      <div className="min-[480px]:hidden">
-        <label htmlFor={selectId} className="mb-1 block text-sm font-medium text-ink">
-          {label}
-        </label>
-        <Select
-          id={selectId}
-          value={selected?.value ?? ""}
-          onChange={(event) => {
-            const next = items.find((item) => item.value === event.target.value);
-            if (next) open(next, "select");
-          }}
-          options={items.map((item) => ({
-            value: item.value,
-            label: item.count !== undefined ? `${item.label} (${countText(item.count)})` : item.label,
-            disabled: item.disabled,
-          }))}
-        />
-      </div>
+      {narrowMode === "select" ? (
+        <div className="min-[480px]:hidden">
+          <label htmlFor={selectId} className="mb-1 block text-sm font-medium text-ink">
+            {label}
+          </label>
+          <Select
+            id={selectId}
+            value={selected?.value ?? ""}
+            onChange={(event) => {
+              const next = items.find((item) => item.value === event.target.value);
+              if (next) open(next, "select");
+            }}
+            options={items.map((item) => ({
+              value: item.value,
+              label: item.count !== undefined ? `${item.label} (${countText(item.count)})` : item.label,
+              disabled: item.disabled,
+            }))}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }

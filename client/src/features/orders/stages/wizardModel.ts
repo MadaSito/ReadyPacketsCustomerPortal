@@ -401,45 +401,57 @@ export function resolveNextPhase(workspace: WizardWorkspace, stage: WizardStage)
 /** Q2: non-blocking warning pattern for customer-visible transition labels in workflow editor and publish dialog. */
 export const CUSTOMER_TRANSITION_LABEL_WARNING_RE = /finish order|start phase/i;
 
-/** S2a: hint shown under "Submit phase N" when submitting completes the order. */
+/** S2a: hint shown under "Submit <stage.customerLabel>" when submitting completes the order. */
 export const ORDER_COMPLETE_HINT = "This completes your order.";
 
 export type ForwardWording = "complete" | "submit" | "continue" | null;
 
-/** Final-step button label and optional hint (R1/R4b/S2–S4). Never renders "Finish order". */
+/**
+ * Final-step button label and optional hint (O3 / N-28t).
+ * Uses fixed client action verbs + verbatim server `stage.customerLabel` / `workspace.next.label`;
+ * never derives phase digits from `stage.index` or `workspace.next.number`, and never renders "Finish order".
+ */
 export function finalPhaseAction(
-  stageNumber: number,
+  stageLabel: string,
   next: NextPhaseInfo | null,
   options?: { canSubmit?: boolean },
 ): { label: string; hint: string | null } {
-  if (next === null) return { label: `Submit phase ${stageNumber}`, hint: ORDER_COMPLETE_HINT };
+  const name = stageLabel.trim() || "this phase";
+  if (next === null) return { label: `Submit ${name}`, hint: ORDER_COMPLETE_HINT };
   if (next.opensImmediately && !options?.canSubmit) return { label: "Continue to the next phase", hint: null };
+  const nextLabel = next.label.trim();
   return {
-    label: `Submit phase ${stageNumber}`,
-    hint: next.opensImmediately ? null : `Phase ${stageNumber + 1} opens after our team has reviewed this phase.`,
+    label: `Submit ${name}`,
+    hint: next.opensImmediately
+      ? null
+      : nextLabel
+        ? `${nextLabel} opens after our team has reviewed this phase.`
+        : "The next phase opens after our team has reviewed this phase.",
   };
 }
 
 /**
- * Format 1/2 derived-order final button label (R1/R4a/R4b/LA1):
+ * Format 1/2 derived-order final button label (O3 / N-28t):
  * - When the server marks the single transition as `forward: true`, uses system wording from `forwardWording`
- *   ("Continue to the next phase" for "continue", "Submit phase N" for "submit" or "complete"), never the admin label.
- * - Otherwise uses the admin-written label when present, falling back to "Continue to the next phase" / "Submit phase N".
+ *   ("Continue to the next phase" for "continue", "Submit <stage.customerLabel>" for "submit" or "complete"), never the admin label.
+ * - Otherwise uses the admin-written label when present, falling back to "Continue to the next phase" / "Submit <stage.customerLabel>".
  */
 export function derivedPhaseActionLabel(
   actionLabel: string | null | undefined,
   hasNextPhase: boolean,
-  stageNumber = 1,
+  stageLabel: string,
   options?: { forward?: boolean; forwardWording?: ForwardWording },
 ): string {
+  const name = stageLabel.trim() || "this phase";
+  const submitLabel = `Submit ${name}`;
   const systemLabel =
     options?.forwardWording === "continue"
       ? "Continue to the next phase"
       : options?.forwardWording === "submit" || options?.forwardWording === "complete"
-        ? `Submit phase ${stageNumber}`
+        ? submitLabel
         : hasNextPhase
           ? "Continue to the next phase"
-          : `Submit phase ${stageNumber}`;
+          : submitLabel;
   if (options?.forward) return systemLabel;
   const custom = actionLabel?.trim();
   if (custom) return custom;
@@ -451,9 +463,10 @@ export function derivedPhaseActionHint(options?: { forward?: boolean; forwardWor
   return options?.forward && options.forwardWording === "complete" ? ORDER_COMPLETE_HINT : null;
 }
 
-/** Entry point wording for an open phase (R10). */
-export function openPhaseLabel(stageNumber: number, label: string): string {
-  return `Open phase ${stageNumber}: ${label}`;
+/** Entry point wording for an open phase (O3 / N-28t / N-28v): fixed verb + current phase's customerLabel. */
+export function openPhaseLabel(currentStageLabel: string): string {
+  const name = currentStageLabel.trim() || "current phase";
+  return `Open ${name}`;
 }
 
 export type WizardStepKey = "questions" | "documents" | "audio" | "review";

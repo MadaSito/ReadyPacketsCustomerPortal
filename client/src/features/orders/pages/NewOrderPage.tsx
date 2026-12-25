@@ -6,7 +6,7 @@
  * fixed, packets already in the project can't be chosen, and the server re-checks everything at create/checkout.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { PackageOpen } from "lucide-react";
+import { Check, PackageOpen } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import { AgreementDialog, parseAgreementRequiredDetails, type AgreementRequiredDetails } from "@/lib/agreementGate";
@@ -389,17 +389,41 @@ function CustomerNewOrderWizard({ target }: { target: AddOnTarget | null }) {
           }}
         />
       ) : null}
-      <ol aria-label="Progress" className="mb-6 flex flex-col gap-2 sm:flex-row sm:gap-6">
-        {STEPS.map((label, index) => (
-          <li
-            key={label}
-            aria-current={index === step ? "step" : undefined}
-            className={index === step ? "font-semibold text-ink" : index < step ? "text-body" : "text-muted"}
-          >
-            <span className="sr-only">{index < step ? "Completed: " : index === step ? "Current: " : ""}</span>
-            Step {index + 1} of {STEPS.length}: {label}
-          </li>
-        ))}
+      <ol aria-label="Progress" className="mb-6 grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {STEPS.map((label, index) => {
+          const completed = index < step;
+          const current = index === step;
+          return (
+            <li
+              key={label}
+              aria-current={current ? "step" : undefined}
+              className={`flex items-center gap-3 rounded-[var(--radius-card)] border px-3.5 py-2.5 text-sm motion-safe:transition-colors ${
+                current
+                  ? "border-action bg-action-soft/40 font-semibold text-ink"
+                  : completed
+                    ? "border-line bg-surface-soft text-body"
+                    : "border-line bg-surface text-muted"
+              }`}
+            >
+              <span
+                aria-hidden="true"
+                className={`inline-flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
+                  current
+                    ? "bg-action text-on-action"
+                    : completed
+                      ? "bg-action-soft text-action"
+                      : "border border-line-strong bg-surface text-muted"
+                }`}
+              >
+                {completed ? <Check className="size-4" /> : index + 1}
+              </span>
+              <span className="min-w-0 break-words">
+                <span className="sr-only">{completed ? "Completed: " : current ? "Current: " : ""}</span>
+                Step {index + 1} of {STEPS.length}: {label}
+              </span>
+            </li>
+          );
+        })}
       </ol>
       {policyBlocked ? (
         <Callout tone="warning" live="assertive" title="Please review our policies first" className="mb-4">

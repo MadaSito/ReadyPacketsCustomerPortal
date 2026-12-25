@@ -848,7 +848,7 @@ export function createRequirementsService(deps: RequirementsDeps) {
             kind: "order.phase_unlocked",
             title: `${outcome.view.reference}: ${outcome.label} reopened`,
             body: `Our team reopened “${outcome.label}” so it can be updated. It locks again at the next status change.`,
-            link: `/orders/${outcome.view.publicId}`,
+            link: `/orders/${outcome.view.publicId}/tasks`,
             idempotencyKey: `order.phase_unlocked:${outcome.view.publicId}:${input.phaseKey}:${deps.clock.now().getTime()}`,
             skipEmail: true,
           });

@@ -41,7 +41,16 @@ export const WORKSPACE_REFRESH_MS = 30_000;
 export const AUDIO_LISTED_BELOW = "Recordings are listed under Upload audio.";
 type UploadIntent = "document" | "recording" | "prerecorded_audio";
 
-export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles }: {
+export interface LiftedWorkspaceState {
+  data: WizardWorkspace | undefined;
+  error: unknown;
+  isPending: boolean;
+  isError: boolean;
+  dataUpdatedAt: number;
+  refetch: () => Promise<unknown>;
+}
+
+export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles, workspaceState, requestedStageKey, requestedStageToken }: {
   orderId: string; fallback?: ReactNode;
   /** The single useful action on a waiting screen (other than payment), supplied by the page. */
   waitingAction?: (kind: WaitingKind, options?: { derived?: boolean }) => ReactNode;
@@ -50,15 +59,22 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   /** Opens Order details -> Files and moves focus to its heading (R13). */
   allFilesHref?: string;
   onSeeAllFiles?: () => void;
+  /** E5: lifted single `orders.stages.workspace` query state from OrderDetailView so no duplicate query fires. */
+  workspaceState?: LiftedWorkspaceState;
+  /** C1: external phase selection from the horizontal workspace stepper. */
+  requestedStageKey?: string | null;
+  requestedStageToken?: number;
 }) {
   const trpc = useTRPC();
   const client = useQueryClient();
-  const workspaceQuery = useQuery({
+  const internalWorkspaceQuery = useQuery({
     ...trpc.orders.stages.workspace.queryOptions({ orderId }),
+    enabled: !workspaceState,
     refetchOnWindowFocus: true,
     refetchInterval: WORKSPACE_REFRESH_MS,
     refetchIntervalInBackground: false,
   });
+  const workspaceQuery = workspaceState ?? internalWorkspaceQuery;
   const next = useMutation(trpc.orders.stages.next.mutationOptions());
   const submit = useMutation(trpc.orders.stages.submit.mutationOptions());
   const [error, setError] = useState<string | null>(null);
@@ -296,13 +312,12 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   // Derived workflows (formats 1/2) have no phase actions: the order-level wizard offers what the server allows.
   const derivedKind = derivedWaitingKind(workspace);
   const derivedHasNext = current ? resolveNextPhase(workspace, current) !== null : false;
-  const derivedStageNumber = current ? current.index + 1 : 1;
   const derivedBody = workspace.derived ? (
     <DerivedOrderWizard
       orderId={orderId}
       waitingKind={derivedKind}
       hasNextPhase={derivedHasNext}
-      stageNumber={derivedStageNumber}
+      stageLabel={current?.customerLabel}
       decisionMessage={current?.decisionMessage ?? null}
       overviewFiles={current ? <PhaseOverviewFiles orderId={orderId} stageKey={current.key} headingLevel={4} /> : undefined}
       allFilesHref={allFilesHref}
@@ -364,6 +379,8 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       waitingAction={phaseWaitingAction}
       completion={completion}
       announcement={announcement}
+      requestedStageKey={requestedStageKey}
+      requestedStageToken={requestedStageToken}
       paymentAction={paymentAction}
       onNext={(stage) => run(() => next.mutateAsync({ orderId, stageKey: stage.key, expectedVersion: workspace.version }), stage.key)}
       onSubmit={(stage, ack, policyAck) =>

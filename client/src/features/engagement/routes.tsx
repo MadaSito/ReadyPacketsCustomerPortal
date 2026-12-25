@@ -17,6 +17,8 @@ const OrderMessagesTab = lazy(() => import("./OrderMessagesTab"));
 const CustomerEngagementWidget = lazy(() => import("./widgets/CustomerEngagementWidget"));
 const ConsoleQueueWidget = lazy(() => import("./widgets/ConsoleQueueWidget"));
 
+export const ENGAGEMENT_CUSTOMER_WIDGET_KEY = "engagement.customer_overview" as const;
+
 export const engagementFeature: FeatureRoutes = {
   routes: [
     { path: "/messages", access: "customer", title: "Messages", component: CustomerMessagesPage },
@@ -115,7 +117,7 @@ export const engagementFeature: FeatureRoutes = {
   ],
   widgets: [
     {
-      key: "engagement.customer_overview",
+      key: ENGAGEMENT_CUSTOMER_WIDGET_KEY,
       area: "customer",
       access: "customer",
       order: 20,

@@ -4,7 +4,7 @@
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Suspense, useEffect, useId, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useLocation, useParams } from "wouter";
+import { useLocation, useParams } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
 import { FEATURES, ORDER_TABS } from "@/app/registry";
@@ -17,11 +17,10 @@ import {
 import { ConsoleActions, ReferenceHistory } from "../ConsoleActions";
 import { MoveOrderToTrashButton } from "../MoveOrderToTrash";
 import { SharingPanel } from "../SharingPanel";
-import { StatusActionRequirements, WorkflowRulesPanel } from "../WorkflowRulesPanel";
+import { StatusActionRequirements } from "../WorkflowRulesPanel";
 import { CustomerOrderActionButton, focusOrderWizardAnchor, ORDER_WIZARD_ANCHOR_ID } from "../CustomerOrderActionButton";
-import { CustomerOrderLayout } from "../stages/CustomerOrderLayout";
-import { CustomerPhaseWizard } from "../stages/CustomerPhaseWizard";
 import { ORDER_COMPLETE_HINT } from "../stages/wizardModel";
+import { CustomerOrderWorkspace, type ContributedTabEntry } from "../workspace/CustomerOrderWorkspace";
 // ── increment 07 panel imports (other owners: one import line each, below this anchor) ──
 import { OrderPhaseConsolePanel } from "../stages/OrderPhaseConsolePanel";
 // ── end increment 07 panel imports ──
@@ -54,7 +53,15 @@ export function OrderDetailView({ area }: { area: Area }) {
         return;
       }
       attempts += 1;
-      if (attempts < 40) timer = window.setTimeout(tryFocus, 50);
+      if (attempts < 10) {
+        timer = window.setTimeout(tryFocus, 50);
+        return;
+      }
+      // B3 fallback: focus the Files tab panel anchor when the Files panel renders without #order-files-order-files-h.
+      const panelAnchor = document.getElementById("order-files-panel-anchor");
+      if (panelAnchor) {
+        panelAnchor.focus();
+      }
     };
     let timer = window.setTimeout(tryFocus, 0);
     return () => window.clearTimeout(timer);
@@ -117,7 +124,7 @@ export function OrderDetailView({ area }: { area: Area }) {
             <OrderSharePointHeaderAction orderId={order.publicId} syncTabHref={`${base}/${order.publicId}/sync`} />
           ) : (
             <span className="flex flex-wrap items-center gap-2">
-              {order.customerOrderAction ? (
+              {order.customerOrderAction && order.customerOrderAction !== "view" && order.accessRole !== "viewer" ? (
                 <CustomerOrderActionButton
                   orderId={order.publicId}
                   projectName={order.projectName}
@@ -161,79 +168,74 @@ export function OrderDetailView({ area }: { area: Area }) {
         );
       })}
       {/* Banners (e.g. a blocking acceptance gate) come before the checklist they pause. */}
-      {/* ── increment 08 customer wizard layout (audit maintainer) ── */}
+      {/* ── increment 28 customer order workspace (6 always-visible tabs + lifted single workspace query) ── */}
       {(() => {
-        const sections = (
-          <>
-            <RouteTabs
-              idBase="order-tabs"
-              label="Order sections"
-              value={active}
-              items={tabs.map((item) => ({
-                value: item.value,
-                label: item.label,
-                href: item.value === "overview" ? `${base}/${order.publicId}` : `${base}/${order.publicId}/${item.value}`,
-                labelContent: item.labelContent,
-              }))}
-            />
-            <RouteTabPanel idBase="order-tabs" value={active} className="mt-4">
-              {tabs.find((item) => item.value === active)?.content}
-            </RouteTabPanel>
-          </>
-        );
-        // Customers land on the wizard; the former tabs sit behind "Order details" (a tab URL opens them).
-        if (consoleArea) return sections;
+        if (consoleArea) {
+          return (
+            <>
+              <RouteTabs
+                idBase="order-tabs"
+                label="Order sections"
+                value={active}
+                items={tabs.map((item) => ({
+                  value: item.value,
+                  label: item.label,
+                  href: item.value === "overview" ? `${base}/${order.publicId}` : `${base}/${order.publicId}/${item.value}`,
+                  labelContent: item.labelContent,
+                }))}
+              />
+              <RouteTabPanel idBase="order-tabs" value={active} className="mt-4">
+                {tabs.find((item) => item.value === active)?.content}
+              </RouteTabPanel>
+            </>
+          );
+        }
+
+        const contributedMap = new Map<string, ContributedTabEntry>();
+        for (const item of tabs) {
+          if (item.value !== "overview" && item.value !== "notes" && item.value !== "sharing" && item.value !== "phases") {
+            contributedMap.set(item.value, {
+              key: item.value,
+              label: item.label,
+              labelContent: item.labelContent,
+              content: item.content,
+            });
+          }
+        }
+
         const nonDestructiveTransitions = order.transitions.filter((t) => !t.destructive);
         const nextStepCard = nonDestructiveTransitions.length > 0 ? (
           <Card title="Your next step" className="mb-6">
             <TransitionControl order={order} filter="non_destructive" />
           </Card>
         ) : null;
+
         return (
-          <CustomerOrderLayout
-            deepLink={tab ?? null}
-            openToken={openFilesToken}
-            details={sections}
-            wizard={
-              <div id="order-wizard-anchor" tabIndex={-1} className="outline-none">
-                <CustomerPhaseWizard
-                  orderId={order.publicId}
-                  fallback={
-                    <>
-                      {nextStepCard}
-                      <WorkflowRulesPanel orderId={order.publicId} area={area} />
-                    </>
-                  }
-                  waitingAction={(kind, options) =>
-                    kind === "status_action" ? (
-                      <div className="flex flex-col gap-3">
-                        <StatusActionRequirements orderId={order.publicId} derived={options?.derived} />
-                        <TransitionControl order={order} filter="non_destructive" />
-                      </div>
-                    ) : null
-                  }
-                  allFilesHref={`${base}/${order.publicId}/files`}
-                  onSeeAllFiles={() => {
-                    setLocation(`${base}/${order.publicId}/files`);
-                    setOpenFilesToken((n) => n + 1);
-                  }}
-                  completion={
-                    <div className="flex flex-col gap-4">
-                      {nextStepCard}
-                      <Callout tone="success" title="Your order is complete">
-                        <Link href={`${base}/${order.publicId}/files`} className="inline-flex min-h-11 items-center font-semibold text-action underline underline-offset-2">
-                          Download your deliverables
-                        </Link>
-                      </Callout>
-                    </div>
-                  }
-                />
-              </div>
+          <CustomerOrderWorkspace
+            order={order}
+            tab={tab}
+            base={base}
+            contributed={contributedMap}
+            overviewContent={<Overview order={order} area="customer" />}
+            notesContent={<Activity order={order} area="customer" />}
+            sharingContent={<SharingPanel orderId={order.publicId} canShare={order.canShare} locked={lockState !== "none"} />}
+            nextStepCard={nextStepCard}
+            waitingAction={(kind, options) =>
+              kind === "status_action" ? (
+                <div className="flex flex-col gap-3">
+                  <StatusActionRequirements orderId={order.publicId} derived={options?.derived} />
+                  <TransitionControl order={order} filter="non_destructive" />
+                </div>
+              ) : null
             }
+            onSeeAllFiles={() => {
+              setLocation(`${base}/${order.publicId}/files`);
+              setOpenFilesToken((n) => n + 1);
+            }}
           />
         );
       })()}
-      {/* ── end increment 08 customer wizard layout ── */}
+      {/* ── end increment 28 customer order workspace ── */}
     </>
   );
 }
@@ -319,7 +321,7 @@ function orderTabItems(order: OrderDetail, area: Area): TabEntry[] {
       labelContent,
       content: (
         <Suspense fallback={<Spinner label={`Loading ${t.label}`} />}>
-          <Component orderId={order.publicId} area={area} />
+          <Component orderId={order.publicId} area={area} accessRole={order.accessRole} />
         </Suspense>
       ),
     };

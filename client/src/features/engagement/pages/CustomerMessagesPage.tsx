@@ -132,7 +132,7 @@ export default function CustomerMessagesPage() {
               <div className="flex min-w-0 flex-col gap-0.5">
                 <Link
                   href={`/orders/${row.orderPublicId}/messages`}
-                  className="font-semibold text-action underline-offset-2 hover:underline"
+                  className="inline-flex min-h-11 items-center font-semibold text-action underline-offset-2 hover:underline"
                 >
                   {row.orderReference}
                 </Link>
@@ -170,6 +170,16 @@ export default function CustomerMessagesPage() {
             cell: (row) => <DateTime value={row.lastMessageAt} format="relative" />,
           },
         ]}
+        rowActions={(row) => (
+          <Button asChild size="sm" variant="secondary" className="min-h-11">
+            <Link href={`/orders/${row.orderPublicId}/messages`}>
+              Open{" "}
+              <span className="sr-only">
+                conversation for {row.projectName} ({row.orderReference})
+              </span>
+            </Link>
+          </Button>
+        )}
         empty={
           <EmptyState
             icon={MessageSquare}

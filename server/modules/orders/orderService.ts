@@ -2,7 +2,7 @@
  * Order lifecycle: create, read, list, edit, notes, workflow transitions, locks, reference changes and
  * reassignment. Every entry point re-checks resource scope through the order policy.
  */
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, not, or, sql, type SQL } from "drizzle-orm";
 import { roleHasCapability, type Capability } from "../../../shared/capabilities.js";
 import { createActorCheck } from "./actor.js";
 import { hasFreshStepUp } from "../../trpc/trpc.js";
@@ -12,7 +12,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, Mailer, Sess
 import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
-import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusHistory } from "./schema.js";
+import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusCatalog, orderStatusHistory } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
 import { compliancePort, engagementPort, filesPort, identityPort, orderOwnerRefInTx, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -28,7 +28,7 @@ import type { RequirementsService } from "./requirements.js";
 import type { OrderGatesService } from "./gates.js";
 import { isCanceledStatus, readStatusLookupInTx, type StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
-import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
+import { fallbackStatusCatalogLookup, type OrderStatusCategory, type OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
 import { assertStatusTargetOpen, customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
 import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
@@ -149,6 +149,28 @@ export interface OrderListItem {
   group: { rootPublicId: string; rootReference: string } | null;
 }
 
+/** Increment 28: customer order-list bucket filter & bounded dashboard summary. */
+export const ORDER_LIST_BUCKETS = ["all", "active", "needs_attention", "completed", "canceled"] as const;
+export type OrderListBucket = (typeof ORDER_LIST_BUCKETS)[number];
+export const DASHBOARD_ACTIVE_CEILING = 500;
+
+export interface OrderDashboardUpNext {
+  publicId: string;
+  reference: string;
+  projectName: string;
+  phaseLabel: string | null;
+  customerOrderAction: "start" | "continue";
+  updatedAt: Date;
+}
+
+export interface OrderDashboardSummary {
+  activeCount: number;
+  completedCount: number;
+  needsAttentionCount: number;
+  capped: boolean;
+  upNext: OrderDashboardUpNext | null;
+}
+
 export function createOrderService(deps: OrderServiceDeps) {
   /** Defence in depth: the router already enforces step-up for these capabilities; services re-check. */
   function assertFreshStepUp(principal: SessionPrincipal): void {
@@ -259,6 +281,39 @@ export function createOrderService(deps: OrderServiceDeps) {
     };
   }
 
+  /**
+   * Increment 28 (N-28j): action-needed status notices land directly on `/orders/:publicId/tasks` so customers reach
+   * their active task in one click; non-actionable / terminal updates keep `/orders/:publicId`.
+   */
+  async function orderStatusNoticeLink(
+    order: { id: number; publicId: string; workflowVersionId: number; lockState: string },
+    bound: BoundWorkflow,
+    toStatus: string,
+  ): Promise<string> {
+    const fallback = `/orders/${order.publicId}`;
+    try {
+      const state = findState(bound.definition, toStatus);
+      if (state?.kind === "terminal") return fallback;
+      const canAct = await ownerCanActOnPhase(
+        deps.db,
+        { id: order.id, workflowVersionId: order.workflowVersionId, statusKey: toStatus, lockState: order.lockState },
+        bound.definition,
+      );
+      if (canAct === true) return `/orders/${order.publicId}/tasks`;
+      if (canAct === null) {
+        const lookup = await readStatusLookupInTx(deps.db, bound, toStatus);
+        if (lookup.attention === "customer_response") return `/orders/${order.publicId}/tasks`;
+      }
+      return fallback;
+    } catch (error) {
+      deps.logger.warn("order status notice link fallback", {
+        orderPublicId: order.publicId,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+      return fallback;
+    }
+  }
+
   /** Best-effort in-app notification (+ optional mail). Never blocks or undoes a committed change. */
   async function notifyParticipants(
     order: { id: number; publicId: string; reference: string; ownerUserId: number },
@@ -268,6 +323,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     body: string,
     mail?: { template: string; vars: Record<string, string>; idempotencyKey: string },
     idempotencySuffix: string = mail?.idempotencyKey ?? ulid(deps.clock.now().getTime()),
+    link: string = `/orders/${order.publicId}`,
   ) {
     try {
       const grantees = await deps.db
@@ -280,7 +336,7 @@ export function createOrderService(deps: OrderServiceDeps) {
       const mailOn = mail ? await readSetting(deps.settings, ORDER_NOTIFY_MAIL) : false;
       for (const userId of recipients) {
         if (engagement)
-          await engagement.notify({ userId, kind, title, body, link: `/orders/${order.publicId}`, idempotencyKey: `${kind}:${order.publicId}:${idempotencySuffix}:${userId}`, skipEmail: true });
+          await engagement.notify({ userId, kind, title, body, link, idempotencyKey: `${kind}:${order.publicId}:${idempotencySuffix}:${userId}`, skipEmail: true });
         if (mail && mailOn) {
           await deps.mailer.enqueue({ template: mail.template, to: { userId }, vars: mail.vars, idempotencyKey: `${mail.idempotencyKey}:${userId}`, orderId: order.id });
         }
@@ -671,6 +727,129 @@ export function createOrderService(deps: OrderServiceDeps) {
     return new Map(rows.map((r) => [r.orderId, r.role as OrderAccessRole]));
   }
 
+  /**
+   * Increment 28 (L-28f, N-28k): strictly caller-scoped predicate shared by `orders.list` and `orders.dashboardSummary`.
+   * Never uses `policy.listAccessibleOrderIds` (so staff/admin with `orders.read_all` see only their own / granted orders).
+   */
+  function callerOrderScope(principal: SessionPrincipal, now: Date): SQL {
+    const sharedIds = deps.db
+      .select({ id: orderGrants.orderId })
+      .from(orderGrants)
+      .where(
+        and(
+          eq(orderGrants.granteeUserId, principal.userId),
+          eq(orderGrants.status, "active"),
+          or(sql`${orderGrants.expiresAt} IS NULL`, sql`${orderGrants.expiresAt} > ${now}`),
+        ),
+      );
+    return and(or(eq(orders.ownerUserId, principal.userId), inArray(orders.id, sharedIds)), liveOrderPredicate())!;
+  }
+
+  /**
+   * Increment 28 (L-28h, N-28l): shared parameterised SQL status-category predicates over `(workflowVersionId, statusKey)`.
+   * Zero string-built SQL interpolated from status keys. Any status whose category is unknown counts as `active`.
+   */
+  async function resolveBucketPredicates(scope: SQL): Promise<{
+    hasOrders: boolean;
+    donePredicate: SQL;
+    canceledPredicate: SQL;
+    activePredicate: SQL;
+  }> {
+    const versionRows = await deps.db
+      .selectDistinct({ workflowVersionId: orders.workflowVersionId })
+      .from(orders)
+      .where(scope);
+    if (versionRows.length === 0) {
+      return {
+        hasOrders: false,
+        donePredicate: sql`FALSE`,
+        canceledPredicate: sql`FALSE`,
+        activePredicate: sql`TRUE`,
+      };
+    }
+    const catalogRows = await deps.db
+      .select({ key: orderStatusCatalog.key, category: orderStatusCatalog.category })
+      .from(orderStatusCatalog);
+    const catalogMap = new Map<string, OrderStatusCategory>(catalogRows.map((row) => [row.key, row.category]));
+
+    const doneClauses: SQL[] = [];
+    const canceledClauses: SQL[] = [];
+    for (const { workflowVersionId } of versionRows) {
+      const bound = await workflows.byVersionId(deps.db, workflowVersionId);
+      const doneKeys: string[] = [];
+      const canceledKeys: string[] = [];
+      for (const state of bound.definition.states) {
+        const category = catalogMap.get(state.key) ?? fallbackStatusCatalogLookup(state.key, { kind: state.kind }).category;
+        if (category === "done") doneKeys.push(state.key);
+        else if (category === "canceled") canceledKeys.push(state.key);
+      }
+      if (doneKeys.length > 0) doneClauses.push(and(eq(orders.workflowVersionId, workflowVersionId), inArray(orders.statusKey, doneKeys))!);
+      if (canceledKeys.length > 0) canceledClauses.push(and(eq(orders.workflowVersionId, workflowVersionId), inArray(orders.statusKey, canceledKeys))!);
+    }
+
+    const donePredicate: SQL = doneClauses.length > 0 ? (doneClauses.length === 1 ? doneClauses[0]! : or(...doneClauses)!) : sql`FALSE`;
+    const canceledPredicate: SQL = canceledClauses.length > 0 ? (canceledClauses.length === 1 ? canceledClauses[0]! : or(...canceledClauses)!) : sql`FALSE`;
+    const nonActiveClauses = [...doneClauses, ...canceledClauses];
+    const activePredicate: SQL =
+      nonActiveClauses.length > 0
+        ? not(nonActiveClauses.length === 1 ? nonActiveClauses[0]! : or(...nonActiveClauses)!)
+        : sql`TRUE`;
+
+    return { hasOrders: true, donePredicate, canceledPredicate, activePredicate };
+  }
+
+  /**
+   * Increment 28 (L-28g, N-28m): bounded actionability pipeline over at most the 500 newest live active orders.
+   * Uses the exact batched `ownerCanActForOrders` + `legacyStartedOrderIds` + `customerOrderAction` logic (constant SQL
+   * query count; zero per-order loop) so `dashboardSummary` and `orders.list({ bucket: "needs_attention" })` stay identical.
+   */
+  async function actionableActiveOrders(principal: SessionPrincipal, scope: SQL, activePredicate: SQL) {
+    const activeRows = await deps.db
+      .select()
+      .from(orders)
+      .where(and(scope, activePredicate))
+      .orderBy(desc(orders.id))
+      .limit(DASHBOARD_ACTIVE_CEILING + 1);
+    const capped = activeRows.length > DASHBOARD_ACTIVE_CEILING;
+    const windowRows = capped ? activeRows.slice(0, DASHBOARD_ACTIVE_CEILING) : activeRows;
+    if (windowRows.length === 0) return { actionable: [] as { row: (typeof windowRows)[number]; action: "start" | "continue"; phaseLabel: string | null }[], capped };
+
+    const definitions = new Map<number, BoundWorkflow["definition"]>();
+    const ownedEntries: { order: (typeof windowRows)[number]; definition: BoundWorkflow["definition"] }[] = [];
+    for (const row of windowRows) {
+      let definition = definitions.get(row.workflowVersionId);
+      if (!definition) {
+        definition = (await workflows.byVersionId(deps.db, row.workflowVersionId)).definition;
+        definitions.set(row.workflowVersionId, definition);
+      }
+      if (row.ownerUserId === principal.userId) ownedEntries.push({ order: row, definition });
+    }
+    const ownerCanAct = await ownerCanActForOrders(deps.db, ownedEntries);
+    const legacyStarted = await legacyStartedOrderIds(
+      deps.db,
+      windowRows.filter((row) => row.customerStartedAt === null).map((row) => row.id),
+    );
+
+    const actionable: { row: (typeof windowRows)[number]; action: "start" | "continue"; phaseLabel: string | null }[] = [];
+    for (const row of windowRows) {
+      const definition = definitions.get(row.workflowVersionId)!;
+      const action = customerOrderAction({
+        owner: row.ownerUserId === principal.userId,
+        terminal: findState(definition, row.statusKey)?.kind === "terminal",
+        attention: row.attention,
+        ownerCanAct: row.ownerUserId === principal.userId ? (ownerCanAct.get(row.id) ?? null) : null,
+        started: row.customerStartedAt !== null || legacyStarted.has(row.id),
+      });
+      if (action === "start" || action === "continue") {
+        const model = stageModelOf(definition);
+        const phaseIndex = stageIndexOfStatus(model, row.statusKey);
+        const phase = phaseIndex >= 0 ? model.stages[phaseIndex]! : null;
+        actionable.push({ row, action, phaseLabel: phase ? phase.customerLabel : null });
+      }
+    }
+    return { actionable, capped };
+  }
+
   const service = {
     /* ---------------------------------------------------------------- create */
     async create(
@@ -840,43 +1019,113 @@ export function createOrderService(deps: OrderServiceDeps) {
     /* ------------------------------------------------------------------ list */
     async list(
       principal: SessionPrincipal,
-      input: { cursor?: string; limit?: number; status?: string },
+      input: { cursor?: string; limit?: number; status?: string; bucket?: OrderListBucket },
     ): Promise<{ items: OrderListItem[]; nextCursor: string | null }> {
       if (principal.state !== "full" || principal.pendingSteps.length > 0) throw ORDER_NOT_FOUND();
       const limit = Math.min(Math.max(input.limit ?? 25, 1), MAX_PAGE);
       const before = decodeCursor(input.cursor);
       const now = deps.clock.now();
-      const sharedIds = deps.db
-        .select({ id: orderGrants.orderId })
-        .from(orderGrants)
-        .where(
-          and(
-            eq(orderGrants.granteeUserId, principal.userId),
-            eq(orderGrants.status, "active"),
-            or(sql`${orderGrants.expiresAt} IS NULL`, sql`${orderGrants.expiresAt} > ${now}`),
-          ),
-        );
+      const bucket: OrderListBucket = input.bucket ?? "all";
       // The customer list is ALWAYS scoped to the caller, regardless of role (staff use admin.list).
-      const rows = await deps.db
-        .select()
-        .from(orders)
-        .where(
-          and(
-            or(eq(orders.ownerUserId, principal.userId), inArray(orders.id, sharedIds)),
-            liveOrderPredicate(),
-            before !== null ? lt(orders.id, before) : undefined,
-            input.status ? eq(orders.statusKey, input.status) : undefined,
-          ),
-        )
-        .orderBy(desc(orders.id))
-        .limit(limit + 1);
-      const page = rows.slice(0, limit);
+      const scope = callerOrderScope(principal, now);
+
+      let page: (typeof orders.$inferSelect)[];
+      let hasMore: boolean;
+
+      if (bucket === "needs_attention") {
+        const buckets = await resolveBucketPredicates(scope);
+        if (!buckets.hasOrders) return { items: [], nextCursor: null };
+        const { actionable } = await actionableActiveOrders(principal, scope, buckets.activePredicate);
+        const filtered = actionable
+          .map((entry) => entry.row)
+          .filter((row) => (before === null || row.id < before) && (!input.status || row.statusKey === input.status));
+        hasMore = filtered.length > limit;
+        page = filtered.slice(0, limit);
+      } else {
+        let bucketPredicate: SQL | undefined;
+        if (bucket !== "all") {
+          const buckets = await resolveBucketPredicates(scope);
+          if (!buckets.hasOrders) return { items: [], nextCursor: null };
+          bucketPredicate =
+            bucket === "active"
+              ? buckets.activePredicate
+              : bucket === "completed"
+                ? buckets.donePredicate
+                : buckets.canceledPredicate;
+        }
+        const rows = await deps.db
+          .select()
+          .from(orders)
+          .where(
+            and(
+              scope,
+              bucketPredicate,
+              before !== null ? lt(orders.id, before) : undefined,
+              input.status ? eq(orders.statusKey, input.status) : undefined,
+            ),
+          )
+          .orderBy(desc(orders.id))
+          .limit(limit + 1);
+        hasMore = rows.length > limit;
+        page = rows.slice(0, limit);
+      }
+
       const items = await toListItems(page, { ...principal, role: "customer" }, false);
       const roles = await grantRolesFor(principal, page.filter((r) => r.ownerUserId !== principal.userId).map((r) => r.id));
       for (const [index, row] of page.entries()) {
         if (row.ownerUserId !== principal.userId) items[index]!.accessRole = roles.get(row.id) ?? "viewer";
       }
-      return { items, nextCursor: rows.length > limit ? encodeCursor(page[page.length - 1]!.id) : null };
+      return { items, nextCursor: hasMore && page.length > 0 ? encodeCursor(page[page.length - 1]!.id) : null };
+    },
+
+    /**
+     * Increment 28 (E1, L-28f/g/h, N-28k/l/m): caller-scoped dashboard summary. Exact SQL aggregates for active and
+     * completed counts; bounded 500-order active ceiling with `capped` flag for `needsAttentionCount` and `upNext`.
+     */
+    async dashboardSummary(principal: SessionPrincipal): Promise<OrderDashboardSummary> {
+      if (principal.state !== "full" || principal.pendingSteps.length > 0) throw ORDER_NOT_FOUND();
+      const now = deps.clock.now();
+      const scope = callerOrderScope(principal, now);
+      const buckets = await resolveBucketPredicates(scope);
+      if (!buckets.hasOrders) {
+        return { activeCount: 0, completedCount: 0, needsAttentionCount: 0, capped: false, upNext: null };
+      }
+      const [counts] = await deps.db
+        .select({
+          activeCount: sql<number>`COALESCE(SUM(CASE WHEN ${buckets.activePredicate} THEN 1 ELSE 0 END), 0)`,
+          completedCount: sql<number>`COALESCE(SUM(CASE WHEN ${buckets.donePredicate} THEN 1 ELSE 0 END), 0)`,
+        })
+        .from(orders)
+        .where(scope);
+      const { actionable, capped } = await actionableActiveOrders(principal, scope, buckets.activePredicate);
+      let top: (typeof actionable)[number] | null = null;
+      for (const candidate of actionable) {
+        if (!top) {
+          top = candidate;
+          continue;
+        }
+        const candTime = candidate.row.updatedAt.getTime();
+        const topTime = top.row.updatedAt.getTime();
+        if (candTime > topTime || (candTime === topTime && candidate.row.id > top.row.id)) {
+          top = candidate;
+        }
+      }
+      return {
+        activeCount: Number(counts?.activeCount ?? 0),
+        completedCount: Number(counts?.completedCount ?? 0),
+        needsAttentionCount: actionable.length,
+        capped,
+        upNext: top
+          ? {
+              publicId: top.row.publicId,
+              reference: top.row.reference,
+              projectName: top.row.projectName,
+              phaseLabel: top.phaseLabel,
+              customerOrderAction: top.action,
+              updatedAt: top.row.updatedAt,
+            }
+          : null,
+      };
     },
 
     async adminList(
@@ -1450,11 +1699,21 @@ export function createOrderService(deps: OrderServiceDeps) {
     async notifyStatusChanged(input: { view: OrderAccessView; bound: BoundWorkflow; toStatus: string; version: number; actorUserId: number | null }) {
       const state = findState(input.bound.definition, input.toStatus);
       const statusLabel = state?.customerLabel ?? input.toStatus;
-      await notifyParticipants(input.view, input.actorUserId, "order.status_changed", `${input.view.reference}: ${statusLabel}`, `Your order status is now “${statusLabel}”.`, {
-        template: "orders.status_changed",
-        vars: { reference: input.view.reference, statusLabel, link: `/orders/${input.view.publicId}` },
-        idempotencyKey: `order-status:${input.view.publicId}:${input.version}`,
-      });
+      const link = await orderStatusNoticeLink(input.view, input.bound, input.toStatus);
+      await notifyParticipants(
+        input.view,
+        input.actorUserId,
+        "order.status_changed",
+        `${input.view.reference}: ${statusLabel}`,
+        `Your order status is now “${statusLabel}”.`,
+        {
+          template: "orders.status_changed",
+          vars: { reference: input.view.reference, statusLabel, link },
+          idempotencyKey: `order-status:${input.view.publicId}:${input.version}`,
+        },
+        undefined,
+        link,
+      );
     },
 
     /* ------------------------------------------------------------ transition */
@@ -1546,11 +1805,21 @@ export function createOrderService(deps: OrderServiceDeps) {
       if (notify) {
         const state = findState(bound.definition, input.toStatus);
         const statusLabel = state?.customerLabel ?? input.toStatus;
-        await notifyParticipants(view, principal.userId, "order.status_changed", `${view.reference}: ${statusLabel}`, `Your order status is now “${statusLabel}”.`, {
-          template: "orders.status_changed",
-          vars: { reference: view.reference, statusLabel, link: `/orders/${view.publicId}` },
-          idempotencyKey: `order-status:${view.publicId}:${view.version + 1}`,
-        });
+        const link = await orderStatusNoticeLink(view, bound, input.toStatus);
+        await notifyParticipants(
+          view,
+          principal.userId,
+          "order.status_changed",
+          `${view.reference}: ${statusLabel}`,
+          `Your order status is now “${statusLabel}”.`,
+          {
+            template: "orders.status_changed",
+            vars: { reference: view.reference, statusLabel, link },
+            idempotencyKey: `order-status:${view.publicId}:${view.version + 1}`,
+          },
+          undefined,
+          link,
+        );
       }
       return { version: view.version + 1, statusKey: input.toStatus };
     },
@@ -1637,11 +1906,21 @@ export function createOrderService(deps: OrderServiceDeps) {
       if (outcome.notify) {
         const state = findState(outcome.bound.definition, input.toStatus);
         const statusLabel = state?.customerLabel ?? input.toStatus;
-        await notifyParticipants(outcome.view, null, "order.status_changed", `${outcome.view.reference}: ${statusLabel}`, `Your order status is now “${statusLabel}”.`, {
-          template: "orders.status_changed",
-          vars: { reference: outcome.view.reference, statusLabel, link: `/orders/${outcome.view.publicId}` },
-          idempotencyKey: `order-status:${outcome.view.publicId}:${outcome.view.version + 1}`,
-        });
+        const link = await orderStatusNoticeLink(outcome.view, outcome.bound, input.toStatus);
+        await notifyParticipants(
+          outcome.view,
+          null,
+          "order.status_changed",
+          `${outcome.view.reference}: ${statusLabel}`,
+          `Your order status is now “${statusLabel}”.`,
+          {
+            template: "orders.status_changed",
+            vars: { reference: outcome.view.reference, statusLabel, link },
+            idempotencyKey: `order-status:${outcome.view.publicId}:${outcome.view.version + 1}`,
+          },
+          undefined,
+          link,
+        );
       }
       return { version: outcome.view.version + 1, statusKey: input.toStatus };
     },

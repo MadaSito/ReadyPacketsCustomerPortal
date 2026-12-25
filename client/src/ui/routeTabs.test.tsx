@@ -155,4 +155,68 @@ describe("RouteTabs", () => {
     expect(screen.getByRole("tab", { name: "Phases" })).toHaveFocus();
     expect(list.scrollLeft).toBe(30); // 390 - (400 - 40)
   });
+
+  it("narrowMode='scroll' (G5): renders scrollable 44 px tablist with no select, manual arrow navigation, Enter/Space activation, focus ring, and active-tab scroll at 320 px", async () => {
+    const user = userEvent.setup();
+    function ScrollPage() {
+      const [path] = useLocation();
+      const value = path === base ? "overview" : path.slice(base.length + 1);
+      return (
+        <>
+          <RouteTabs idBase="scroll-order" items={items} value={value} label="Order sections" narrowMode="scroll" />
+          <RouteTabPanel idBase="scroll-order" value={value}>
+            Panel {value}
+          </RouteTabPanel>
+        </>
+      );
+    }
+
+    const { location } = renderUi(<ScrollPage />, { path: base });
+    // No native <select> in narrowMode="scroll"; tablist wrapper is always visible ("relative block", not hidden below 480 px).
+    expect(screen.queryByRole("combobox")).toBeNull();
+    const list = screen.getByRole("tablist", { name: "Order sections" });
+    expect(list.parentElement).toHaveClass("block");
+    expect(list.parentElement).not.toHaveClass("hidden");
+
+    // Tabs carry min-h-11 (44 px) and an explicit visible focus ring.
+    const overviewTab = screen.getByRole("tab", { name: "Overview" });
+    expect(overviewTab).toHaveClass("min-h-11");
+    expect(overviewTab).toHaveClass("focus-visible:ring-2");
+
+    // Arrow keys move focus without navigating; Enter activates.
+    await user.tab();
+    expect(overviewTab).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    const phasesTab = screen.getByRole("tab", { name: "Phases" });
+    expect(phasesTab).toHaveFocus();
+    expect(location.history?.at(-1)).toBe(base);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(location.history?.at(-1)).toBe(`${base}/phases`));
+
+    // Space activates the focused tab after arrowing.
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "Intake" })).toHaveFocus();
+    expect(location.history?.at(-1)).toBe(`${base}/phases`);
+    await user.keyboard(" ");
+    await waitFor(() => expect(location.history?.at(-1)).toBe(`${base}/intake`));
+
+    // Active tab is scrolled into view at a 320 px viewport width.
+    const rect = (left: number, width: number) => ({ left, right: left + width, width, top: 0, bottom: 44, height: 44, x: left, y: 0, toJSON: () => ({}) });
+    list.getBoundingClientRect = () => rect(0, 320);
+    const filesTab = screen.getByRole("tab", { name: "Files" });
+    filesTab.getBoundingClientRect = () => rect(340, 90);
+    await user.keyboard("{ArrowRight}");
+    expect(filesTab).toHaveFocus();
+    expect(list.scrollLeft).toBeGreaterThan(0);
+  });
+
+  it("default narrowMode='select' (R1): keeps rendered tab and wrapper classes byte-for-byte identical to main", () => {
+    renderUi(<Page />, { path: base });
+    const list = screen.getByRole("tablist", { name: "Order sections" });
+    expect(list.parentElement?.className).toBe("relative hidden min-[480px]:block");
+    const overviewTab = screen.getByRole("tab", { name: "Overview" });
+    expect(overviewTab.className).toBe(
+      "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-t px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-selected:text-ink after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-selected:after:bg-action",
+    );
+  });
 });

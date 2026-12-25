@@ -52,9 +52,10 @@ upload audio**, then the last step. The instructions and the files from our team
 The last step of a phase is **Review and accept** when the phase asks you to accept something, and **Review and
 submit** otherwise. It shows your answers, your files for the phase, anything to accept, then the button:
 
-- **Continue to the next phase** when the next phase opens straight away;
-- **Submit phase N** when our team reviews this phase first ("Phase N+1 opens after our team has reviewed this phase.");
-- **Submit phase N** on the last phase too. When submitting completes your order, the button says "This completes
+- **Continue to `<next phase>`** when the next phase opens straight away;
+- **Submit `<phase name>`** when our team reviews this phase first (the note underneath names the next phase that opens
+  after our team has reviewed this one);
+- **Submit `<phase name>`** on the last phase too. When submitting completes your order, the button says "This completes
   your order." under it, and our team closes the order.
 
 If something is still missing, the last step shows **Still needed before you continue** with a list of what is
@@ -64,7 +65,9 @@ When you choose the button, a confirmation opens. On a phase that locks, it says
 is locked. You can still read what you sent, but you cannot change it unless an administrator reopens the phase."
 
 On some orders our team has written its own wording for this button; you then see their wording. A phase entry point
-reads **Open phase N: <phase name>**.
+reads **Open `<phase name>`**. The phase names shown on these buttons come from the workflow your administrator set up.
+If an order was shared with you as a **Viewer** (read only), **Your tasks** shows a read-only view with no submission
+buttons.
 
 ## Files for this phase
 

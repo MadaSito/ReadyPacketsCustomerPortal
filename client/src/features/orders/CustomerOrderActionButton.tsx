@@ -18,6 +18,32 @@ export const CUSTOMER_ORDER_ACTION_LABELS: Readonly<Record<CustomerOrderAction, 
 
 export const ORDER_WIZARD_ANCHOR_ID = "order-wizard-anchor";
 
+let pendingWizardFocusOrderId: string | null = null;
+
+export function requestOrderWizardFocus(orderId: string): void {
+  pendingWizardFocusOrderId = orderId;
+}
+
+export function hasPendingOrderWizardFocus(orderId: string): boolean {
+  return pendingWizardFocusOrderId === orderId;
+}
+
+export function consumeOrderWizardFocus(orderId: string): boolean {
+  if (pendingWizardFocusOrderId !== orderId) return false;
+  pendingWizardFocusOrderId = null;
+  return true;
+}
+
+export function clearPendingOrderWizardFocus(orderId: string): void {
+  if (pendingWizardFocusOrderId === orderId) {
+    pendingWizardFocusOrderId = null;
+  }
+}
+
+export function resetPendingOrderWizardFocus(): void {
+  pendingWizardFocusOrderId = null;
+}
+
 export function focusOrderWizardAnchor(): void {
   if (typeof document === "undefined") return;
   const el = document.getElementById(ORDER_WIZARD_ANCHOR_ID);
@@ -52,24 +78,35 @@ export function CustomerOrderActionButton({
   const label = CUSTOMER_ORDER_ACTION_LABELS[action];
   const variant = action === "view" ? "secondary" : "primary";
 
+  const focusOrNavigateToTasks = () => {
+    if (typeof document !== "undefined" && document.getElementById(ORDER_WIZARD_ANCHOR_ID)) {
+      focusOrderWizardAnchor();
+      return;
+    }
+    requestOrderWizardFocus(orderId);
+    setLocation(`/orders/${orderId}/tasks`);
+  };
+
   if (action === "start") {
     return (
       <Button
         size={size}
         variant={variant}
+        className="min-h-11"
         loading={start.isPending}
         onClick={async () => {
           try {
             await start.mutateAsync({ orderId });
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: trpc.orders.list.pathKey() }),
+              queryClient.invalidateQueries({ queryKey: trpc.orders.dashboardSummary.pathKey() }),
               queryClient.invalidateQueries({ queryKey: trpc.orders.get.queryKey({ orderId }) }),
             ]);
             if (onStarted) await onStarted();
             if (mode === "navigate") {
-              setLocation(`/orders/${orderId}#${ORDER_WIZARD_ANCHOR_ID}`);
+              setLocation(`/orders/${orderId}/tasks`);
             } else {
-              focusOrderWizardAnchor();
+              focusOrNavigateToTasks();
             }
           } catch (error) {
             toast.show({
@@ -89,7 +126,7 @@ export function CustomerOrderActionButton({
 
   if (mode === "focus") {
     return (
-      <Button size={size} variant={variant} onClick={focusOrderWizardAnchor}>
+      <Button size={size} variant={variant} className="min-h-11" onClick={focusOrNavigateToTasks}>
         {label}
         {" "}
         <span className="sr-only">{`– ${projectName}`}</span>
@@ -97,9 +134,9 @@ export function CustomerOrderActionButton({
     );
   }
 
-  const href = action === "view" ? `/orders/${orderId}` : `/orders/${orderId}#${ORDER_WIZARD_ANCHOR_ID}`;
+  const href = action === "view" ? `/orders/${orderId}` : `/orders/${orderId}/tasks`;
   return (
-    <Button asChild size={size} variant={variant}>
+    <Button asChild size={size} variant={variant} className="min-h-11">
       <Link href={href}>
         {label}
         {" "}

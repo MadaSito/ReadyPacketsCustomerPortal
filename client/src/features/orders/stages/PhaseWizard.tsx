@@ -163,6 +163,9 @@ export interface PhaseWizardProps {
   currentBody?: ReactNode;
   /** Polite announcement of changes found when the workspace was read again. */
   announcement?: string | null;
+  /** C1: external phase selection from the horizontal workspace stepper (opens that viewable phase). */
+  requestedStageKey?: string | null;
+  requestedStageToken?: number;
 }
 
 export function PhaseWizard({
@@ -193,9 +196,24 @@ export function PhaseWizard({
   completion,
   currentBody,
   announcement,
+  requestedStageKey,
+  requestedStageToken,
 }: PhaseWizardProps) {
   const current = currentStage(workspace);
-  const [viewKey, setViewKey] = useState<string | null>(null);
+  const [viewKey, setViewKey] = useState<string | null>(() => {
+    if (requestedStageKey && workspace.stages.some((s) => s.key === requestedStageKey && s.viewable)) {
+      return requestedStageKey;
+    }
+    return null;
+  });
+  const [prevRequestedToken, setPrevRequestedToken] = useState(requestedStageToken);
+  if (requestedStageToken !== prevRequestedToken) {
+    setPrevRequestedToken(requestedStageToken);
+    if (requestedStageKey) {
+      const match = workspace.stages.find((s) => s.key === requestedStageKey && s.viewable);
+      if (match) setViewKey(match.key);
+    }
+  }
   const [consents, setConsents] = useState<Record<string, PhaseConsentState>>({});
   const [pendingNotices, setPendingNotices] = useState<Record<string, boolean>>({});
   const [invalidationTokens, setInvalidationTokens] = useState<Record<string, number>>({});
@@ -448,7 +466,7 @@ function StagePanel({
   const activeCurrent = currentStage(workspace);
   const backToCurrentText =
     activeCurrent && isWritable(workspace, activeCurrent)
-      ? openPhaseLabel(activeCurrent.index + 1, activeCurrent.customerLabel)
+      ? openPhaseLabel(activeCurrent.customerLabel)
       : "Back to the current phase";
   const overviewFiles = renderPhaseOverviewFiles
     ? renderPhaseOverviewFiles(stage)
@@ -475,7 +493,13 @@ function StagePanel({
         </div>
         {onBackToCurrent ? (
           <div>
-            <Button variant="link" onClick={onBackToCurrent}>{backToCurrentText}</Button>
+            <Button
+              variant="link"
+              onClick={onBackToCurrent}
+              className="h-auto min-h-11 max-w-full whitespace-normal break-words text-left"
+            >
+              {backToCurrentText}
+            </Button>
           </div>
         ) : null}
         {!isCurrent && stage.completed ? (
@@ -663,9 +687,9 @@ function StagePanel({
   );
 }
 
-/** "Phase 2 of 3: Synthesis" — distinct from the steps inside a phase ("Step 1 of 4: Review and accept"). */
-export function phaseHeading(stage: WizardStage, total: number): string {
-  return `Phase ${stage.index + 1} of ${total}: ${stage.customerLabel}`;
+/** Server-owned phase heading (Q1 / S28-6: no index-derived "Phase N of M" prefix; position is shown by the stepper). */
+export function phaseHeading(stage: WizardStage, _total?: number): string {
+  return stage.customerLabel;
 }
 
 /** The label of the phase after `stage`, for "what happens next". */
@@ -922,7 +946,7 @@ function CurrentPhaseSteps({
   const usesSubmit = stage.canSubmit;
   const locksPhase = stage.progression === "submit_lock";
   const nextPhase = resolveNextPhase(workspace, stage);
-  const finalAction = finalPhaseAction(stage.index + 1, nextPhase, { canSubmit: stage.canSubmit });
+  const finalAction = finalPhaseAction(stage.customerLabel, nextPhase, { canSubmit: stage.canSubmit });
 
   const ackPayload: StageAckInput | undefined =
     evalAck.usesNote && consent.noteTicked && noteHash ? { accepted: true, textSha256: noteHash } : undefined;
@@ -1341,7 +1365,7 @@ export function SubmitConfirmDialog({ open, stage, actionLabel, actionHint, busy
   /** On close, focus this (the error summary after a failed submit) before the Submit opener. */
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
-  const label = actionLabel ?? `Submit phase ${stage.index + 1}`;
+  const label = actionLabel ?? `Submit ${stage.customerLabel.trim() || "this phase"}`;
   const locksPhase = stage.progression === "submit_lock";
   return (
     <Dialog
@@ -1352,8 +1376,14 @@ export function SubmitConfirmDialog({ open, stage, actionLabel, actionHint, busy
       title={`${label}?`}
       footer={
         <>
-          <Button variant="secondary" onClick={onCancel} disabled={busy}>Cancel</Button>
-          <Button onClick={() => void onConfirm()} loading={busy}>{label}</Button>
+          <Button variant="secondary" onClick={onCancel} disabled={busy} className="min-h-11">Cancel</Button>
+          <Button
+            onClick={() => void onConfirm()}
+            loading={busy}
+            className="h-auto min-h-11 max-w-full whitespace-normal break-words text-center"
+          >
+            {label}
+          </Button>
         </>
       }
     >

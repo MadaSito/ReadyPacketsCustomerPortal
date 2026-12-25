@@ -284,6 +284,47 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
     );
   });
 
+  it("G7 (S28-10): hides the message composer for a Viewer on the customer Messages tab with a calm read-only notice", async () => {
+    const sendSpy = vi.fn();
+    renderEngagement(
+      <OrderMessagesTab orderId={ORDER_ID} area="customer" accessRole="viewer" />,
+      {
+        "engagement.messages.unreadSummary": () => ({
+          totalUnread: 0,
+          byOrder: [],
+        }),
+        "engagement.messages.listByOrder": () => ({
+          items: [
+            {
+              publicId: "01JENG00000000000000000079",
+              orderPublicId: ORDER_ID,
+              orderReference: "RP-2026-0001",
+              authorUserPublicId: STAFF_ID,
+              authorRole: "staff",
+              authorDisplayLabel: "ReadyPackets Support",
+              isOwnMessage: false,
+              visibility: "customer",
+              body: "Welcome to your order thread.",
+              attachments: [],
+              unread: false,
+              readAt: FIXED_DATE,
+              readReceiptsCount: 1,
+              createdAt: FIXED_DATE,
+            },
+          ],
+          nextCursor: null,
+        }),
+        "engagement.messages.send": sendSpy,
+      },
+    );
+
+    expect(await screen.findByText("Welcome to your order thread.")).toBeInTheDocument();
+    expect(screen.getByText("View-only access")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Message/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Send message/i })).toBeNull();
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
   it("renders customer messages, support list/new/detail (with paginated replies), notifications & search cleanly with zero axe violations", async () => {
     const user = userEvent.setup();
 
@@ -304,6 +345,17 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
               lastAuthorRole: "staff",
               unreadCount: 2,
             },
+            {
+              orderPublicId: "01JORD00000000000000000002",
+              orderReference: "RP-2026-0002",
+              projectName: "Nevada Compliance Packet",
+              statusLabel: "Active",
+              locked: false,
+              lastMessageAt: FIXED_DATE,
+              lastMessagePreview: "All forms uploaded.",
+              lastAuthorRole: "customer",
+              unreadCount: 0,
+            },
           ],
           nextCursor: null,
         }),
@@ -311,6 +363,18 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
       { path: "/messages" },
     );
     expect((await screen.findAllByText("RP-2026-0001")).length).toBeGreaterThan(0);
+    // D2: every row's Open action has a unique accessible name including the project name and reference.
+    expect(
+      screen.getAllByRole("link", {
+        name: "Open conversation for Delaware Formation Packet (RP-2026-0001)",
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole("link", {
+        name: "Open conversation for Nevada Compliance Packet (RP-2026-0002)",
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
     await expectNoAxeViolations(msgView.container);
     msgView.unmount();
 

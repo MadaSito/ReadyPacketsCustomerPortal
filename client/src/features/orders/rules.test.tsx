@@ -102,11 +102,11 @@ const rules = (overrides: Record<string, unknown> = {}) => ({
 function renderCustomerOrder() {
   return renderUi(
     <main>
-      <Route path="/orders/:orderId">
+      <Route path="/orders/:orderId/:tab?">
         <OrderDetailPage />
       </Route>
     </main>,
-    { path: `/orders/${ORDER_ID}` },
+    { path: `/orders/${ORDER_ID}/tasks` },
   );
 }
 

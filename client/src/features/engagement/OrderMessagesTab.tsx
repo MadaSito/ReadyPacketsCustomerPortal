@@ -22,6 +22,8 @@ import { makeIdempotencyKey } from "./helpers";
 export interface OrderMessagesSlotProps {
   orderId: string;
   area: "customer" | "console";
+  /** Order access role passed by the host page (zero extra queries). */
+  accessRole?: string;
 }
 
 export function OrderMessagesUnreadBadge({ orderId }: OrderMessagesSlotProps) {
@@ -32,7 +34,7 @@ export function OrderMessagesUnreadBadge({ orderId }: OrderMessagesSlotProps) {
   return <Badge tone="brand">{unread > 99 ? "99+" : unread} unread</Badge>;
 }
 
-export default function OrderMessagesTab({ orderId, area }: OrderMessagesSlotProps) {
+export default function OrderMessagesTab({ orderId, area, accessRole }: OrderMessagesSlotProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -239,66 +241,72 @@ export default function OrderMessagesTab({ orderId, area }: OrderMessagesSlotPro
         )}
       </Card>
 
-      <Card title={area === "console" && visibility === "internal" ? "Add internal note" : "Send a message"}>
-        <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
-          {formError ? (
-            <Callout tone="danger" live="assertive" title="Could not send message">
-              {formError}
-            </Callout>
-          ) : null}
+      {area === "customer" && accessRole === "viewer" ? (
+        <Callout tone="info" title="View-only access">
+          You can read messages on this order, but only the order owner or contributors can send new messages.
+        </Callout>
+      ) : (
+        <Card title={area === "console" && visibility === "internal" ? "Add internal note" : "Send a message"}>
+          <form onSubmit={onSubmit} noValidate className="flex flex-col gap-4">
+            {formError ? (
+              <Callout tone="danger" live="assertive" title="Could not send message">
+                {formError}
+              </Callout>
+            ) : null}
 
-          {area === "console" ? (
-            <RadioGroup
-              legend="Message visibility"
-              variant="cards"
-              value={visibility}
-              onValueChange={(val) => setVisibility(val as "customer" | "internal")}
-              options={[
-                {
-                  value: "customer",
-                  label: "Customer reply",
-                  description: "Visible to the customer and order collaborators; sends an alert.",
-                },
-                {
-                  value: "internal",
-                  label: "Internal staff note",
-                  description: "Visible only to staff and administrators; never shown to customers.",
-                },
-              ]}
-            />
-          ) : null}
+            {area === "console" ? (
+              <RadioGroup
+                legend="Message visibility"
+                variant="cards"
+                value={visibility}
+                onValueChange={(val) => setVisibility(val as "customer" | "internal")}
+                options={[
+                  {
+                    value: "customer",
+                    label: "Customer reply",
+                    description: "Visible to the customer and order collaborators; sends an alert.",
+                  },
+                  {
+                    value: "internal",
+                    label: "Internal staff note",
+                    description: "Visible only to staff and administrators; never shown to customers.",
+                  },
+                ]}
+              />
+            ) : null}
 
-          <Field
-            label="Message"
-            required
-            error={bodyError}
-            hint="Plain text only (up to 4,000 characters). Do not include payment card numbers or passwords."
-            labelAside={<span className="text-xs text-muted">{body.length} / 4000</span>}
-          >
-            <Textarea
-              rows={4}
-              maxLength={4000}
-              value={body}
-              onChange={(event) => setBody(event.target.value)}
-              placeholder={
-                area === "console" && visibility === "internal"
-                  ? "Write an internal note for staff…"
-                  : "Write a message about this order…"
-              }
-            />
-          </Field>
-
-          <div className="flex justify-end">
-            <Button
-              type="submit"
-              leadingIcon={<Send aria-hidden="true" />}
-              loading={sendMutation.isPending}
+            <Field
+              label="Message"
+              required
+              error={bodyError}
+              hint="Plain text only (up to 4,000 characters). Do not include payment card numbers or passwords."
+              labelAside={<span className="text-xs text-muted">{body.length} / 4000</span>}
             >
-              {area === "console" && visibility === "internal" ? "Save internal note" : "Send message"}
-            </Button>
-          </div>
-        </form>
-      </Card>
+              <Textarea
+                rows={4}
+                maxLength={4000}
+                value={body}
+                onChange={(event) => setBody(event.target.value)}
+                placeholder={
+                  area === "console" && visibility === "internal"
+                    ? "Write an internal note for staff…"
+                    : "Write a message about this order…"
+                }
+              />
+            </Field>
+
+            <div className="flex justify-end">
+              <Button
+                type="submit"
+                leadingIcon={<Send aria-hidden="true" />}
+                loading={sendMutation.isPending}
+              >
+                {area === "console" && visibility === "internal" ? "Save internal note" : "Send message"}
+              </Button>
+            </div>
+          </form>
+        </Card>
+      )}
     </div>
   );
 }

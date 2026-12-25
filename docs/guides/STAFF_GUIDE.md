@@ -75,8 +75,12 @@ Staff cannot manage staff accounts, catalog imports or bundle rules, settings, t
 **Available** — `/admin/orders` and `/admin/orders/:orderId`.
 
 - **List**: filter by status, customer, date range and reference prefix.
-- **Detail**: the same tabs as the customer view (**Overview**, **Activity**, **Notes**, **Sharing**, **Files**), plus
-  internal notes, full history, sharing grants and the console-only **Production** tab.
+- **Detail**: the staff console keeps its console tabs (**Overview**, **Activity**, **Notes**, **Sharing**, **Files**,
+  plus internal notes, full history, sharing grants and the console-only **Production** tab). In the customer portal
+  (from increment 28), customers instead see the redesigned six-tab order workspace (**Overview**, **Your tasks**,
+  **Files**, **Messages**, along with **Questions & answers** and **Activity**), phase-name action buttons (without
+  numbered "phase N" labels), filter chips on `/orders`, a read-only **Your tasks** view for **Viewer** shares, and a
+  500-active-order cap (**500+**) on the dashboard **Needs your attention** tile and **Needs your attention** filter.
 - **Packets and bundle pricing**: packet line items show their snapshotted **Tier** (**Basic**, **Standard** or
   **Premium**), **Timeline**, **Outcome** and an expandable **N deliverables** disclosure per item. Each order holds at
   most one tier per packet (quantity `1`). Multi-packet orders (`2`–`6` packets) are bundle orders; when every required

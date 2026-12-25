@@ -131,7 +131,7 @@ describe("CustomerPhaseWizard", () => {
     expect(await screen.findByRole("heading", { name: "Step 2 of 3: Upload documents" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Next" }));
     expect(seen).toEqual([]);
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     await waitFor(() => expect(seen).toEqual([{ orderId: ORDER, stageKey: "intake", expectedVersion: 12 }]));
   });
 
@@ -142,11 +142,11 @@ describe("CustomerPhaseWizard", () => {
     renderUi(<CustomerPhaseWizard orderId={ORDER} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     expect(await screen.findByText("Please answer every required question in this phase first.")).toBeInTheDocument();
     expect(screen.getByRole("alert", { name: "Please check the following" })).toHaveFocus();
     handlers["orders.stages.next"] = () => { throw safeError("STALE_VERSION"); };
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     expect(await screen.findByText(/This order changed in the meantime/)).toBeInTheDocument();
     await waitFor(() => expect(reads).toBeGreaterThan(1));
   });
@@ -507,7 +507,7 @@ describe("CustomerPhaseWizard", () => {
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
 
@@ -524,7 +524,7 @@ describe("CustomerPhaseWizard", () => {
     await user.click(v2Box);
     await user.click(screen.getByRole("checkbox", { name: /I have read and accept this/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Zeus Greene");
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     const dialog2 = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog2));
 
@@ -609,7 +609,7 @@ describe("CustomerPhaseWizard", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("checkbox", { name: /I have read and accept Document Handling Policy, version 1/ }));
     await user.type(screen.getByLabelText(/Type your full name/), "Wrong Name");
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
 
@@ -756,7 +756,7 @@ describe("CustomerPhaseWizard", () => {
     const nextView = renderUi(<CustomerPhaseWizard orderId={ORDER} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     const nextAlert = await screen.findByRole("alert", { name: "Please check the following" });
     expect(nextAlert).toHaveTextContent("Some items are still needed before this order can move on.");
     expect(nextAlert).toHaveTextContent("Required evidence PDF");
@@ -771,7 +771,7 @@ describe("CustomerPhaseWizard", () => {
     handlers["orders.stages.submit"] = () => { throw unmetErr; };
     renderUi(<CustomerPhaseWizard orderId={ORDER} />);
     await user.click(await screen.findByRole("button", { name: "Next" }));
-    await user.click(screen.getByRole("button", { name: "Submit phase 1" }));
+    await user.click(screen.getByRole("button", { name: "Submit Intake" }));
     const dialog = await screen.findByRole("dialog");
     await user.click(withinSnapshotDialog(dialog));
     const submitAlert = await screen.findByRole("alert", { name: "Please check the following" });
@@ -783,7 +783,7 @@ describe("CustomerPhaseWizard", () => {
 
 function withinSnapshotDialog(dialog: HTMLElement): HTMLElement {
   const btn = Array.from(dialog.querySelectorAll("button")).find((b) =>
-    ["Submit", "Continue to the next phase"].includes(b.textContent?.trim() ?? "") || /^Submit phase \d+$/.test(b.textContent?.trim() ?? ""),
+    ["Submit", "Continue to the next phase"].includes(b.textContent?.trim() ?? "") || /^Submit .+/.test(b.textContent?.trim() ?? ""),
   );
   if (!btn) throw new Error("Confirm button not found in confirm dialog");
   return btn;
