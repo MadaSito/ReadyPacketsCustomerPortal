@@ -8,8 +8,12 @@ type Finding = { line: number; kind: string; text: string };
 const root = resolve(import.meta.dirname, "../..");
 const scriptPath = join(root, "scripts/ci/label-guard.mjs");
 const load = (file: string) => readFileSync(join(root, file), "utf8");
-const { scan, check, parseAllowlist, decode } = (await import(scriptPath)) as {
+type FakeFs = { openSync: () => number; fstatSync: () => { isFile: () => boolean }; readFileSync: () => Buffer; closeSync: () => void };
+const { scan, check, parseAllowlist, decode, openFlags, readTrackedFile, ReadError } = (await import(scriptPath)) as {
   decode: (bytes: Buffer) => string | null;
+  openFlags: (flags: Record<string, number | undefined>, platform: string) => number;
+  readTrackedFile: (full: string, path?: string, fs?: FakeFs) => { text: string | null; skipped: boolean };
+  ReadError: new (message: string) => Error;
   scan: (text: string) => Finding[];
   check: (input: { files: Record<string, string>; allowlist: string }) => { findings: string[]; allowed: number; unused: string[] };
   parseAllowlist: (text: string) => { entries: { path: string; fragment: string | null; line: number }[]; errors: string[] };
@@ -311,6 +315,102 @@ describe("label guard command line", () => {
     expect(result.out).toBe("label guard: cannot read locked.ts: EACCES\n");
     expect(result.err ?? "").toBe("");
     done();
+  });
+});
+
+describe("label guard open flags (N-P46 b)", () => {
+  const flags = { O_RDONLY: 0, O_NOFOLLOW: 0x20000, O_NONBLOCK: 0x800 };
+  const { O_NOFOLLOW: _gone, ...withoutNoFollow } = flags;
+
+  // Mutation caught: leaving O_NOFOLLOW out silently (\`?? 0\`) instead of refusing to load.
+  it("refuses to load outside Windows when O_NOFOLLOW is missing, naming the platform", () => {
+    for (const platform of ["linux", "darwin", "freebsd"]) {
+      expect(() => openFlags(withoutNoFollow, platform)).toThrow(`label guard: O_NOFOLLOW is not available on ${platform}; refusing to run`);
+    }
+  });
+
+  // Mutation caught: refusing on Windows too, where the flag does not exist.
+  it("leaves the flag out on Windows, where it does not exist", () => {
+    expect(openFlags(withoutNoFollow, "win32")).toBe(0x800);
+  });
+
+  // Mutation caught: dropping O_NOFOLLOW (or O_NONBLOCK) from the flags when they exist.
+  it("opens with O_NOFOLLOW and O_NONBLOCK when they exist", () => {
+    expect(openFlags(flags, "linux")).toBe(0x20800);
+    expect(openFlags(flags, "win32")).toBe(0x20800);
+  });
+
+  // Mutation caught: computing the flags without the check at load (the check must run when the script loads).
+  it("computes the flags through the check when the script loads", () => {
+    expect(load("scripts/ci/label-guard.mjs")).toMatch(/^const OPEN_FLAGS = openFlags\(constants, process\.platform\);$/m);
+  });
+});
+
+describe("label guard descriptor close (N-P46 c)", () => {
+  const err = (code: string) => Object.assign(new Error(code), { code });
+  /** A fake fs whose closeSync records each close of descriptor 7, then runs the override (if any). */
+  const fakeFs = (over: Partial<FakeFs> = {}) => {
+    const closed: number[] = [];
+    const fs: FakeFs = {
+      openSync: () => 7,
+      fstatSync: () => ({ isFile: () => true }),
+      readFileSync: () => Buffer.from("clean\n"),
+      ...over,
+      closeSync: () => {
+        closed.push(7);
+        over.closeSync?.();
+      },
+    };
+    return { fs, closed };
+  };
+  const failure = (fn: () => unknown) => {
+    try {
+      fn();
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error("expected a throw");
+  };
+
+  // Mutations caught: a bare closeSync in finally (a raw error escapes, not a ReadError), and a swallowed close error.
+  it("reports a close error as a read error naming the path and the code", () => {
+    const { fs, closed } = fakeFs({ closeSync: () => { throw err("EIO"); } });
+    const error = failure(() => readTrackedFile("/x/a.ts", "a.ts", fs));
+    expect(error).toBeInstanceOf(ReadError);
+    expect(error.message).toBe("label guard: cannot read a.ts: EIO");
+    expect(closed).toEqual([7]);
+  });
+
+  // Mutation caught: the close error replacing the read error that came first.
+  it("reports the read error, not the close error, when both fail, and still closes once", () => {
+    const { fs, closed } = fakeFs({ readFileSync: () => { throw err("EISDIR"); }, closeSync: () => { throw err("EIO"); } });
+    expect(failure(() => readTrackedFile("/x/a.ts", "a.ts", fs)).message).toBe("label guard: cannot read a.ts: EISDIR");
+    expect(closed).toEqual([7]);
+  });
+
+  // Mutation caught: a close error after a skip (not a regular file) being ignored.
+  it("fails on a close error after a skipped entry too", () => {
+    const { fs } = fakeFs({ fstatSync: () => ({ isFile: () => false }), closeSync: () => { throw err("EBADF"); } });
+    expect(failure(() => readTrackedFile("/x/sub", "sub", fs)).message).toBe("label guard: cannot read sub: EBADF");
+  });
+
+  // Mutation caught: not closing the descriptor on the skip, read and read-error paths.
+  it("closes the descriptor exactly once on the read, skip and read-error paths", () => {
+    const read = fakeFs();
+    expect(readTrackedFile("/x/a.ts", "a.ts", read.fs)).toEqual({ text: "clean\n", skipped: false });
+    const skip = fakeFs({ fstatSync: () => ({ isFile: () => false }) });
+    expect(readTrackedFile("/x/sub", "sub", skip.fs)).toEqual({ text: null, skipped: true });
+    const bad = fakeFs({ readFileSync: () => { throw err("EIO"); } });
+    expect(failure(() => readTrackedFile("/x/a.ts", "a.ts", bad.fs))).toBeInstanceOf(ReadError);
+    expect([read.closed, skip.closed, bad.closed]).toEqual([[7], [7], [7]]);
+  });
+
+  it("does not close when the open itself fails, and skips ELOOP and ENOENT", () => {
+    for (const code of ["ELOOP", "ENOENT"]) {
+      const { fs, closed } = fakeFs({ openSync: () => { throw err(code); } });
+      expect(readTrackedFile("/x/a.ts", "a.ts", fs)).toEqual({ text: null, skipped: true });
+      expect(closed).toEqual([]);
+    }
   });
 });
 
