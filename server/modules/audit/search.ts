@@ -1,5 +1,5 @@
 /**
- * Audit center read side: search, detail, pivots, statistics, SIEM read API. Owner: audit engineer.
+ * Audit center read side: search, detail, pivots, statistics, SIEM read API. Owner: audit maintainer.
  * Every read by a person is itself audited (fail closed: if that audit cannot be written, the read is refused).
  */
 import { and, asc, eq, gt, inArray, lte, sql } from "drizzle-orm";

@@ -1,6 +1,6 @@
 /**
  * Increment 06 D7: sign-in step signals for the protection module (automatic bans, correlation).
- * Owner: identity_engineer. Port owner: http_security_engineer (`services.protection.recordSignInSignal`).
+ * Owner: identity maintainer. Port owner: HTTP security maintainer (`services.protection.recordSignInSignal`).
  *
  * Rules:
  * - The banned-IP precheck runs at the HTTP entry points (protection module), before these procedures.

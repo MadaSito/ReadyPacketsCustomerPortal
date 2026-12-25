@@ -1,5 +1,5 @@
 /**
- * /admin/promotions/new and /admin/promotions/:promotionId/edit — every control of contract D3. Owner: audit engineer.
+ * /admin/promotions/new and /admin/promotions/:promotionId/edit — every control of contract D3. Owner: audit maintainer.
  * Client checks are for fast, specific feedback; the server validates everything again (and decides).
  * After creation the code is shown once (masked, with Show) together with its link; it can be revealed again later.
  */

@@ -1,5 +1,5 @@
 /**
- * Audit module (audit center) — public service surface and factory. Owner: audit engineer.
+ * Audit module (audit center) — public service surface and factory. Owner: audit maintainer.
  * Reached as `deps.services.auditCenter` (the emitter is `deps.audit`). See API.md.
  */
 import type { ModuleDeps } from "../../container.js";

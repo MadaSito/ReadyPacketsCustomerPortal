@@ -1,5 +1,5 @@
 /**
- * Retention policies, legal holds and the retention job. Owner: audit engineer.
+ * Retention policies, legal holds and the retention job. Owner: audit maintainer.
  *
  * - No policy for a category ⇒ keep forever (no invented universal legal period).
  * - Policy bounds 30..3650 days. Only SEALED events are removable, and each removal writes a tombstone that

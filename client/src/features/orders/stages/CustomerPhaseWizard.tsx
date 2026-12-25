@@ -1,8 +1,8 @@
 /**
- * D4 customer phase wizard — container (package E, audit_engineer; D2.5 policy acknowledgement: engagement_engineer).
+ * D4 customer phase wizard — container (package E, audit maintainer; D2.5 policy acknowledgement: engagement maintainer).
  * Mounted on the customer order page at the "increment 07 customer phase mount" anchor of OrderDetailView. Reads
  * `orders.stages.workspace` (and `compliance.acceptance.forPhase` when the phase acknowledges a policy) and calls
- * `next` / `submit`; the action panels belong to assurance (questions) and files_engineer (uploads, team files).
+ * `next` / `submit`; the action panels belong to assurance (questions) and files maintainer (uploads, team files).
  * If the workspace cannot be read, the previous checklist (`fallback`) is shown so the page keeps working.
  * The workspace is read again on window focus and every 30 s while the page is visible; changes made elsewhere
  * are announced politely (lead QA ruling 9).

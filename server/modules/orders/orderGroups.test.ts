@@ -51,7 +51,7 @@ beforeAll(async () => {
   h.services.identity = {
     ...identity,
     users: {
-      // identity_engineer's D1 port (synthetic parts; `other` has a one-word name and no customer ID).
+      // identity maintainer's D1 port (synthetic parts; `other` has a one-word name and no customer ID).
       async namePartsInTx(_tx: DbOrTx, userId: number) {
         if (userId === zeus.id) return { firstName: "Zeus", lastName: "Greene", preferredName: null, customerRef: "RPCUS-A1B2CJJG5" };
         return { firstName: "Li", lastName: "", preferredName: null, customerRef: null };
@@ -200,7 +200,7 @@ describe("D3 add-on orders", () => {
   });
 });
 
-describe("D3 add-on lock scope and order (http_security findings)", () => {
+describe("D3 add-on lock scope and order (HTTP security findings)", () => {
   /** Opens a transaction on another connection that runs `body` and then holds its locks until `release()`. */
   function holdLocks(body: (tx: Parameters<Parameters<TestDb["db"]["transaction"]>[0]>[0]) => Promise<void>) {
     let release!: () => void;

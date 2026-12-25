@@ -1,6 +1,6 @@
 /**
  * Redaction and log-injection neutralisation shared by the operational logger and the audit envelope
- * validator. Owner: audit engineer.
+ * validator. Owner: audit maintainer.
  *
  * Two layers (OWASP Logging Cheat Sheet):
  *  1. KEY-based: any key whose name suggests secret material is replaced wholesale.

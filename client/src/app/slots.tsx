@@ -112,11 +112,11 @@ export function MfaEnrolmentSlot({ onComplete, showHeading }: { onComplete: () =
 
 /**
  * Increment 07 package A: feature-owned regions of the shared phase form (see `@/ui/phases/slotTypes`).
- * - Phase actions (siem_engineer, D5): `features/automations/phaseSlots.tsx` → `PhaseActionsSlot`, value = `stageActions`
+ * - Phase actions (SIEM maintainer, D5): `features/automations/phaseSlots.tsx` → `PhaseActionsSlot`, value = `stageActions`
  *   without `webhookTargetKey` (preserve unknown keys).
- * - Webhook selector (integrations_engineer, D7): `features/integrations/phaseSlots.tsx` → `PhaseWebhookSlot`,
+ * - Webhook selector (integrations maintainer, D7): `features/integrations/phaseSlots.tsx` → `PhaseWebhookSlot`,
  *   value = `stageActions.webhookTargetKey` (string | null).
- * - File sync (portable_ops_engineer, D12): `features/storage/phaseSlots.tsx` → `PhaseFileSyncSlot`,
+ * - File sync (portable ops maintainer, D12): `features/storage/phaseSlots.tsx` → `PhaseFileSyncSlot`,
  *   value = `{ folders, fileSync }` of the stage.
  * Missing module: the slot renders nothing and the phase form shows a neutral "not available" note.
  */

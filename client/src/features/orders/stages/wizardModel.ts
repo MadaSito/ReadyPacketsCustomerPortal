@@ -1,5 +1,5 @@
 /**
- * D4 customer phase wizard — model (package E, audit_engineer; D2.5 policy acknowledgement: engagement_engineer).
+ * D4 customer phase wizard — model (package E, audit maintainer; D2.5 policy acknowledgement: engagement maintainer).
  * Shapes follow server/modules/orders/API.md (`orders.stages.workspace`) and `compliance.acceptance.forPhase`.
  * The server decides everything; these helpers only present it.
  */
@@ -554,7 +554,7 @@ export function openRequirements(steps: readonly WizardStep[]): WizardStep[] {
   return steps.filter((s) => s.key !== "review" && s.blockedReason !== null);
 }
 
-/** Only these extensions belong in the document step; audio goes to the audio step (files_engineer's guidance). */
+/** Only these extensions belong in the document step; audio goes to the audio step (files maintainer's guidance). */
 export const DOCUMENT_EXTENSIONS: readonly string[] = ["pdf", "png", "jpg", "jpeg", "docx"];
 export const AUDIO_EXTENSIONS: readonly string[] = ["wav", "webm", "mp4", "m4a", "ogg", "mp3", "aac", "caf"];
 

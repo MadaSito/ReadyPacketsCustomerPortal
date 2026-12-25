@@ -1,4 +1,4 @@
-/** Feature registry. Owner: integrator (/root). One line per feature; features never import each other. */
+/** Feature registry. Owner: integrator (the lead). One line per feature; features never import each other. */
 import { createElement, type ComponentType } from "react";
 import type { FeatureRoutes, RouteDef, RouteWrapper } from "@/lib/routes";
 import { authFeature } from "@/features/auth/routes";

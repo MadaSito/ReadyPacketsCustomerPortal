@@ -58,7 +58,7 @@ export const TASK_NOTE_MAX = 4000;
 export const GATE_SIGNATURE_MODES = ["checkbox", "typed_name"] as const;
 export const FOLDER_TEMPLATE_MAX = 400;
 
-/** Part B (B7): storage folder template; validated by the shared path rules (portable_ops_engineer). */
+/** Part B (B7): storage folder template; validated by the shared path rules (portable ops maintainer). */
 export const storageFolderSchema = z
   .string()
   .trim()

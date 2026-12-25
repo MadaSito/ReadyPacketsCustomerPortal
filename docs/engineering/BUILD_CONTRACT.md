@@ -253,7 +253,7 @@ block — code against the agreed signature and use a fake in tests.
 - **Never** use `localStorage`, `sessionStorage`, `indexedDB`, cookies, `alert/confirm/prompt`,
   `dangerouslySetInnerHTML`, inline styles for colours, or raw hex colours. Use the design-system components
   and semantic tokens from `@/ui` only (documented in `client/src/ui/README.md`, published by the UI
-  foundation engineer — **do not start pages until that README exists**; build your server side first).
+  foundation maintainer — **do not start pages until that README exists**; build your server side first).
 - Expected kit (names fixed, props per README): `Button, IconButton, Field, Input, Textarea, Select,
   Checkbox, Switch, RadioGroup, Card, PageHeader, Section, DataTable (responsive table → stacked cards),
   FilterBar, Badge, StatusBadge, Tabs, Dialog, ConfirmDialog, Drawer, DropdownMenu, Tooltip, useToast,

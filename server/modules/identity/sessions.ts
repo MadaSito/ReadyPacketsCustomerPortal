@@ -105,7 +105,7 @@ export function combineProof(previous: MfaProof | null | undefined, next: MfaPro
   return previous === "strong" || next === "strong" ? "strong" : "email";
 }
 
-/** Port at `deps.services.assurance.invalidateEmailCodesInTx` (assurance_builder). Absent in isolated harnesses. */
+/** Port at `deps.services.assurance.invalidateEmailCodesInTx` (assurance maintainer). Absent in isolated harnesses. */
 type EmailCodeInvalidationPort = { invalidateEmailCodesInTx?: (tx: Tx, input: { userId: number; sessionIds?: readonly string[] }) => Promise<number> };
 
 export interface SessionListItem {

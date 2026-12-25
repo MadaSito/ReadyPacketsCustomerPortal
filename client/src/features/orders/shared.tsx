@@ -1,4 +1,4 @@
-/** Orders feature — shared presentation helpers. Owner: orders_engineer. */
+/** Orders feature — shared presentation helpers. Owner: orders maintainer. */
 import { Archive, Lock } from "lucide-react";
 import { Badge, WorkflowStatusBadge } from "@/ui";
 

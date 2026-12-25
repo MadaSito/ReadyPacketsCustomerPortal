@@ -1,5 +1,5 @@
 /**
- * Mail Templates module — Drizzle MySQL tables. Owner: compliance_engineer (Package D).
+ * Mail Templates module — Drizzle MySQL tables. Owner: compliance maintainer (Package D).
  *
  * Additive schema for Increment 03:
  *  - `mail_templates`: system templates mirroring built-in `mailer.registerTemplate` keys and

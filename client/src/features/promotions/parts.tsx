@@ -1,4 +1,4 @@
-/** Discount codes — shared admin parts: status badge, redemptions table with manual release, CSV export. Owner: audit engineer. */
+/** Discount codes — shared admin parts: status badge, redemptions table with manual release, CSV export. Owner: audit maintainer. */
 import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, CalendarClock, CheckCircle2, CircleSlash, Download, PauseCircle, Ticket, TimerOff } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";

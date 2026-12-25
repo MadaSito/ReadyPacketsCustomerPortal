@@ -1,6 +1,6 @@
 /**
  * Staff/admin portal pieces shared by the shells and by features (increment 07.1, D1/D3/D4).
- * Owner: UI foundation engineer. Features may import from "@/app/portal".
+ * Owner: UI foundation maintainer. Features may import from "@/app/portal".
  *
  *   const staff = useIsStaffViewer();                  // true for a signed-in staff/admin session
  *   if (staff) return <StaffOrderHandoff />;           // /orders/new, /cart, /cart/checkout

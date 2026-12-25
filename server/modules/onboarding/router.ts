@@ -1,7 +1,7 @@
 /**
  * Increment 12 — tRPC router for the Customer Welcome Wizard (`appRouter.onboarding`).
  *
- * Owner: integrations_engineer (`server/modules/onboarding/router.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/router.ts`).
  *
  * Sub-routers:
  *  - `onboarding.admin.*`: `adminProcedure.use(requireCapability("onboarding.manage"))`

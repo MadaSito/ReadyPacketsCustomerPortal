@@ -1,5 +1,5 @@
 /**
- * Compliance console — shared types, labels and pure helpers. Owner: orders_engineer (compliance admin UI).
+ * Compliance console — shared types, labels and pure helpers. Owner: orders maintainer (compliance admin UI).
  * Types are inferred from the server router so the console never drifts from the API.
  */
 import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";

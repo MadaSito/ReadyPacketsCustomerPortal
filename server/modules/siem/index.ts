@@ -1,5 +1,5 @@
 /**
- * Siem module — public service surface and factory. Owner: siem module engineer.
+ * Siem module — public service surface and factory. Owner: siem module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.siem` at call time.
  */
 import { performance } from "node:perf_hooks";

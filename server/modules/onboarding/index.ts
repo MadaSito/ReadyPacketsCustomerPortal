@@ -1,7 +1,7 @@
 /**
  * Increment 12 — Customer Welcome Wizard module (`server/modules/onboarding`).
  *
- * Owner: integrations_engineer.
+ * Owner: integrations maintainer.
  *
  * Exposes:
  *  - `port`: `OnboardingPort` (`requiresOnboarding`, `hasPreMfaIntro`) consumed by `identity.transitions`

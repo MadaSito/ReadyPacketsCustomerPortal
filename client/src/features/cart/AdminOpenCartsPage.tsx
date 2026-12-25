@@ -1,6 +1,6 @@
 /**
  * Staff/Admin open-carts operations view (/admin/carts, capability `carts.read_all`).
- * Owner: recovery_ops_engineer (Increment 04, Package L).
+ * Owner: recovery ops maintainer (Increment 04, Package L).
  *
  * Security & privacy invariant:
  *  - Read-only operational visibility into open customer carts.

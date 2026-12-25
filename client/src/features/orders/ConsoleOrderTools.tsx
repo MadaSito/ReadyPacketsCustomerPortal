@@ -1,6 +1,6 @@
 /**
  * Increment 04 item 13 — console order actions: customer picker, new order for a customer, and access grants
- * for one order or all of a customer's orders. Owner: orders_engineer. The server enforces every rule
+ * for one order or all of a customer's orders. Owner: orders maintainer. The server enforces every rule
  * (capabilities, step-up for grants, feature flag); the UI only hides what the role cannot do.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,7 +10,7 @@ import { roleHasCapability } from "@shared/capabilities";
 import { useSession } from "@/lib/session";
 import { useFeatureEnabled } from "@/lib/features";
 import { errorMessage, useTRPC, useTRPCClient } from "@/lib/trpc";
-// Increment 05 (C3): shared discount code field (audit_engineer), imported by /root's direction.
+// Increment 05 (C3): shared discount code field (audit maintainer), imported by the lead's direction.
 import { PromoCodeField } from "@/features/promotions/PromoCodeField";
 import {
   Badge, Button, Callout, DataTable, DateTime, Dialog, Field, Input, Money, RadioGroup, Select, StepUpCancelledError, Textarea, useStepUp, useToast,

@@ -1,4 +1,4 @@
-/** Published versions of one workflow (/admin/workflows/:workflowId/versions). Owner: orders_engineer. Read-only. */
+/** Published versions of one workflow (/admin/workflows/:workflowId/versions). Owner: orders maintainer. Read-only. */
 import { useQuery } from "@tanstack/react-query";
 import { Copy, GitCompareArrows } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";

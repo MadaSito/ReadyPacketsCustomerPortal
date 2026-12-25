@@ -1,4 +1,4 @@
-/** /admin/backups/:backupId — archive facts, verification ledger, restore drill records, holds, verify and download. Owner: audit engineer. */
+/** /admin/backups/:backupId — archive facts, verification ledger, restore drill records, holds, verify and download. Owner: audit maintainer. */
 import { useState } from "react";
 import { Link, useParams } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

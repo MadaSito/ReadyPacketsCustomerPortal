@@ -1,5 +1,5 @@
 /**
- * Validated runtime configuration. Owner: platform engineer.
+ * Validated runtime configuration. Owner: platform maintainer.
  *
  * Rules:
  *  - No defaults for secrets. Missing/weak/placeholder/duplicated secrets refuse startup (fail closed).

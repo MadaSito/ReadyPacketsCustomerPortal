@@ -1,4 +1,4 @@
-/** Saved queries and incident cases. Owner: audit engineer. All mutations are audited inside their transaction. */
+/** Saved queries and incident cases. Owner: audit maintainer. All mutations are audited inside their transaction. */
 import { and, desc, eq, inArray, lt, or } from "drizzle-orm";
 import { conflict, notFound, validation } from "../../core/errors.js";
 import { ulid, ULID_PATTERN } from "../../core/ids.js";

@@ -1,7 +1,7 @@
 /**
  * Increment 08 (D6) — the customer wizard for orders whose workflow has no phase actions ("derived" formats 1/2;
- * audit_engineer). It offers only what the server already allows: the workflow acknowledgements, the order's intake
- * questionnaires, document and audio uploads (files_engineer's unscoped `FileUploadPanel`), then "Finish" when the
+ * audit maintainer). It offers only what the server already allows: the workflow acknowledgements, the order's intake
+ * questionnaires, document and audio uploads (files maintainer's unscoped `FileUploadPanel`), then "Finish" when the
  * order has exactly one forward status change the customer may make. With nothing to do it shows the waiting screen.
  * No new permissions: every call is the same one the order details already make, and the server checks it again.
  * Increment 15: each upload step lists what the customer already uploaded at this status (Download / Listen); a step

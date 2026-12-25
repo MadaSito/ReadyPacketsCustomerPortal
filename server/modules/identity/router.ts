@@ -1,5 +1,5 @@
 /**
- * Identity module — tRPC router (mounted at `trpc.identity.*`). Owner: identity module engineer.
+ * Identity module — tRPC router (mounted at `trpc.identity.*`). Owner: identity module maintainer.
  * Routers validate + guard + call the service. Business rules and scope live in the service.
  */
 import { z } from "zod";

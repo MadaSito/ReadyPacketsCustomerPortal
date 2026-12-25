@@ -1,5 +1,5 @@
 /**
- * Trash centre tRPC router (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Trash centre tRPC router (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  *
  * Capability gates (each re-verified inside mutating DB transactions via `guardActorInTx`):
  *   - `trash.read`: `list`, `counts`, `movedByOptions`, `summarize`, `settings.get`, `settings.preview`

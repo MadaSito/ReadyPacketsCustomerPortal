@@ -1,6 +1,6 @@
 /**
  * Increment 05 (C3) — orders pricing hook for promotion codes, against a FAKE promotions module (the real one is
- * siem_engineer's C1). Covers: uniform refusal when the module is absent or off, preview in quote, redemption in
+ * SIEM maintainer's C1). Covers: uniform refusal when the module is absent or off, preview in quote, redemption in
  * the creation transaction (before the order row; a refusal or a later failure writes nothing), owner-judged
  * eligibility for staff-created orders, release on cancel before payment only, and inconsistent outcomes refused.
  * All data SYNTHETIC.

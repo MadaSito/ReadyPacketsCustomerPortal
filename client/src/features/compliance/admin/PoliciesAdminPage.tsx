@@ -1,4 +1,4 @@
-/** Console policy documents (/admin/policies). Owner: orders_engineer (compliance admin UI). Ships empty; no built-in policies. */
+/** Console policy documents (/admin/policies). Owner: orders maintainer (compliance admin UI). Ships empty; no built-in policies. */
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { FileText, Plus, Upload } from "lucide-react";
 import { useState, type FormEvent } from "react";

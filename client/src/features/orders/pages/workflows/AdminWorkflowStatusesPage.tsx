@@ -1,5 +1,5 @@
 /**
- * Console status catalogue (/admin/workflows/statuses). Owner: recovery_ops_engineer (Increment 07 D2; Increment 10 D1).
+ * Console status catalogue (/admin/workflows/statuses). Owner: recovery ops maintainer (Increment 07 D2; Increment 10 D1).
  *
  * Manages the shared order status catalogue (key, staff label, customer label, badge tone, badge colour, category,
  * default attention, display order, and retirement). Keys are immutable once created. Badge colours apply immediately

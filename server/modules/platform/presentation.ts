@@ -1,5 +1,5 @@
 /**
- * Sign-in presentation: public read model + validated image uploads. Owner: platform engineer.
+ * Sign-in presentation: public read model + validated image uploads. Owner: platform maintainer.
  */
 import { createHash } from "node:crypto";
 import type { Readable } from "node:stream";

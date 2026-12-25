@@ -1,5 +1,5 @@
 /**
- * Aggregated schema for drizzle-kit and the test database helper. Owner: integrator (/root).
+ * Aggregated schema for drizzle-kit and the test database helper. Owner: integrator (the lead).
  * One line per module; do not add tables here.
  */
 export * from "../../modules/identity/schema.js";

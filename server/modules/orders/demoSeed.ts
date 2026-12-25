@@ -2,7 +2,7 @@
  * SYNTHETIC DEMO DATA — never imported by the container or run automatically.
  *
  * The real catalog ships EMPTY: there is intentionally no legacy catalog, no legacy prices and no
- * "Packet 8". An operator (or /root's demo script) may call `seedOrdersDemo` explicitly on a demo or
+ * "Packet 8". An operator (or the lead's demo script) may call `seedOrdersDemo` explicitly on a demo or
  * development installation. Every name says "Demo" so the data cannot be mistaken for real offerings.
  * It goes through the normal audited catalog service (actor = the supplied admin principal).
  */

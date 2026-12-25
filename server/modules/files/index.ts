@@ -1149,7 +1149,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     assertMayUpload: ({ orderId, actor: principal, statusKey }, tx) =>
       deps.services.orders.gates.assertCustomerMayWork({ tx, orderId, actor: principal, action: "upload", statusKey }),
     assertCanReadOrderById: (principal, orderId, tx) => deps.services.orders.assertCanReadOrderById(principal, orderId, { tx }),
-    // Storage (identity_builder, ec7edf9c): read-only, covers route A and managed copies of the file and its derivatives.
+    // Storage (identity maintainer, ec7edf9c): read-only, covers route A and managed copies of the file and its derivatives.
     // Absent in some test harnesses → "unknown".
     externalCopyState: (filePublicId, tx) => {
       const storageConnections = deps.services.storageConnections as Partial<Pick<typeof deps.services.storageConnections, "externalCopyState">> | undefined;

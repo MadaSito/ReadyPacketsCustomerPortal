@@ -1,6 +1,6 @@
 /**
  * Evidence export encoders: JSONL, CSV (formula-injection safe), CEF (escaped per ArcSight CEF rules).
- * Owner: audit engineer. Pure functions — no I/O.
+ * Owner: audit maintainer. Pure functions — no I/O.
  */
 import type { AuditEnvelope, ExternalAuditEvent } from "./envelope.js";
 import { projectForExternal } from "./envelope.js";

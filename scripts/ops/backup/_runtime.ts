@@ -1,6 +1,6 @@
 /**
  * Shared minimal runtime harness for offline/CLI backup & disaster-recovery scripts.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Security rules:
  *  - Secrets and connection strings come strictly from environment / `*_FILE` (never `argv`).

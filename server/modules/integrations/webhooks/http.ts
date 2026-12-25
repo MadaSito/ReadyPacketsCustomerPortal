@@ -1,7 +1,7 @@
 /**
  * Raw HTTP router factory for signed inbound webhook endpoints (Package I).
  *
- * Mounted by `http_security_engineer` in `server/http` at `/api/webhooks/inbound`:
+ * Mounted by HTTP security maintainer in `server/http` at `/api/webhooks/inbound`:
  *  - `POST /:endpointPublicId`
  *  - Expects `req.body` as a raw `Buffer` (up to 256 KiB, no content decompression, no session/CSRF/CORS)
  *  - Adds NO body parser or CORS middleware (owned by `server/http`)

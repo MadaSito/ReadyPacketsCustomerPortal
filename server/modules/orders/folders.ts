@@ -1,5 +1,5 @@
 /**
- * Part B (B7) — storage folder routing for order files (consumer: portable_ops_engineer's copy worker).
+ * Part B (B7) — storage folder routing for order files (consumer: portable ops maintainer's copy worker).
  * Trusted read from the order's PINNED workflow version; the caller validates and resolves the template with
  * shared/orderFileFolder.ts at copy time and applies the precedence slot → workflow → assignment default.
  */

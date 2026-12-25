@@ -539,7 +539,7 @@ export function createFactorService(deps: ModuleDeps) {
   }
 
   /**
-   * Increment 06 D7 (identity_engineer): after the transaction decided the outcome, publish the step signal to
+   * Increment 06 D7 (identity maintainer): after the transaction decided the outcome, publish the step signal to
    * the protection module. Never inside the tx; a signal failure never changes the verification result.
    */
   async function signInSignal(actor: SessionPrincipal, factor: SecondFactorInput, outcome: "success" | "failure"): Promise<void> {

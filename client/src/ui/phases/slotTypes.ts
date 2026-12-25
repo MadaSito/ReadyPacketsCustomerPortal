@@ -43,5 +43,5 @@ import type { StageActions, WorkflowStage } from "@shared/workflowStages";
 export type PhaseActionsSlotValue = Omit<StageActions, "webhookTargetKey">;
 /** integrations (K): `stageActions.webhookTargetKey`; null = "No webhook". */
 export type PhaseWebhookSlotValue = string | null;
-/** portable_ops (L): folders and file-sync targets of the stage. */
+/** portable ops (L): folders and file-sync targets of the stage. */
 export type PhaseFileSyncSlotValue = Pick<WorkflowStage, "folders" | "fileSync">;

@@ -27,7 +27,7 @@ const ACTIVE_STATES: FileArchiveState[] = ["queued", "building", "ready"];
 const STAGE_KEY = /^[a-z][a-z0-9_-]{0,63}$/u;
 const PUBLIC_ID = /^[0-9A-HJKMNP-TV-Z]{26}$/u;
 
-/* ------------------------------------------------------------------ Files port (files_engineer) ------------- */
+/* ------------------------------------------------------------------ Files port (files maintainer) ------------- */
 
 export interface DeliverableFile {
   publicId: string;

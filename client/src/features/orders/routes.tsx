@@ -1,4 +1,4 @@
-/** orders feature — routes, navigation and dashboard widget. Owner: orders_engineer. Every page is lazy. */
+/** orders feature — routes, navigation and dashboard widget. Owner: orders maintainer. Every page is lazy. */
 import { lazy } from "react";
 import { ClipboardList, Package, Plus, Workflow } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

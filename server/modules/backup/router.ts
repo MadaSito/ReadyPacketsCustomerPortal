@@ -1,5 +1,5 @@
 /**
- * Backup module — tRPC router (`trpc.backup.*`). Owner: recovery_ops_engineer.
+ * Backup module — tRPC router (`trpc.backup.*`). Owner: recovery ops maintainer.
  *
  * Security surface note:
  *  Per integrator security decision (`REVIEW-audit-siem-backup.md`), web-initiated restore is NOT exposed.

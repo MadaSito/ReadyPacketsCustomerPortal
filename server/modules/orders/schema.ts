@@ -1,5 +1,5 @@
 /**
- * Orders module — Drizzle MySQL tables. Owner: orders module engineer.
+ * Orders module — Drizzle MySQL tables. Owner: orders module maintainer.
  *
  * Catalog products are versioned: every price/name/feature change writes a NEW immutable
  * `catalog_product_versions` row; order line items snapshot the version they were bought at.

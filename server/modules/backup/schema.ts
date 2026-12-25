@@ -1,5 +1,5 @@
 /**
- * Backup & disaster-recovery Drizzle MySQL tables. Owner: recovery_ops_engineer.
+ * Backup & disaster-recovery Drizzle MySQL tables. Owner: recovery ops maintainer.
  *
  * Conventions:
  *  - `id` BIGINT UNSIGNED auto-increment (installation-local)

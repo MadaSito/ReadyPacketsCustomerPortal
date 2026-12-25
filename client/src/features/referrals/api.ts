@@ -1,6 +1,6 @@
 /**
  * Typed tRPC + HTTP bridge for `client/src/features/referrals/**` (Package G).
- * Keeps `tc.sh` clean both before and after `/root` mounts `referrals: referralsRouter` on `AppRouter`.
+ * Keeps `tc.sh` clean both before and after the lead mounts `referrals: referralsRouter` on `AppRouter`.
  */
 import type { UseMutationOptions, UseQueryOptions } from "@tanstack/react-query";
 import { apiUrl } from "@/lib/runtime";

@@ -1,5 +1,5 @@
 /**
- * Order status colour rendering (increment 10, D1.2). Owner: UI foundation engineer.
+ * Order status colour rendering (increment 10, D1.2). Owner: UI foundation maintainer.
  *
  * - WorkflowStatusBadge: the order/workflow status pill. Tone icon + text always; `color` (untrusted) only
  *   changes the palette when it is an exact palette member, otherwise the tone colours stay.

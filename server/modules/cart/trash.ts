@@ -1,6 +1,6 @@
 /**
  * Cart & Checkout Trash & Permanent Deletion integration (Increment 09, Decisions D2.5, D2.6, D2.8).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Invariants:
  *  - Canonical lock order: `trash_purge_runs (FOR SHARE) -> users (FOR SHARE) -> orders (FOR SHARE) -> carts (FOR UPDATE) -> cart_items`.

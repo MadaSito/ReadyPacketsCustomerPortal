@@ -1,4 +1,4 @@
-/** automations feature — routes and navigation. Owner: audit engineer. Every page is lazy and admin-only; the server re-checks capabilities and step-up. */
+/** automations feature — routes and navigation. Owner: audit maintainer. Every page is lazy and admin-only; the server re-checks capabilities and step-up. */
 import { lazy } from "react";
 import { Workflow } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

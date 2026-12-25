@@ -1,6 +1,6 @@
 /**
  * Audit module — raw HTTP routes, mounted at /api/audit after session resolution and CSRF/origin checks.
- * Owner: audit engineer. Only the private export download lives here.
+ * Owner: audit maintainer. Only the private export download lives here.
  */
 import type { Router } from "express";
 import type { Services } from "../../container.js";

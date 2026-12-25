@@ -1,5 +1,5 @@
 /**
- * Database-backed, restart-safe rate limiter with distinct budgets per category. Owner: http_security engineer.
+ * Database-backed, restart-safe rate limiter with distinct budgets per category. Owner: HTTP security maintainer.
  */
 import { createHmac, hkdfSync } from "node:crypto";
 import { and, asc, eq, gt, isNotNull, lte, or } from "drizzle-orm";

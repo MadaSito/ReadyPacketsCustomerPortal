@@ -1,7 +1,7 @@
 /**
  * Evidence exports: request (audited, step-up) → job streams pages into private object storage →
  * download through the hardened private-download helper (audited, requester only, expiring).
- * Owner: audit engineer.
+ * Owner: audit maintainer.
  */
 import { createHash } from "node:crypto";
 import { Readable } from "node:stream";

@@ -1,6 +1,6 @@
 /**
  * Administrator "Cart suggestions" management console (/admin/carts/suggestions, capability `carts.upsells.manage`).
- * Owner: recovery_ops_engineer (Increments 05 & 06, Decisions D2 & D3 / ADR 0043).
+ * Owner: recovery ops maintainer (Increments 05 & 06, Decisions D2 & D3 / ADR 0043).
  */
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
