@@ -687,9 +687,9 @@ function StagePanel({
   );
 }
 
-/** "Phase 2 of 3: Synthesis" — distinct from the steps inside a phase ("Step 1 of 4: Review and accept"). */
-export function phaseHeading(stage: WizardStage, total: number): string {
-  return `Phase ${stage.index + 1} of ${total}: ${stage.customerLabel}`;
+/** Server-owned phase heading (Q1 / S28-6: no index-derived "Phase N of M" prefix; position is shown by the stepper). */
+export function phaseHeading(stage: WizardStage, _total?: number): string {
+  return stage.customerLabel;
 }
 
 /** The label of the phase after `stage`, for "what happens next". */

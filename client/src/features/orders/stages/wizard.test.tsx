@@ -107,7 +107,7 @@ describe("phase wizard guards (lead QA rulings 5 and 3)", () => {
   it("keeps the current phase open while files are pending and says why", async () => {
     setup(workspace(), { pendingUploads: (key) => (key === "phase_2" ? 2 : 0) });
     await userEvent.setup().click(screen.getByRole("button", { name: /Intake.*review/ }));
-    expect(screen.getByRole("heading", { level: 3, name: /Phase 2 of 3/ })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Synthesis" })).toBeInTheDocument();
     const notices = screen.getAllByText("2 files are selected but not uploaded yet. Upload them or clear the selection.");
     expect(notices.some((n) => n.closest("[tabindex='-1']") === document.activeElement)).toBe(true);
   });
@@ -254,7 +254,7 @@ describe("PhaseWizard", () => {
   it("shows progress, the current phase, safe instructions and only the enabled actions", () => {
     setup(workspace());
     expect(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "40");
-    expect(screen.getByRole("heading", { name: "Phase 2 of 3: Synthesis" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Synthesis" })).toBeInTheDocument();
     // Phase overview carries the instructions; steps are questions → audio → review (resumes on audio).
     expect(screen.getByRole("region", { name: "Phase overview" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 4, name: "Step 2 of 3: Record or upload audio" })).toBeInTheDocument();
@@ -298,12 +298,12 @@ describe("PhaseWizard", () => {
     setup(workspace());
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: /Intake/ }));
-    expect(screen.getByRole("heading", { name: "Phase 1 of 3: Intake" })).toHaveFocus();
+    expect(screen.getByRole("heading", { level: 3, name: "Intake" })).toHaveFocus();
     expect(screen.getByText(/This phase is complete/)).toBeInTheDocument();
     expect(screen.getByTestId("action-uploadDocuments")).toHaveTextContent("(read only)");
     expect(screen.queryByRole("button", { name: "Next" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Open Synthesis" }));
-    expect(screen.getByRole("heading", { name: "Phase 2 of 3: Synthesis" })).toHaveFocus();
+    expect(screen.getByRole("heading", { level: 3, name: "Synthesis" })).toHaveFocus();
   });
 
   it("Submit and lock with a required acknowledgement needs the box on the final Review and accept step and sends the server's text hash", async () => {
