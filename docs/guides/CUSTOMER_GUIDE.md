@@ -183,17 +183,25 @@ You can still open your messages from **Open messages** on the **Messages & supp
 
 Orders organised into phases guide you through each step; see [Working through your order's phases](./ORDER_PHASES_HELP.md).
 
-- **List**: `/orders` lists every order you own or that is shared with you, with its status. Invitations to
-  orders other people shared with you appear here too, where you accept or decline them.
+- **List**: `/orders` lists every order you own or that is shared with you, with filter chips (**All**, **Active**,
+  **Needs attention**, **Completed**, and **Canceled**) so you can focus on the orders you want. Invitations to orders
+  other people shared with you appear here too, where you accept or decline them. If your account has more than 500
+  active orders, the dashboard attention counter shows **500+** instead of an exact total, and the **Needs attention**
+  list notes that it covers your 500 newest active orders.
 - **New order**: `/orders/new` is a step-by-step form. Choose products from the catalog, enter a project name and an
   optional **Note for ReadyPackets**, review the summary and submit. If the catalog is empty you see "Nothing is
   available to order yet".
-- **Order detail** has these tabs:
-  - **Overview** — summary and items.
-  - **Activity** — status history.
-  - **Notes** — add a note. Notes you add are visible to you and ReadyPackets staff.
-  - **Sharing** — see [Sharing an order](#sharing-an-order).
+- **Order workspace** (`/orders/:orderId`) shows a phase progress stepper at the top and six always-visible tabs:
+  - **Overview** — summary, next-action banner, project team contact card, and recent activity.
+  - **Your tasks** — the step-by-step phase wizard (questions, uploads, recordings, and review/submit). If the order
+    was shared with you as a **Viewer** (read only), **Your tasks** shows a read-only view with no submission or
+    payment buttons.
   - **Files** — see [Files](#files).
+  - **Messages** — order messages with our team.
+  - **Questions & answers** — intake questions and submitted answers.
+  - **Activity** — status history and timeline.
+  - Additional links on the order open **Invoices** and **Sharing** (see [Sharing an order](#sharing-an-order)) where
+    available. On phones, quick-action shortcuts let you jump straight to your tasks, files, or messages.
 - **Discount codes and cart suggestions** (when your portal has them switched on): see
   [Using a discount code](./DISCOUNT_CODES_HELP.md) and [Suggestions in your cart](./CART_SUGGESTIONS_HELP.md). The
   discount code field is in your cart once it has an item, and at checkout.
@@ -285,6 +293,23 @@ or files offline.
 
 These flows have not yet been checked in real browsers or on physical devices.
 
+## What's new (increment 28): redesigned dashboard and six-tab order workspace
+
+- **Dashboard summary and 500-order cap.** Home shows summary cards for active orders, orders needing your attention,
+  and completed orders, plus an **Up next** card and recent orders. When an account has more than 500 active orders,
+  the dashboard attention counter shows **500+** with a short note explaining the limit, and the **Needs attention**
+  list notes that it covers your 500 newest active orders.
+- **Order list filter chips.** On **Orders** (`/orders`), filter chips let you switch between **All**, **Active**,
+  **Needs attention**, **Completed**, and **Canceled**.
+- **Six-tab order workspace.** Opening an order shows a phase progress bar and six tabs (**Overview**, **Your tasks**,
+  **Files**, **Messages**, along with **Questions & answers** and **Activity**), replacing the old collapsed
+  **Order details** section. Action-needed notifications and e-mails link directly to **Your tasks**.
+- **Phase-name buttons.** Action buttons name the actual phase instead of a phase number — for example
+  **Continue to `<next phase>`**, **Submit `<phase name>`**, and **Open `<phase name>`**. The phase names come from
+  the workflow your administrator set up.
+- **Viewer read-only state.** If an order is shared with you as a **Viewer**, **Your tasks** shows a calm read-only
+  view with no submission buttons, and waiting-for-payment notices offer **View invoice** instead of **Pay now**.
+
 ## What's new (increment 21): order button, file versions and policies
 
 - **One button per order.** Each order on **Orders** and on your dashboard has one main button: **Start order**,
@@ -358,7 +383,7 @@ The first time you sign in, we may show you a few welcome screens before you rea
 ## What's new (increment 08)
 
 - **Your name.** Your profile has **First name**, **Last name** and **Preferred name (optional)**, each up to 50 characters. We greet you by your preferred name, or your first name if you have not set one. Invoices keep your full name.
-- **Order wizard.** Opening an order shows the current phase step by step, for example "Step 2 of 4: Questions". Use **Back** and **Next**; if **Next** is unavailable, the reason is shown next to it. **Submit** asks you to confirm. Everything else about the order is under **Order details**.
+- **Order wizard.** Opening an order shows the current phase step by step, for example "Step 2 of 4: Questions". Use **Back** and **Next**; if **Next** is unavailable, the reason is shown next to it. **Submit** asks you to confirm. (From increment 28, the wizard lives in the **Your tasks** tab alongside **Overview**, **Files**, **Messages**, plus **Questions & answers** and **Activity**, replacing the earlier **Order details** section.)
 - **Adding packets to a project.** On your order, choose **Add packets to this project**. The packets you add become a new order in the same project, with their own invoice and payment. Packets the project already has are marked "Already in this project". A project with more than one order lists them all under **Orders in this project**.
 - **Saved billing information.** Save your billing contact and address under **Account → Billing information**, or when you register. At checkout, choose **Use my saved billing information** or **Enter different billing information**, and tick **Save as my billing information** to keep the new details. **Clear billing information** removes them. Invoices that were already issued never change.
 - **After paying.** The return page checks your payment with Stripe and shows "Payment received" with **Continue to your order**. If the payment is still processing, use **Check payment status**. Do not pay again.

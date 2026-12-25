@@ -1,6 +1,6 @@
 # Increment 28 Contract — Customer Order Workspace & Dashboard
 
-- **Status:** Revision 6 (Contract only; no implementation code until authorised by the lead)
+- **Status:** Revision 6 (Build in draft PR #112)
 - **Base commit:** audited at `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9`; re-verified against `main` `bd8178dfb8752b266f90821ceed576c981ddc3c3` (every file path and line citation in §2, §3.2, §4.1, §7, §7.1, §7.2, §10.1, and §11 was re-checked against `bd8178df` and moved line numbers in `orderService.ts` and `router.ts` were updated).
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; lead rulings `R1`–`R10`, specifically `R8`), plus accessibility and responsive requirements (no colour-only indicators, minimum `44 px` touch targets, `4.5:1` text and `3:1` indicator contrast, responsive at `320 px` / `768 px` / `1280 px`).
 - **Review findings addressed:** `E1`–`E7`, `N-28a`–`N-28o`, `N-28q`–`N-28x`, `L-28f`–`L-28h`, `L-28n`, `O3`, plus lead implementation notes (`needs_attention` bucket & bounded cost). (`N-28p` wording is not recoverable — not held by client maintainer, security reviewer, or the lead — and is treated as superseded by `N-28q`–`N-28s`.)
