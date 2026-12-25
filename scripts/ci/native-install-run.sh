@@ -75,7 +75,7 @@ case $mode in
         printf '\n--- memory\n'; free -m || true
         # Download state, for a job that failed or was cancelled while apt was fetching packages (N-P47).
         printf '\n--- apt and dpkg processes\n'
-        timeout 20 ps -eo pid,ppid,etime,stat,args | grep -E '[a]pt|[d]pkg|/usr/lib/apt/methods' || true
+        timeout 20 ps -eo pid,ppid,etime,stat,args | grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/apt/methods/' || true
         printf '\n--- apt partial downloads\n'
         timeout 20 ls -la /var/lib/apt/lists/partial /var/cache/apt/archives/partial 2>/dev/null || true
         printf '\n--- apt settings for this CI runner only\n'
