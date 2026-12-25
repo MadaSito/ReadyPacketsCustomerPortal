@@ -194,6 +194,31 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     expect(result).toMatchObject({ mode: "job", rerun: [44] });
   });
 
+  it("collapses CR and LF in every returned line, so a step name cannot add a decision line (L-CI30)", () => {
+    const evil = "Build\nrerun=failed-jobs\r\nrerun=job:999";
+    // A failed step with that name (not the pre-flight step), and the same text in an earlier and a later step.
+    const failedStep = job(46, { [PREFLIGHT_STEP]: "success", [product]: "failure" });
+    failedStep.steps = failedStep.steps.map((step) => (step.name === product ? { ...step, name: evil } : step));
+    const earlier = job(47, { "Run actions/checkout@v7": "failure" });
+    earlier.steps = earlier.steps.map((step) => (step.name === "Run actions/checkout@v7" ? { ...step, name: evil } : step));
+    const later = job(48, { [product]: "success" });
+    later.steps = later.steps.map((step) => (step.name === product ? { ...step, name: evil } : step));
+    const clean = (text: string) => text.replace(/[\r\n]+/g, " ");
+    for (const jobs of [[failedStep, job(49)], [earlier, job(49)], [later, job(49)], [failedStep, earlier, later]]) {
+      const ids = jobs.map((one) => one.id);
+      const result = dec({ run: run(), jobs, logs: logs(...ids) });
+      expect(result.lines.every((line) => !/[\r\n]/.test(line))).toBe(true);
+      expect(result.lines.filter((line) => line.startsWith("rerun="))).toEqual([]);
+      // The decision is the same as with plain names.
+      const plain = jobs.map((one) => ({ ...one, steps: one.steps.map((step) => ({ ...step, name: clean(step.name) })) }));
+      const expected = dec({ run: run(), jobs: plain, logs: logs(...ids) });
+      expect({ mode: result.mode, rerun: result.rerun }).toEqual({ mode: expected.mode, rerun: expected.rerun });
+      expect(result.lines).toEqual(expected.lines);
+    }
+    expect(dec({ run: run(), jobs: [failedStep, job(49)], logs: logs(46, 49) })).toMatchObject({ mode: "job", rerun: [49] });
+    expect(dec({ run: run(), jobs: [failedStep, earlier, later], logs: logs(46, 47, 48) }).mode).toBeNull();
+  });
+
   it("skips forks and Dependabot", () => {
     const fork = run({ head_repository: { full_name: "someone/portal" } });
     expect(dec({ run: fork, jobs: [job(34)], logs: logs(34) }).mode).toBeNull();
@@ -219,6 +244,22 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     rmSync(join(dir, "logs", "job-36.log"));
     rmSync(join(dir, "logs", "job-37.log"));
     expect(cli()).toBe("rerun=none");
+  });
+
+  it("prints rerun=none from the command line when jobs.json has no jobs array, instead of throwing (L-CI30)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "preflight-retry-"));
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(join(dir, "logs", "job-50.log"), refusalLog);
+    const cli = () =>
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs")], { encoding: "utf8" })
+        .trim()
+        .split("\n");
+    for (const body of [{ total_count: 1 }, { total_count: 1, jobs: { 50: job(50) } }, { total_count: 1, jobs: "x" }, null]) {
+      writeFileSync(join(dir, "jobs.json"), JSON.stringify(body));
+      expect(cli()).toEqual(["run: no re-run (job list missing)", "rerun=none"]);
+    }
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 
@@ -284,6 +325,9 @@ describe("pre-flight retry wiring", () => {
     expect(workflow).toContain('gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json');
     expect(workflow).not.toContain("toJSON(");
     expect(workflow).toContain("rerun=$(tail -n 1 decision.txt | sed -n 's/^rerun=//p')");
+    // The failed ids are read into a variable first, so a jq failure stops the step under set -e (L-CI30).
+    expect(workflow).toContain(`ids=$(jq -r '.jobs[]? | select(.conclusion == "failure") | .id' jobs.json)\n          for id in $ids; do\n`);
+    expect(workflow).not.toMatch(/for id in \$\(/);
   });
 
   it("prints the marker only on the exit 75 branch of the port check", () => {
@@ -308,5 +352,12 @@ describe("pre-flight retry wiring", () => {
     }
     expect(ALWAYS_RUN).toEqual({ exact: ["Diagnostics (on failure)", "Complete job"], prefix: "Post " });
     expect(load("scripts/ci/native-install-prepare.sh")).toContain('runner-port-check.sh" 80 443 3306 5000');
+  });
+
+  it("re-runs no dependent jobs, because native-install has none, and promises no fixed job count (L-CI30)", () => {
+    // GitHub's re-run endpoints also re-run the jobs that depend on a re-run job.
+    expect(native).not.toMatch(/^\s*needs:/m);
+    expect(workflow).toContain("      - name: Decide, and re-run refused jobs once\n");
+    for (const text of [workflow, load("docs/engineering/SDLC.md")]) expect(text).not.toMatch(/exactly one job|at most one job/i);
   });
 });

@@ -160,7 +160,9 @@ Notes on how the checks behave on this repository:
   step, every earlier step succeeded, every later step (apart from diagnostics and cleanup) was skipped, the
   complete log has the marker line and the run is on attempt 1. If every failed job is eligible, the failed jobs
   are re-run once on fresh runners; if any failure is not eligible, only the first eligible job is re-run and
-  the rest stay red. A missing or incomplete log means no re-run. The decision is
+  the rest stay red. GitHub's re-run endpoints also re-run any job that depends on a re-run job;
+  native-install has no dependent jobs today (no `needs:`), and a unit test fails if one is added. A missing or
+  incomplete log means no re-run. The decision is
   `scripts/ci/preflight-retry-decide.mjs`, with unit tests. Forks and Dependabot runs are skipped. The token
   can only manage Actions runs; no code is checked out. Any other failure, and a second refusal, is handled by
   hand. Results then name the attempt, for example "green on attempt 2 after pre-flight refusal on attempt 1

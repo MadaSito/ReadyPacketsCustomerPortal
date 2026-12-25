@@ -18,6 +18,8 @@
 //
 // If every failed job is eligible, all of them are re-run once ("rerun-failed-jobs"). If any failed job is not
 // eligible, only the first eligible job is re-run and the other eligible jobs are reported and left red.
+// GitHub's re-run endpoints also re-run any job that depends on a re-run job; native-install has none (no
+// "needs:"), and scripts/ci/preflight-retry-decide.test.ts pins that.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -51,8 +53,17 @@ export function hasMarker(text) {
   return false;
 }
 
-/** @returns {{ mode: "failed-jobs" | "job" | null, rerun: number[], lines: string[] }} */
-export function decide({ run, jobs, logs, totalCount }) {
+/**
+ * Every returned line has its CR and LF characters collapsed to one space, so no name or other text from the API
+ * can add a line of its own (and so never a line starting with "rerun=").
+ * @returns {{ mode: "failed-jobs" | "job" | null, rerun: number[], lines: string[] }}
+ */
+export function decide(input) {
+  const result = decideLines(input);
+  return { ...result, lines: result.lines.map((line) => String(line).replace(/[\r\n]+/g, " ")) };
+}
+
+function decideLines({ run, jobs, logs, totalCount }) {
   const none = (why) => ({ mode: null, rerun: [], lines: [`run: no re-run (${why})`] });
   // Every input must be present and well-formed; anything else means no re-run (fail closed).
   if (!Array.isArray(jobs)) return none("job list missing");
@@ -72,8 +83,7 @@ export function decide({ run, jobs, logs, totalCount }) {
   if (failed.length === 0) return none("no failed job");
   const verdicts = failed.map((job) => ({ job, why: ineligible(job, logs[String(job.id)]) }));
   const eligible = verdicts.filter((verdict) => verdict.why === null).map((verdict) => verdict.job);
-  // Job names are printed on one line each, so a name can never add a line of its own.
-  const label = (job) => `job ${job.id} (${String(job.name).replace(/[\r\n]+/g, " ")})`;
+  const label = (job) => `job ${job.id} (${String(job.name)})`;
   const lines = [];
 
   if (eligible.length === 0) {
@@ -113,13 +123,15 @@ function ineligible(job, log) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [runFile, jobsFile, logDir] = process.argv.slice(2);
   const read = (file) => JSON.parse(readFileSync(file, "utf8"));
-  const { jobs, total_count: totalCount } = read(jobsFile);
+  const data = read(jobsFile);
+  // A jobs.json without a jobs array still reaches decide(), which then prints "rerun=none".
+  const jobs = Array.isArray(data?.jobs) ? data.jobs : null;
   const logs = {};
-  for (const job of jobs) {
+  for (const job of jobs ?? []) {
     const file = join(logDir, `job-${job.id}.log`);
     if (existsSync(file)) logs[String(job.id)] = readFileSync(file, "utf8");
   }
-  const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount });
+  const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount: data?.total_count });
   for (const line of lines) console.log(line);
   console.log(`rerun=${mode === "failed-jobs" ? "failed-jobs" : mode === "job" ? `job:${rerun[0]}` : "none"}`);
 }
