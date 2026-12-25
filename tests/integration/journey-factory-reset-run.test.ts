@@ -21,7 +21,7 @@ import { HELD_SQL, HELD_SQL_DB_CLOCK, isHeld } from "../../server/modules/factor
 import { REASON_TEXT } from "../../server/modules/factoryReset/service.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
 import { ATOMIC_GROUP_MAX_ROWS, FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
-import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
+import { CONFIGURATION_PREREQUISITES, STAGE_TABLES, TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
 import { ulid } from "../../server/core/ids.js";
 import { createObjectStorage } from "../../server/modules/files/storage.js";
 import { MAIL_CAPTURE } from "../../server/modules/jobs/mail.js";
@@ -1925,6 +1925,34 @@ describe("factory reset, checkpoint 2 (the run)", () => {
       }
     };
 
+    /**
+     * The progress the runner records for a table it found empty (runner.ts tableBatch / atomicTablesBatch): the table
+     * is added to done, its watermark is COALESCE(MAX(id), 0) = 0 when it has an id column and null otherwise, and
+     * nothing is added to removed. Written for every configuration table before firstGroupTable, in runner order.
+     */
+    const markConfigurationDoneBeforeGroup = async (runPublicId: string, firstGroupTable: string) => {
+      const order = [...CONFIGURATION_PREREQUISITES, ...STAGE_TABLES.configuration];
+      const before = order.slice(0, order.indexOf(firstGroupTable));
+      expect(before.length).toBeGreaterThan(0);
+      const [idRows] = (await sys.t.pool.query(
+        "SELECT table_name AS t FROM information_schema.columns WHERE table_schema = DATABASE() AND column_name = 'id'",
+      )) as unknown as [{ t: string }[]];
+      const withId = new Set(idRows.map((r) => r.t));
+      const [[row]] = (await sys.t.pool.query(
+        "SELECT counts_json AS counts FROM factory_reset_runs WHERE public_id = ?",
+        [runPublicId],
+      )) as unknown as [[{ counts: string }]];
+      const progress = JSON.parse(row!.counts) as { done: string[]; watermarks: Record<string, number | null>; removed: Record<string, number> };
+      const removedBefore = { ...progress.removed };
+      for (const table of before) {
+        if (progress.done.includes(table)) continue;
+        if (!(table in progress.watermarks)) progress.watermarks[table] = withId.has(table) ? 0 : null;
+        progress.done.push(table);
+      }
+      expect(progress.removed).toEqual(removedBefore);
+      await sys.t.pool.query("UPDATE factory_reset_runs SET counts_json = ? WHERE public_id = ?", [JSON.stringify(progress), runPublicId]);
+    };
+
     try {
       RUNNER_LIMITS.atomicGroupMaxRows = 3;
 
@@ -1943,6 +1971,9 @@ describe("factory reset, checkpoint 2 (the run)", () => {
         "UPDATE factory_reset_runs SET stage = 'configuration', stage_index = ? WHERE public_id = ?",
         [configIdx, runConfigOnly],
       );
+      // N-25da: models "the tables before the SSO group were already empty"; this branch tests the wording when nothing was erased earlier.
+      // It edits this run's progress state only, no data, so the branch no longer depends on test order.
+      await markConfigurationDoneBeforeGroup(runConfigOnly, "sso_role_mappings");
       let curA = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runConfigOnly }));
       while (curA.state === "running") {
         curA = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runConfigOnly }));
