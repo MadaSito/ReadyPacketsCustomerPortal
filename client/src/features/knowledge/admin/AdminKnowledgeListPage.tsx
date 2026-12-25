@@ -1,5 +1,5 @@
 /**
- * Console → Knowledge base (`/admin/knowledge`). Owner: platform engineer (admin half of package F, by
+ * Console → Knowledge base (`/admin/knowledge`). Owner: platform maintainer (admin half of package F, by
  * agreement with engagement maintainer). Articles, categories, insights and settings. The server re-checks
  * `knowledge.manage` / `platform.settings.manage` on every call; hiding controls here is UX only.
  */

@@ -1,5 +1,5 @@
 /**
- * Configuration export / import. Owner: platform engineer.
+ * Configuration export / import. Owner: platform maintainer.
  *
  * Format `readypackets.platform-config` v2 (increment 24, contract C1–C10) — strict JSON DATA, never executed.
  *  - The whole payload is encrypted: AES-256-GCM under a key derived by scrypt (N=2^15, r=8, p=1) from a

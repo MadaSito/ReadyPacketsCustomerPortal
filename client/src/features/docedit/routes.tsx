@@ -1,5 +1,5 @@
 /**
- * docedit feature routes (Increment 06 D9). Owner: Package C engineer.
+ * docedit feature routes (Increment 06 D9). Owner: Package C maintainer.
  * Mounted by the lead in `client/src/app/registry.ts` via `export const doceditFeature`.
  */
 import { lazy } from "react";

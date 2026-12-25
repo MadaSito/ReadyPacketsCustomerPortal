@@ -1,4 +1,4 @@
-/** /admin/promotions/redemptions — redemptions across all discount codes, with totals and CSV export. Owner: audit engineer. */
+/** /admin/promotions/redemptions — redemptions across all discount codes, with totals and CSV export. Owner: audit maintainer. */
 import { useQuery } from "@tanstack/react-query";
 import { Breadcrumbs, PageHeader } from "@/ui";
 import { usePromotionsApi } from "./api";

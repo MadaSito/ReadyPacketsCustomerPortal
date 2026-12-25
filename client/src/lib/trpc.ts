@@ -1,5 +1,5 @@
 /**
- * Typed tRPC client + TanStack Query wiring. Owner: UI foundation engineer (integrator-seeded baseline).
+ * Typed tRPC client + TanStack Query wiring. Owner: UI foundation maintainer (integrator-seeded baseline).
  *
  * Usage in components:
  *   const trpc = useTRPC();

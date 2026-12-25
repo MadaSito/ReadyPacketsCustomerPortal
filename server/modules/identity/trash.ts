@@ -1,5 +1,5 @@
 /**
- * Increment 09 (D2) — the customer side of the Trash centre. Owner: identity engineer.
+ * Increment 09 (D2) — the customer side of the Trash centre. Owner: identity maintainer.
  *
  * Trusted, in-process functions for the trash coordinator (`server/modules/trash`). They are NOT on tRPC: the
  * coordinator authorises (trash.manage / trash.purge + step-up), owns idempotency and moves the customer's orders.

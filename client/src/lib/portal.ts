@@ -1,5 +1,5 @@
 /**
- * Portal choice for staff and administrators (increment 07.1, D1/D2). Owner: UI foundation engineer.
+ * Portal choice for staff and administrators (increment 07.1, D1/D2). Owner: UI foundation maintainer.
  *
  * Staff and admins may open customer routes, but they do not own orders or carts (the server refuses with
  * CUSTOMER_ROLE_REQUIRED). A signed-in staff/admin who opens "/" is sent to /admin, unless they chose the

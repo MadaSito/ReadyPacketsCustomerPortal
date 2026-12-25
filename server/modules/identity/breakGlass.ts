@@ -1,6 +1,6 @@
 /**
  * Break-glass support for the assurance local-administrator invariant (increment 03, decision 3).
- * Owner: identity engineer. Consumed by assurance (policy) and scripts/ops/recover-admin.ts (via assurance).
+ * Owner: identity maintainer. Consumed by assurance (policy) and scripts/ops/recover-admin.ts (via assurance).
  */
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { DomainError, notFound } from "../../core/errors.js";

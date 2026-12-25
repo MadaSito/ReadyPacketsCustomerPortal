@@ -1,6 +1,6 @@
 /**
  * Narrow, explicitly typed facade over the identity + assurance tRPC procedures used by the auth/transition
- * screens, the route guard and useStepUp. Owner: UI foundation engineer.
+ * screens, the route guard and useStepUp. Owner: UI foundation maintainer.
  *
  * Why a facade: the screens were built in parallel with the identity/assurance routers. Signatures are taken
  * from server/modules/identity/API.md and server/modules/assurance/API.md (agreed by message). The calls go

@@ -1,5 +1,5 @@
 /**
- * Promotion link landing (`/promo#promo=CODE`, public). Owner: audit engineer.
+ * Promotion link landing (`/promo#promo=CODE`, public). Owner: audit maintainer.
  * Saves the code from the fragment for this browser tab (sessionStorage), strips the fragment at once, and says
  * so. Nothing is applied here: PromoCodeField in the cart and the order wizard offers the saved code.
  */

@@ -1,5 +1,5 @@
 /**
- * Microsoft Entra ID single sign-on (increment 03, package I). Owner: identity engineer.
+ * Microsoft Entra ID single sign-on (increment 03, package I). Owner: identity maintainer.
  *
  * Flow (all state server-side; see API.md "Single sign-on"):
  *   sign-in   GET  /api/identity/sso/start?next=…            → pre-auth cookie + 303 to Entra

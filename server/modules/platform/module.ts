@@ -1,6 +1,6 @@
 /**
  * Platform module factory: schema contract, health aggregation, setup state, presentation and
- * configuration transfer. Owner: platform engineer.
+ * configuration transfer. Owner: platform maintainer.
  */
 import { createActorGuard, type ActorGuard } from "./actorGuard.js";
 import type { Capability } from "../../../shared/capabilities.js";

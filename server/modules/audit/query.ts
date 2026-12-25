@@ -1,5 +1,5 @@
 /**
- * Bounded audit query language: validated AST → parameterised Drizzle SQL. Owner: audit engineer.
+ * Bounded audit query language: validated AST → parameterised Drizzle SQL. Owner: audit maintainer.
  *
  * - No raw SQL, regex or free-text scans. Every field is allowlisted with its operators and a value
  *   validator; every value is bound as a parameter by Drizzle.

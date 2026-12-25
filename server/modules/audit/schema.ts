@@ -1,5 +1,5 @@
 /**
- * Audit module — Drizzle MySQL tables. Owner: audit engineer.
+ * Audit module — Drizzle MySQL tables. Owner: audit maintainer.
  *
  * APPEND-ONLY by application policy: `audit_events`, `audit_chain`, `audit_checkpoints`, `audit_tombstones`
  * and `audit_case_notes` have NO update/delete code paths, except the retention job which deletes

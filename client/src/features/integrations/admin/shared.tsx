@@ -1,5 +1,5 @@
 /**
- * Integrations console — shared helpers. Owner: identity engineer (console UI); server contract: integrations engineer.
+ * Integrations console — shared helpers. Owner: identity maintainer (console UI); server contract: integrations maintainer.
  * Status wording is deliberately truthful: an integration is only "Configured" when the server says so, and a configured
  * provider that has not passed a check is labelled "not yet verified" — the UI never implies an unconfigured or
  * unverified integration works.

@@ -1,5 +1,5 @@
 /**
- * Identity module — Drizzle MySQL tables. Owner: identity engineer.
+ * Identity module — Drizzle MySQL tables. Owner: identity maintainer.
  *
  * `users` is the ONE cross-module foreign-key target. Its core columns below are a team contract
  * (seeded by the integrator): identity may ADD columns/tables freely but must not rename/remove these

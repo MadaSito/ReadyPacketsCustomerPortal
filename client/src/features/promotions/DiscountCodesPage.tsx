@@ -1,4 +1,4 @@
-/** /admin/promotions — "Discount codes": totals, filters, list, status changes, largest-discount guard. Owner: audit engineer. */
+/** /admin/promotions — "Discount codes": totals, filters, list, status changes, largest-discount guard. Owner: audit maintainer. */
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Ticket } from "lucide-react";
 import { useEffect, useRef, useState, type RefObject } from "react";

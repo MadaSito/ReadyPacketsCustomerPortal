@@ -1,6 +1,6 @@
 /**
  * /admin/automations/new and /admin/automations/:automationId/edit — one draft, two builders: a step-by-step
- * wizard (trigger → conditions → actions → review) and a canvas. Owner: audit engineer.
+ * wizard (trigger → conditions → actions → review) and a canvas. Owner: audit maintainer.
  * The canvas has button alternatives for everything drag does (add, move earlier/later, remove).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

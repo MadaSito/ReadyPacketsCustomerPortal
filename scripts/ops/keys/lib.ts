@@ -1,5 +1,5 @@
 /**
- * Pure key-material helpers for the operator CLIs in this folder. Owner: platform engineer.
+ * Pure key-material helpers for the operator CLIs in this folder. Owner: platform maintainer.
  * Nothing here logs; callers decide where (and whether) material is written.
  */
 import { randomBytes } from "node:crypto";

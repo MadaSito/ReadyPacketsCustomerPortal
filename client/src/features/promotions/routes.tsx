@@ -1,4 +1,4 @@
-/** promotions feature — routes and navigation. Owner: audit engineer. The server re-checks every capability, the feature flag and step-up. */
+/** promotions feature — routes and navigation. Owner: audit maintainer. The server re-checks every capability, the feature flag and step-up. */
 import { lazy } from "react";
 import { Ticket } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

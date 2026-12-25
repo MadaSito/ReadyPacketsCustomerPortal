@@ -1,6 +1,6 @@
 /**
  * Canonical versioned audit event envelope (architecture §8.2) + strict input validation.
- * Owner: audit engineer.
+ * Owner: audit maintainer.
  *
  * The envelope is the ONE shape stored, queried, chained, exported and projected for SIEM.
  * Field names are snake_case and aligned with the OpenTelemetry Logs Data Model where applicable.

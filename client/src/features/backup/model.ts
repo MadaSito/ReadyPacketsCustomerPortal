@@ -1,4 +1,4 @@
-/** backup feature — shared types and pure helpers. Owner: audit engineer (UI); server contract: server/modules/backup/API.md. */
+/** backup feature — shared types and pure helpers. Owner: audit maintainer (UI); server contract: server/modules/backup/API.md. */
 import type { inferRouterInputs, inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
 

@@ -1,6 +1,6 @@
 /**
  * Increment 24 (contract C1, C2, C7, C9): how each registry setting takes part in a configuration transfer.
- * Owner: platform engineer. Everything here is derived from the DESTINATION registry (review M2): a file only
+ * Owner: platform maintainer. Everything here is derived from the DESTINATION registry (review M2): a file only
  * ever carries keys and values.
  *
  *  - `transfer: "environment"` (declared on the setting): never exported or imported; always listed in `skipped`.
