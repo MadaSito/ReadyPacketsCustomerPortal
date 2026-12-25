@@ -3,7 +3,7 @@
 #
 #   native-install-run.sh first <auto-install options...>    first installation
 #   native-install-run.sh again <auto-install options...>    second run on the installed machine
-#   native-install-run.sh diagnostics                        state of the machine after a failure
+#   native-install-run.sh diagnostics                        state of the machine after a failure or a cancel
 #
 # The installer's output is shown as it is produced, with the generated administrator password masked, so
 # that it does not end up in a public build log. The unmasked copy stays in a root-only file for the checks.
@@ -73,6 +73,17 @@ case $mode in
         printf '\n--- listeners\n'; ss -Hltnp || true
         printf '\n--- /etc/readypackets\n'; ls -la /etc/readypackets /etc/readypackets/secrets 2>/dev/null || true
         printf '\n--- memory\n'; free -m || true
+        # Download state, for a job that failed or was cancelled while apt was fetching packages (N-P47).
+        printf '\n--- apt and dpkg processes\n'
+        timeout 20 ps -eo pid,ppid,etime,stat,args | grep -E '[a]pt|[d]pkg|/usr/lib/apt/methods' || true
+        printf '\n--- apt partial downloads\n'
+        timeout 20 ls -la /var/lib/apt/lists/partial /var/cache/apt/archives/partial 2>/dev/null || true
+        printf '\n--- apt settings for this CI runner only\n'
+        timeout 20 cat /etc/apt/apt.conf.d/99-readypackets-ci-runner-only 2>/dev/null || true
+        printf '\n--- apt log (last 40 lines)\n'
+        timeout 20 tail -n 40 /var/log/apt/term.log 2>/dev/null || true
+        printf '\n--- network connections (TCP state)\n'
+        timeout 20 ss -Htinp state established || true
         ;;
     *) echo "unknown mode: $mode" >&2; exit 64 ;;
 esac

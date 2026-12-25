@@ -385,7 +385,7 @@ describe("pre-flight retry wiring", () => {
       expect(steps[0]).toBe("uses actions/checkout@v7");
       expect(steps.filter((name) => name === PREFLIGHT_STEP)).toHaveLength(1);
       expect(steps.at(-1)).toBe(ALWAYS_RUN.exact[0]);
-      expect(text).toMatch(/^ {6}- name: Diagnostics \(on failure\)\n {8}if: failure\(\)\n/m);
+      expect(text).toMatch(/^ {6}- name: Diagnostics \(on failure\)\n {8}if: failure\(\) \|\| cancelled\(\)\n/m);
       expect(text.match(/^ {8}if:/gm)).toHaveLength(1);
       expect(text.match(/^ {6}- uses:/gm)).toHaveLength(1);
       expect(text).toMatch(new RegExp(`^ {6}- name: ${PREFLIGHT_STEP}\\n {8}run: sudo [^\\n]*native-install-prepare\\.sh`, "m"));

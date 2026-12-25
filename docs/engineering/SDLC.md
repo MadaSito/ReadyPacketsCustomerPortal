@@ -191,6 +191,20 @@ Notes on how the checks behave on this repository:
   GitHub ever appends a suffix such as "@main" to a run's workflow file, both retries turn off quietly (fail
   closed): the sign would be pre-flight refusals in the refusal table with no retry run after them. A unit test
   pins that a file with an "@" suffix gives no re-run, so this is a deliberate choice.
+- **Stalled package downloads in native-install (N-P47).** On the runner only, before any apt command,
+  `scripts/ci/native-install-prepare.sh` writes `/etc/apt/apt.conf.d/99-readypackets-ci-runner-only` with
+  `Acquire::http::Timeout "60"`, `Acquire::https::Timeout "60"` and `Acquire::Retries "3"`. It prints the apt
+  values before and after, and the step fails if apt does not report the new ones. The script refuses to run
+  outside a CI runner, and nothing under `deploy/` writes or reads the file (a unit test pins both), so a real
+  server keeps its own apt settings; the runner's apt therefore differs slightly from a new server's, which is
+  acceptable for the test harness. "Diagnostics (on failure)" in all three jobs now runs on
+  `failure() || cancelled()`, so a job cancelled at its time limit still leaves evidence, and it prints apt and
+  dpkg processes, partial downloads, the settings file, the end of the apt log and the TCP state of open
+  connections, each command limited to 20 seconds. No step time limit was added. Limits: a download that is
+  slow but still sending data is not cut off and still runs to the job limit; a download that fails after its
+  retries is an ordinary step failure, not a pre-flight refusal, so it is not retried automatically and needs a
+  hand re-run on the lead's word; and diagnostics now also run when a newer push cancels a run, which only adds
+  log output.
 - **MySQL client tools.** The test job installs the Oracle MySQL 8.4 client from the vendor APT repository
   (signing key fingerprint checked before it is trusted), because the backup module calls `mysqldump` /
   `mysql` 8.4 and the hosted runner image ships 8.0. This mirrors the install requirement in

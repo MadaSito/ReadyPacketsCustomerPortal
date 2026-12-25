@@ -129,7 +129,7 @@ jobs:
           curl --silent --fail --max-time 20 --cacert <(sudo cat /etc/readypackets/tls/fullchain.pem) \
             --resolve "$PORTAL_HOST:443:127.0.0.1" -o /dev/null "https://$PORTAL_HOST/readyz"
       - name: Diagnostics (on failure)
-        if: failure()
+        if: failure() || cancelled()
         run: sudo bash scripts/ci/native-install-run.sh diagnostics || true
 
   acme:
@@ -228,7 +228,7 @@ jobs:
           issuer | grep -qi 'pebble' || { echo "expected a certificate from the test authority: $(issuer)"; exit 1; }
           sudo bash scripts/ci/native-install-smoke.sh "$PORTAL_HOST" "$ALIAS_HOST"
       - name: Diagnostics (on failure)
-        if: failure()
+        if: failure() || cancelled()
         run: |
           sudo bash scripts/ci/native-install-run.sh diagnostics || true
           docker logs pebble 2>&1 | tail -80 || true
@@ -259,7 +259,7 @@ jobs:
           RP_CI_BASELINE: ${{ matrix.baseline }}
         run: sudo bash scripts/ci/native-install-upgrade.sh "$PORTAL_HOST" "$ALIAS_HOST" "$ADMIN_EMAIL" "$RP_CI_BASELINE"
       - name: Diagnostics (on failure)
-        if: failure()
+        if: failure() || cancelled()
         run: |
           sudo bash scripts/ci/native-install-run.sh diagnostics || true
           sudo cat /etc/readypackets/upgrade-state 2>/dev/null || true

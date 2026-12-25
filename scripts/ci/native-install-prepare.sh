@@ -14,6 +14,23 @@ set -euo pipefail
 readonly source_dir=${GITHUB_WORKSPACE:?} target=/opt/readypackets-src
 export DEBIAN_FRONTEND=noninteractive
 
+# apt download limits for this CI runner only (N-P47): a download that stops sending data is retried, and then
+# fails within minutes instead of hanging until the job's time limit. Nothing under deploy/ writes or reads this
+# file, so a real server keeps its own apt settings. The values before and after are printed for the log.
+readonly apt_ci_settings=/etc/apt/apt.conf.d/99-readypackets-ci-runner-only
+apt_limits() { apt-config shell retries Acquire::Retries http Acquire::http::Timeout https Acquire::https::Timeout | tr '\n' ' '; echo; }
+echo "apt limits on the runner before: $(apt_limits)"
+cat > "$apt_ci_settings" <<'APT_CI_SETTINGS'
+// Written by scripts/ci/native-install-prepare.sh on a CI runner only; not part of the installer.
+Acquire::http::Timeout "60";
+Acquire::https::Timeout "60";
+Acquire::Retries "3";
+APT_CI_SETTINGS
+echo "apt settings for this CI runner only: $apt_ci_settings"
+limits=$(apt_limits)
+echo "apt limits on the runner now: $limits"
+[[ $limits == "retries='3' http='60' https='60' " ]] || { echo "apt did not take the settings in $apt_ci_settings" >&2; exit 1; }
+
 systemctl stop mysql.service nginx.service apache2.service 2>/dev/null || true
 mapfile -t packages < <(dpkg-query --show --showformat='${Package}\n' |
     grep -E '^(mysql-|libmysqlclient|nginx|libnginx|apache2|certbot|python3-certbot|python3-acme|ffmpeg$)' || true)
