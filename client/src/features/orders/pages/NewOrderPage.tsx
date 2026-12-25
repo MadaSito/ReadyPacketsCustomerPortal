@@ -409,7 +409,7 @@ function CustomerNewOrderWizard({ target }: { target: AddOnTarget | null }) {
                 aria-hidden="true"
                 className={`inline-flex size-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold ${
                   current
-                    ? "bg-action text-white"
+                    ? "bg-action text-on-action"
                     : completed
                       ? "bg-action-soft text-action"
                       : "border border-line-strong bg-surface text-muted"

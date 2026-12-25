@@ -12,8 +12,8 @@
  * - Renders calm read-only states for Viewer grants on `/tasks` (`N-28w`) and payment waiting (`N-28e`).
  */
 import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, CreditCard, Users } from "lucide-react";
-import { type ReactNode } from "react";
+import { ArrowLeft, CreditCard, FileCheck2, RotateCcw, Users } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
@@ -21,6 +21,7 @@ import { PRESENTATION_QUERY_KEY } from "@/app/shell/common";
 import { useAuthApi } from "@/lib/authApi";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, Card, RouteTabPanel, RouteTabs } from "@/ui";
+import { focusOrderWizardAnchor } from "../CustomerOrderActionButton";
 import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
 import { CustomerPhaseWizard, WORKSPACE_REFRESH_MS } from "../stages/CustomerPhaseWizard";
 import { currentStage, isWritable, type WaitingKind } from "../stages/wizardModel";
@@ -39,6 +40,33 @@ export interface ContributedTabEntry {
 }
 
 export type CustomerWorkspaceTab = "overview" | "tasks" | "files" | "messages" | "questions" | "activity";
+
+/**
+ * B2: Exhaustive set of contributed `ORDER_TABS` keys handled by `CustomerOrderWorkspace`.
+ * Automated registry tests assert that every `access === "customer"` tab in `ORDER_TABS`
+ * is present in this set so no customer tab can be silently dropped.
+ */
+export const CUSTOMER_WORKSPACE_HANDLED_TAB_KEYS = new Set<string>([
+  "files",
+  "messages",
+  "intake",
+  "invoices",
+  "history",
+  "refund",
+  "acceptances",
+]);
+
+const SUB_ROUTE_TITLES: Record<string, string> = {
+  invoices: "Invoices",
+  sharing: "Order sharing",
+  refund: "Refund",
+  acceptances: "Acceptances",
+};
+
+// Survives route remount between `/orders/:orderId` and `/orders/:orderId/:tab` so B3 focus and C1 phase selection persist.
+let pendingTasksFocusOrderId: string | null = null;
+let pendingStepperSelection: { orderId: string; stageKey: string; token: number } | null = null;
+let stepperSelectionSeq = 0;
 
 const PRIMARY_TABS = new Set<CustomerWorkspaceTab>([
   "overview",
@@ -104,9 +132,82 @@ export function CustomerOrderWorkspace({
   const api = useAuthApi();
   const [, setLocation] = useLocation();
   const search = useSearch();
-  const hash = typeof window !== "undefined" ? window.location.hash : "";
+  // C6: Read `window.location.hash` once on initial load to honour legacy `#order-wizard-anchor` deep links.
+  // Leaving via the Overview tab clears the legacy hash state so Overview opens cleanly.
+  const [initialHash, setInitialHash] = useState<string>(() =>
+    typeof window !== "undefined" ? window.location.hash : "",
+  );
+  const tabsWrapRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = tabsWrapRef.current;
+    if (!el || !initialHash) return;
+    const clearLegacyHash = () => {
+      setInitialHash("");
+      if (typeof window !== "undefined" && window.location.hash) {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+      }
+    };
+    el.addEventListener("click", clearLegacyHash, true);
+    return () => el.removeEventListener("click", clearLegacyHash, true);
+  }, [initialHash]);
+  const [requestedStageKey, setRequestedStageKey] = useState<string | null>(() =>
+    pendingStepperSelection && pendingStepperSelection.orderId === order.publicId
+      ? pendingStepperSelection.stageKey
+      : null,
+  );
+  const [requestedStageToken, setRequestedStageToken] = useState<number>(() =>
+    pendingStepperSelection && pendingStepperSelection.orderId === order.publicId
+      ? pendingStepperSelection.token
+      : 0,
+  );
+  const [tasksFocusToken, setTasksFocusToken] = useState<number>(() =>
+    pendingTasksFocusOrderId === order.publicId ? 1 : 0,
+  );
 
-  const { activeTab, subRoute } = resolveCustomerWorkspaceRoute(tab, search, hash);
+  const { activeTab, subRoute } = resolveCustomerWorkspaceRoute(tab, search, initialHash);
+
+  // B3: Move focus to `#order-wizard-anchor` when arriving at `/tasks` from the Next-action banner or stepper.
+  useEffect(() => {
+    if (activeTab !== "tasks") return;
+    if (!tasksFocusToken && pendingTasksFocusOrderId !== order.publicId) return;
+    if (pendingTasksFocusOrderId === order.publicId) {
+      pendingTasksFocusOrderId = null;
+    }
+    let attempts = 0;
+    const tryFocus = () => {
+      if (document.getElementById("order-wizard-anchor")) {
+        focusOrderWizardAnchor();
+        return;
+      }
+      attempts += 1;
+      if (attempts < 20) timer = window.setTimeout(tryFocus, 25);
+    };
+    let timer = window.setTimeout(tryFocus, 0);
+    return () => window.clearTimeout(timer);
+  }, [tasksFocusToken, activeTab, order.publicId]);
+
+  // C1: Consume any pending stepper phase selection across `/orders/:id` -> `/orders/:id/tasks` remounts.
+  useEffect(() => {
+    if (activeTab === "tasks" && pendingStepperSelection?.orderId === order.publicId) {
+      pendingStepperSelection = null;
+    }
+  }, [activeTab, order.publicId]);
+
+  // C3: Set a descriptive document title while viewing a preserved sub-route (/invoices, /sharing, /refund, /acceptances).
+  useEffect(() => {
+    if (!subRoute || typeof document === "undefined") return;
+    const prev = document.title;
+    const label = SUB_ROUTE_TITLES[subRoute] ?? subRoute;
+    document.title = `${label} · ${order.projectName} · ReadyPackets`;
+    return () => {
+      document.title = prev;
+    };
+  }, [subRoute, order.projectName]);
+
+  const requestTasksFocus = () => {
+    pendingTasksFocusOrderId = order.publicId;
+    setTasksFocusToken((n) => n + 1);
+  };
 
   // E5: Single lifted `orders.stages.workspace` query for the entire customer workspace.
   const workspaceQuery = useQuery({
@@ -137,9 +238,13 @@ export function CustomerOrderWorkspace({
     retry: false,
   });
 
+  // B4: Orders with no current phase (or no stages) that still have a non-destructive customer transition.
+  const hasFallbackCustomerTransition =
+    !isViewer && order.transitions.some((transition) => !transition.destructive);
+
   const hasCustomerAction =
     !isViewer &&
-    Boolean(
+    (Boolean(
       workspace &&
         current &&
         (isWritable(workspace, current) ||
@@ -147,7 +252,8 @@ export function CustomerOrderWorkspace({
           current.canNext ||
           current.waitingOn === "status_action" ||
           (workspace.customerAcknowledgementsPending ?? 0) > 0),
-    );
+    ) ||
+      (!current && hasFallbackCustomerTransition));
 
   const filesTab = contributed.get("files");
   const messagesTab = contributed.get("messages");
@@ -168,9 +274,12 @@ export function CustomerOrderWorkspace({
       label: "Your tasks",
       href: `${base}/${order.publicId}/tasks`,
       // §8 item 2: never a colour-only dot; explicit text badge when customer has pending action.
+      // Accessible name reads cleanly as "Your tasks, Action needed".
       labelContent: hasCustomerAction ? (
         <span className="inline-flex items-center gap-1.5">
-          <span>Your tasks</span>
+          <span>
+            Your tasks<span className="sr-only">,</span>
+          </span>{" "}
           <Badge tone="info">Action needed</Badge>
         </span>
       ) : undefined,
@@ -230,9 +339,11 @@ export function CustomerOrderWorkspace({
           </Card>
         );
       }
+      const subTitle = SUB_ROUTE_TITLES[subRoute] ?? subRoute;
       return (
         <div className="flex flex-col gap-4">
-          <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-lg font-semibold text-ink">{subTitle}</h2>
             <Button asChild variant="secondary" size="sm" className="min-h-11">
               <Link href={`${base}/${order.publicId}`}>
                 <ArrowLeft className="size-4 shrink-0" aria-hidden="true" />
@@ -254,6 +365,12 @@ export function CustomerOrderWorkspace({
             canceled={workspace?.progress.canceled}
             customerOrderAction={order.customerOrderAction}
             workspace={workspace}
+            workspaceError={workspaceQuery.isError}
+            onRetryWorkspace={() => {
+              void workspaceQuery.refetch();
+            }}
+            hasFallbackCustomerTransition={hasFallbackCustomerTransition}
+            onOpenTasks={requestTasksFocus}
             payableInvoice={
               payableInvoice
                 ? { publicId: payableInvoice.invoicePublicId, invoiceNumber: payableInvoice.invoiceNumber }
@@ -275,6 +392,8 @@ export function CustomerOrderWorkspace({
         <div id="order-wizard-anchor" tabIndex={-1} className="outline-none">
           <CustomerPhaseWizard
             orderId={order.publicId}
+            requestedStageKey={requestedStageKey}
+            requestedStageToken={requestedStageToken}
             workspaceState={{
               data: workspaceQuery.data,
               error: workspaceQuery.error,
@@ -311,12 +430,16 @@ export function CustomerOrderWorkspace({
     }
 
     if (activeTab === "files") {
-      return filesTab ? (
-        filesTab.content
-      ) : (
-        <Card title="Files">
-          <p className="text-sm text-body">No files have been uploaded or shared on this order yet.</p>
-        </Card>
+      return (
+        <div id="order-files-panel-anchor" tabIndex={-1} className="outline-none">
+          {filesTab ? (
+            filesTab.content
+          ) : (
+            <Card title="Files">
+              <p className="text-sm text-body">No files have been uploaded or shared on this order yet.</p>
+            </Card>
+          )}
+        </div>
       );
     }
 
@@ -376,20 +499,27 @@ export function CustomerOrderWorkspace({
     <div className="flex flex-col gap-6">
       <OrderPhaseStepper
         workspace={workspace}
-        onSelectPhase={() => {
+        onSelectPhase={(stageKey) => {
+          stepperSelectionSeq += 1;
+          pendingStepperSelection = { orderId: order.publicId, stageKey, token: stepperSelectionSeq };
+          setRequestedStageKey(stageKey);
+          setRequestedStageToken(stepperSelectionSeq);
+          requestTasksFocus();
           setLocation(`${base}/${order.publicId}/tasks`);
         }}
       />
 
       <div>
-        <RouteTabs
-          idBase="order-tabs"
-          label="Order sections"
-          value={activeTab}
-          items={tabItems}
-        />
+        <div ref={tabsWrapRef}>
+          <RouteTabs
+            idBase="order-tabs"
+            label="Order sections"
+            value={activeTab}
+            items={tabItems}
+          />
+        </div>
 
-        {/* E4: Compact mobile/tablet shortcuts row directly beneath tabs (< lg) */}
+        {/* E4 & B1: Compact mobile/tablet shortcuts row directly beneath tabs (< lg) */}
         <nav aria-label="Order billing and sharing" className="mt-3 flex flex-wrap gap-2 lg:hidden">
           <Button asChild variant="secondary" size="sm" className="min-h-11">
             <Link href={`${base}/${order.publicId}/invoices`}>
@@ -403,6 +533,22 @@ export function CustomerOrderWorkspace({
               Sharing
             </Link>
           </Button>
+          {refundTab ? (
+            <Button asChild variant="secondary" size="sm" className="min-h-11">
+              <Link href={`${base}/${order.publicId}/refund`}>
+                <RotateCcw className="size-4 shrink-0" aria-hidden="true" />
+                {refundTab.label}
+              </Link>
+            </Button>
+          ) : null}
+          {acceptancesTab ? (
+            <Button asChild variant="secondary" size="sm" className="min-h-11">
+              <Link href={`${base}/${order.publicId}/acceptances`}>
+                <FileCheck2 className="size-4 shrink-0" aria-hidden="true" />
+                {acceptancesTab.label}
+              </Link>
+            </Button>
+          ) : null}
         </nav>
 
         <div className="mt-6 grid gap-6 lg:grid-cols-12">
@@ -434,6 +580,22 @@ export function CustomerOrderWorkspace({
                     Order sharing
                   </Link>
                 </Button>
+                {refundTab ? (
+                  <Button asChild variant="secondary" className="min-h-11 w-full justify-start">
+                    <Link href={`${base}/${order.publicId}/refund`}>
+                      <RotateCcw className="size-4 shrink-0" aria-hidden="true" />
+                      {refundTab.label}
+                    </Link>
+                  </Button>
+                ) : null}
+                {acceptancesTab ? (
+                  <Button asChild variant="secondary" className="min-h-11 w-full justify-start">
+                    <Link href={`${base}/${order.publicId}/acceptances`}>
+                      <FileCheck2 className="size-4 shrink-0" aria-hidden="true" />
+                      {acceptancesTab.label}
+                    </Link>
+                  </Button>
+                ) : null}
               </div>
             </Card>
           </aside>

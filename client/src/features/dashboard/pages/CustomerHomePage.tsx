@@ -107,9 +107,9 @@ function KpiTile({
       </div>
       <div className="flex items-baseline justify-between gap-2">
         <span className="text-2xl font-semibold tabular-nums text-ink">{value}</span>
-        <ArrowRight className="size-4 shrink-0 text-muted group-hover:text-action" aria-hidden="true" />
+        <ArrowRight className={`size-4 shrink-0 group-hover:text-action ${highlight ? "text-body" : "text-muted"}`} aria-hidden="true" />
       </div>
-      {helper ? <span className="text-xs text-muted">{helper}</span> : null}
+      {helper ? <span className={`text-xs ${highlight ? "text-body" : "text-muted"}`}>{helper}</span> : null}
     </Link>
   );
 }
@@ -301,7 +301,7 @@ function CustomerDashboardContent({
                   >
                     {upNext.projectName}
                   </Link>
-                  <p className="mt-0.5 text-xs text-muted">{upNext.reference}</p>
+                  <p className="mt-0.5 text-xs text-body">{upNext.reference}</p>
                   {upNext.phaseLabel ? (
                     <p className="mt-2 text-sm text-body">
                       Current phase: <span className="font-medium text-ink">{upNext.phaseLabel}</span>

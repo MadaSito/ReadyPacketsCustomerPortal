@@ -163,6 +163,9 @@ export interface PhaseWizardProps {
   currentBody?: ReactNode;
   /** Polite announcement of changes found when the workspace was read again. */
   announcement?: string | null;
+  /** C1: external phase selection from the horizontal workspace stepper (opens that viewable phase). */
+  requestedStageKey?: string | null;
+  requestedStageToken?: number;
 }
 
 export function PhaseWizard({
@@ -193,9 +196,24 @@ export function PhaseWizard({
   completion,
   currentBody,
   announcement,
+  requestedStageKey,
+  requestedStageToken,
 }: PhaseWizardProps) {
   const current = currentStage(workspace);
-  const [viewKey, setViewKey] = useState<string | null>(null);
+  const [viewKey, setViewKey] = useState<string | null>(() => {
+    if (requestedStageKey && workspace.stages.some((s) => s.key === requestedStageKey && s.viewable)) {
+      return requestedStageKey;
+    }
+    return null;
+  });
+  const [prevRequestedToken, setPrevRequestedToken] = useState(requestedStageToken);
+  if (requestedStageToken !== prevRequestedToken) {
+    setPrevRequestedToken(requestedStageToken);
+    if (requestedStageKey) {
+      const match = workspace.stages.find((s) => s.key === requestedStageKey && s.viewable);
+      if (match) setViewKey(match.key);
+    }
+  }
   const [consents, setConsents] = useState<Record<string, PhaseConsentState>>({});
   const [pendingNotices, setPendingNotices] = useState<Record<string, boolean>>({});
   const [invalidationTokens, setInvalidationTokens] = useState<Record<string, number>>({});

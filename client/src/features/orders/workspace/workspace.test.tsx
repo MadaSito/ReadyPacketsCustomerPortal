@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
@@ -13,6 +13,7 @@ import {
   type WizardWorkspace,
 } from "../stages/wizardModel";
 import { PhaseWizard } from "../stages/PhaseWizard";
+import { CustomerOrderWorkspace } from "./CustomerOrderWorkspace";
 import { PROJECT_TEAM_ALLOWED_PROPS, ProjectTeamCard } from "./ProjectTeamCard";
 
 const { handlers, calls } = vi.hoisted(() => ({
@@ -355,7 +356,7 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     const tabNames = within(tablist).getAllByRole("tab").map((el) => el.textContent?.trim());
     expect(tabNames).toEqual([
       "Overview",
-      "Your tasksAction needed",
+      "Your tasks, Action needed",
       "Files",
       "Messages",
       "Questions & answers",
@@ -376,7 +377,9 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     const workspaceCalls = calls.filter((c) => c.path === "orders.stages.workspace");
     expect(workspaceCalls.length).toBe(1);
 
-    // E7: zero procedures outside §7.1's Order Workspace allowlist.
+    // E7: zero procedures outside §7.1's Order Workspace allowlist, and
+    // compliance.invoices.listForOrder is never queried unless waitingOn === "payment".
+    expect(calls.some((c) => c.path === "compliance.invoices.listForOrder")).toBe(false);
     const allowed = new Set([
       "orders.get",
       "orders.stages.workspace",
@@ -440,5 +443,184 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     expect(await screen.findByRole("link", { name: "View invoice" })).toHaveAttribute("href", "/invoices/01JINV000000000000000001");
     expect(screen.queryByRole("link", { name: "Pay now" })).not.toBeInTheDocument();
     await expectNoAxeViolations(overviewRender.container);
+  });
+
+  it("B3 & C1: Next-action banner focuses #order-wizard-anchor on /tasks; stepper completed phase opens that exact phase; See all files focuses Files", async () => {
+    const user = userEvent.setup();
+    const ws = makeWorkspace();
+    handlers.set("orders.get", () => baseOrder());
+    handlers.set("orders.stages.workspace", () => ws);
+
+    const view = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+
+    // B3: Activating Next-action banner CTA moves to /tasks and focuses #order-wizard-anchor.
+    await user.click(await screen.findByRole("link", { name: "Continue order" }));
+    await screen.findByRole("button", { name: "Submit Phase 1 intake" });
+    await waitFor(() => {
+      expect(document.getElementById("order-wizard-anchor")).toHaveFocus();
+    });
+
+    // C1: Clicking completed phase "Initial Setup" in the horizontal stepper opens "Initial Setup" (read-only), not "Phase 1 intake".
+    const stepperList = screen.getAllByRole("list", { name: "Order phases" })[0]!;
+    const completedStepperBtn = within(stepperList).getByRole("button", { name: /Initial Setup/i });
+    await user.click(completedStepperBtn);
+    await waitFor(() => {
+      expect(screen.getByText(/This phase is complete/i)).toBeInTheDocument();
+    });
+
+    view.unmount();
+
+    // B3: On a status_action ("Your decision is needed") phase, clicking "See all files for this order" moves to /files and focuses the Files panel anchor/heading.
+    handlers.set("orders.stages.workspace", () =>
+      makeWorkspace({
+        currentStageKey: "decision_wait",
+        stages: [
+          {
+            ...makeWorkspace().stages[1]!,
+            key: "decision_wait",
+            index: 0,
+            customerLabel: "Approval decision",
+            state: "open",
+            viewable: true,
+            canNext: false,
+            canSubmit: false,
+            waitingOn: "status_action",
+          },
+        ],
+        progress: { percent: 50, canceled: false, currentIndex: 0, total: 1, currentLabel: "Approval decision" },
+      }),
+    );
+    const filesFocusView = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    const seeAllFiles = await screen.findByRole("link", { name: "See all files for this order" });
+    await user.click(seeAllFiles);
+    await waitFor(() => {
+      const heading = document.getElementById("order-files-order-files-h");
+      const anchor = document.getElementById("order-files-panel-anchor");
+      expect(document.activeElement === heading || document.activeElement === anchor).toBe(true);
+    });
+    filesFocusView.unmount();
+  });
+
+  it("B1: renders named 44px links for refund and acceptances whenever contributed to the customer workspace", async () => {
+    const order = baseOrder() as unknown as Parameters<typeof CustomerOrderWorkspace>[0]["order"];
+    handlers.set("orders.get", () => order);
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
+
+    const b1View = renderUi(
+      <CustomerOrderWorkspace
+        order={order}
+        base="/orders"
+        tab="overview"
+        contributed={
+          new Map([
+            ["invoices", { key: "invoices", label: "Invoices", content: <div>Invoices panel</div> }],
+            ["refund", { key: "refund", label: "Refund", content: <div>Refund panel</div> }],
+            ["acceptances", { key: "acceptances", label: "Acceptances", content: <div>Acceptances panel</div> }],
+          ])
+        }
+        overviewContent={<div>Overview</div>}
+        notesContent={<div>Notes</div>}
+        sharingContent={<div>Sharing panel</div>}
+        nextStepCard={<div>Next step</div>}
+        waitingAction={() => null}
+        onSeeAllFiles={() => {}}
+      />,
+      { path: `/orders/${ORDER_ID}` },
+    );
+
+    const refundLinks = await screen.findAllByRole("link", { name: "Refund" });
+    expect(refundLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of refundLinks) {
+      expect(link).toHaveAttribute("href", `/orders/${ORDER_ID}/refund`);
+      expect(link.className).toContain("min-h-11");
+    }
+    const acceptanceLinks = screen.getAllByRole("link", { name: "Acceptances" });
+    expect(acceptanceLinks.length).toBeGreaterThanOrEqual(2);
+    for (const link of acceptanceLinks) {
+      expect(link).toHaveAttribute("href", `/orders/${ORDER_ID}/acceptances`);
+      expect(link.className).toContain("min-h-11");
+    }
+    b1View.unmount();
+  });
+
+  it("B4: Overview shows Next-action banner + badge when order has pending non-destructive transition with no stages, and shows warning callout on failed workspace query", async () => {
+    // 1. No stages / no current stage, but pending non-destructive customer transition.
+    handlers.set("orders.get", () =>
+      baseOrder({
+        transitions: [
+          { to: "confirmed", label: "Confirmed", actionLabel: "Confirm order", destructive: false, requiresNote: false },
+        ],
+      }),
+    );
+    handlers.set("orders.stages.workspace", () => ({
+      ...makeWorkspace(),
+      stages: [],
+      currentStageKey: null,
+      progress: { percent: 0, canceled: false, currentIndex: 0, total: 0, currentLabel: null },
+    }));
+
+    const fallbackRender = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    expect(await screen.findByRole("heading", { name: "Action needed on this order" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open your tasks" })).toHaveAttribute("href", `/orders/${ORDER_ID}/tasks`);
+    const tablist = screen.getByRole("tablist", { name: "Order sections" });
+    expect(within(tablist).getByRole("tab", { name: "Your tasks, Action needed" })).toBeInTheDocument();
+    fallbackRender.unmount();
+
+    // 2. Failed orders.stages.workspace query must not look as if nothing is needed.
+    handlers.set("orders.get", () => baseOrder());
+    handlers.set("orders.stages.workspace", () => {
+      throw new Error("WORKSPACE_UNAVAILABLE");
+    });
+
+    const errRender = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    expect(await screen.findByText("We couldn't load your current phase steps")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Open your tasks" })).toHaveAttribute("href", `/orders/${ORDER_ID}/tasks`);
+    errRender.unmount();
+  });
+
+  it("C2, C3 & C6: Stepper uses single stage source + singular 'Show 1 phase'; sub-route renders heading + document.title; legacy hash opens tasks and Overview tab clears it", async () => {
+    const user = userEvent.setup();
+    const base = makeWorkspace();
+    const singleStageWs: WizardWorkspace = {
+      ...base,
+      stages: [base.stages[1]!],
+      currentStageKey: base.stages[1]!.key,
+      // Intentionally disagreeing progress.total to prove C2 uses workspace.stages as the single source.
+      progress: { percent: 50, canceled: false, currentIndex: 0, total: 3, currentLabel: base.stages[1]!.customerLabel },
+    };
+    handlers.set("orders.get", () => baseOrder());
+    handlers.set("orders.stages.workspace", () => singleStageWs);
+
+    // C2: single source of truth + singular "Show 1 phase"
+    const c2Render = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    expect(await screen.findByText("0 of 1 complete (0%)")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show 1 phase" })).toBeInTheDocument();
+    c2Render.unmount();
+
+    // C3: sub-route (/invoices) has its own h2 heading and sets document.title
+    const prevTitle = document.title;
+    const c3Render = renderWorkspace(`/orders/${ORDER_ID}/invoices`);
+    expect(await screen.findByRole("heading", { level: 2, name: "Invoices" })).toBeInTheDocument();
+    expect(document.title).toContain("Invoices");
+    c3Render.unmount();
+    expect(document.title).toBe(prevTitle);
+
+    // C6: initial legacy hash #order-wizard-anchor opens Your tasks; clicking Overview tab clears it and returns to Overview.
+    window.location.hash = "#order-wizard-anchor";
+    try {
+      const c6Render = renderWorkspace(`/orders/${ORDER_ID}`);
+      await screen.findByRole("button", { name: "Submit Phase 1 intake" });
+      await user.click(screen.getByRole("tab", { name: "Overview" }));
+      expect(await screen.findByRole("link", { name: "Continue order" })).toBeInTheDocument();
+      expect(window.location.hash).toBe("");
+      c6Render.unmount();
+    } finally {
+      window.location.hash = "";
+    }
   });
 });

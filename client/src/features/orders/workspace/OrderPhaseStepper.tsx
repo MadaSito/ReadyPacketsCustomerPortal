@@ -21,9 +21,13 @@ export function OrderPhaseStepper({
 
   const stages = progressStages(workspace);
   const current = currentStage(workspace);
+  // C2: derive completed, total, and percent from one source (`workspace.stages`) so visible counts and % never disagree.
+  const totalCount = workspace.stages.length;
   const completedCount = workspace.stages.filter((s) => s.completed).length;
-  const totalCount = workspace.progress.total;
-  const percent = workspace.progress.percent;
+  const percent =
+    totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : workspace.progress.percent;
+  const expandLabel = totalCount === 1 ? "Show 1 phase" : `Show all ${totalCount} phases`;
+  const collapseLabel = totalCount === 1 ? "Hide phase" : "Hide all phases";
 
   return (
     <Card className="mb-6">
@@ -69,7 +73,7 @@ export function OrderPhaseStepper({
             aria-expanded={expandedMobile}
             onClick={() => setExpandedMobile((v) => !v)}
           >
-            <span>{expandedMobile ? "Hide all phases" : `Show all ${totalCount} phases`}</span>
+            <span>{expandedMobile ? collapseLabel : expandLabel}</span>
             {expandedMobile ? (
               <ChevronUp className="size-4 shrink-0" aria-hidden="true" />
             ) : (

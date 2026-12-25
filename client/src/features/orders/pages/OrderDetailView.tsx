@@ -53,7 +53,15 @@ export function OrderDetailView({ area }: { area: Area }) {
         return;
       }
       attempts += 1;
-      if (attempts < 40) timer = window.setTimeout(tryFocus, 50);
+      if (attempts < 10) {
+        timer = window.setTimeout(tryFocus, 50);
+        return;
+      }
+      // B3 fallback: focus the Files tab panel anchor when the Files panel renders without #order-files-order-files-h.
+      const panelAnchor = document.getElementById("order-files-panel-anchor");
+      if (panelAnchor) {
+        panelAnchor.focus();
+      }
     };
     let timer = window.setTimeout(tryFocus, 0);
     return () => window.clearTimeout(timer);

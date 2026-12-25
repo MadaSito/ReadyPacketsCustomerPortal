@@ -170,6 +170,11 @@ export default function CustomerMessagesPage() {
             cell: (row) => <DateTime value={row.lastMessageAt} format="relative" />,
           },
         ]}
+        rowActions={(row) => (
+          <Button asChild size="sm" variant="secondary" className="min-h-11">
+            <Link href={`/orders/${row.orderPublicId}/messages`}>Open</Link>
+          </Button>
+        )}
         empty={
           <EmptyState
             icon={MessageSquare}

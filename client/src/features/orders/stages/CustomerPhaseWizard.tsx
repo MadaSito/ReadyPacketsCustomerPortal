@@ -50,7 +50,7 @@ export interface LiftedWorkspaceState {
   refetch: () => Promise<unknown>;
 }
 
-export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles, workspaceState }: {
+export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completion, allFilesHref, onSeeAllFiles, workspaceState, requestedStageKey, requestedStageToken }: {
   orderId: string; fallback?: ReactNode;
   /** The single useful action on a waiting screen (other than payment), supplied by the page. */
   waitingAction?: (kind: WaitingKind, options?: { derived?: boolean }) => ReactNode;
@@ -61,6 +61,9 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
   onSeeAllFiles?: () => void;
   /** E5: lifted single `orders.stages.workspace` query state from OrderDetailView so no duplicate query fires. */
   workspaceState?: LiftedWorkspaceState;
+  /** C1: external phase selection from the horizontal workspace stepper. */
+  requestedStageKey?: string | null;
+  requestedStageToken?: number;
 }) {
   const trpc = useTRPC();
   const client = useQueryClient();
@@ -376,6 +379,8 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       waitingAction={phaseWaitingAction}
       completion={completion}
       announcement={announcement}
+      requestedStageKey={requestedStageKey}
+      requestedStageToken={requestedStageToken}
       paymentAction={paymentAction}
       onNext={(stage) => run(() => next.mutateAsync({ orderId, stageKey: stage.key, expectedVersion: workspace.version }), stage.key)}
       onSubmit={(stage, ack, policyAck) =>

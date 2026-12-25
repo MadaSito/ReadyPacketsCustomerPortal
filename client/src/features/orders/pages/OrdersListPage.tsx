@@ -99,10 +99,10 @@ export default function OrdersListPage() {
                     type="button"
                     aria-pressed={active}
                     onClick={() => selectBucket(option.key)}
-                    className={`inline-flex min-h-11 items-center rounded-full border px-4 text-sm font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${
+                    className={`inline-flex min-h-11 max-w-full items-center rounded-full border px-4 py-1.5 text-left text-sm font-medium whitespace-normal motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${
                       active
-                        ? "border-action bg-action text-white"
-                        : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-muted"
+                        ? "border-action bg-action text-on-action"
+                        : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-soft"
                     }`}
                   >
                     {option.label}

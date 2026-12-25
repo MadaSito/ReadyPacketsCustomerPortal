@@ -1,7 +1,7 @@
 /**
  * Increment 28 (§3.1 item 8, N-28e, N-28s, N-28w, E2): Prominent Next-action banner on `/orders/:orderId` Overview.
  * Zero new server fields: uses `orders.stages.workspace` (`stage.customerLabel`, `stage.decisionMessage`, `stage.waitingOn`),
- * `order.accessRole`, `order.statusCategory`, and optional open invoice info from `billing.invoices.forOrder`.
+ * `order.accessRole`, `order.statusCategory`, and optional open invoice info from `compliance.invoices.listForOrder`.
  */
 import { ArrowRight, CheckCircle2, Clock, CreditCard, Info } from "lucide-react";
 import { Link } from "wouter";
@@ -25,6 +25,10 @@ export function OrderNextActionBanner({
   canceled,
   customerOrderAction,
   workspace,
+  workspaceError,
+  onRetryWorkspace,
+  hasFallbackCustomerTransition,
+  onOpenTasks,
   payableInvoice,
   invoicesLoaded,
 }: {
@@ -33,6 +37,13 @@ export function OrderNextActionBanner({
   canceled?: boolean;
   customerOrderAction?: "start" | "continue" | "open" | "view" | null;
   workspace: WizardWorkspace | undefined;
+  /** B4: true when `orders.stages.workspace` failed so Overview never looks as if nothing is needed. */
+  workspaceError?: boolean;
+  onRetryWorkspace?: () => void;
+  /** B4: true when `order.transitions` has a non-destructive customer step even with no stages / no current stage. */
+  hasFallbackCustomerTransition?: boolean;
+  /** B3: called when a `/tasks` CTA is activated so focus moves to `#order-wizard-anchor`. */
+  onOpenTasks?: () => void;
   payableInvoice?: BannerInvoiceInfo | null;
   invoicesLoaded?: boolean;
 }) {
@@ -46,7 +57,53 @@ export function OrderNextActionBanner({
     );
   }
 
-  if (!workspace) return null;
+  // B4: When the workspace query fails, never show an empty slot that looks like nothing is needed.
+  if (workspaceError) {
+    return (
+      <Callout tone="warning" title="We couldn't load your current phase steps">
+        <p className="text-sm text-body">
+          Try again, or open Your tasks to check whether this order needs action from you.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {onRetryWorkspace ? (
+            <Button type="button" variant="secondary" size="sm" className="min-h-11" onClick={onRetryWorkspace}>
+              Try again
+            </Button>
+          ) : null}
+          <Button asChild size="sm" className="min-h-11">
+            <Link href={`/orders/${orderPublicId}/tasks`} onClick={onOpenTasks}>
+              Open your tasks
+              <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+            </Link>
+          </Button>
+        </div>
+      </Callout>
+    );
+  }
+
+  const renderFallbackBanner = () => (
+    <div className="rounded-[var(--radius-card)] border border-action/40 bg-action-soft/30 p-5">
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs font-medium uppercase tracking-wide text-body">Your next step</p>
+          <h2 className="mt-0.5 text-base font-semibold text-ink">Action needed on this order</h2>
+          <p className="mt-1 text-sm text-body">
+            Open Your tasks to review and complete the next step for this order.
+          </p>
+        </div>
+        <Button asChild className="min-h-11 shrink-0">
+          <Link href={`/orders/${orderPublicId}/tasks`} onClick={onOpenTasks}>
+            Open your tasks
+            <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+          </Link>
+        </Button>
+      </div>
+    </div>
+  );
+
+  if (!workspace) {
+    return !isViewer && hasFallbackCustomerTransition ? renderFallbackBanner() : null;
+  }
 
   if (workspace.progress.percent === 100 && workspace.stages.length > 0) {
     return (
@@ -73,7 +130,9 @@ export function OrderNextActionBanner({
   }
 
   const current = currentStage(workspace);
-  if (!current) return null;
+  if (!current) {
+    return !isViewer && hasFallbackCustomerTransition ? renderFallbackBanner() : null;
+  }
 
   // Payment waiting state (N-28e: Viewer never sees primary "Pay now")
   if (current.waitingOn === "payment") {
@@ -171,7 +230,7 @@ export function OrderNextActionBanner({
             <p className="mt-1 whitespace-pre-wrap break-words text-sm text-body">{prompt}</p>
           </div>
           <Button asChild className="min-h-11 shrink-0">
-            <Link href={`/orders/${orderPublicId}/tasks`}>
+            <Link href={`/orders/${orderPublicId}/tasks`} onClick={onOpenTasks}>
               Open your tasks
               <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
             </Link>
@@ -208,7 +267,7 @@ export function OrderNextActionBanner({
           </p>
         </div>
         <Button asChild className="min-h-11 shrink-0">
-          <Link href={`/orders/${orderPublicId}/tasks`}>
+          <Link href={`/orders/${orderPublicId}/tasks`} onClick={onOpenTasks}>
             {ctaLabel}
             <ArrowRight className="size-4 shrink-0" aria-hidden="true" />
           </Link>
