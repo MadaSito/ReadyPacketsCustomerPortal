@@ -830,4 +830,21 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     expect(screen.getByRole("link", { name: "Open your tasks" })).toBeInTheDocument();
     legacyView.unmount();
   });
+
+  it("G6 (S28-7): legacy #order-wizard-anchor normalizes to /tasks and choosing Overview lands cleanly on Overview", async () => {
+    window.history.replaceState(null, "", `/orders/${ORDER_ID}#order-wizard-anchor`);
+    const user = userEvent.setup();
+    const { location, unmount } = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+
+    // Normalized onto /tasks and hash cleared
+    await waitFor(() => expect(location.history?.at(-1)).toBe(`/orders/${ORDER_ID}/tasks`));
+    expect(window.location.hash).toBe("");
+
+    // Choosing Overview from the tab strip navigates to /orders/:id without snapping back
+    const tablist = screen.getByRole("tablist", { name: "Order sections" });
+    await user.click(within(tablist).getByRole("tab", { name: "Overview" }));
+    await waitFor(() => expect(location.history?.at(-1)).toBe(`/orders/${ORDER_ID}`));
+    unmount();
+  });
 });

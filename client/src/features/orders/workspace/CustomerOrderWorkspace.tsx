@@ -13,7 +13,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CreditCard, FileCheck2, RotateCcw, Users } from "lucide-react";
-import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
@@ -138,24 +138,20 @@ export function CustomerOrderWorkspace({
   const api = useAuthApi();
   const [, setLocation] = useLocation();
   const search = useSearch();
-  // C6: Read `window.location.hash` once on initial load to honour legacy `#order-wizard-anchor` deep links.
-  // Leaving via the Overview tab clears the legacy hash state so Overview opens cleanly.
+  // C6 & G6 (S28-7): Honour legacy `#order-wizard-anchor` deep links by normalizing immediately onto
+  // `${base}/${order.publicId}/tasks` and clearing the hash, so subsequent tab switches (e.g. Overview)
+  // never snap back to Tasks on any viewport width.
   const [initialHash, setInitialHash] = useState<string>(() =>
     typeof window !== "undefined" ? window.location.hash : "",
   );
-  const tabsWrapRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    const el = tabsWrapRef.current;
-    if (!el || !initialHash) return;
-    const clearLegacyHash = () => {
-      setInitialHash("");
-      if (typeof window !== "undefined" && window.location.hash) {
-        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
-      }
-    };
-    el.addEventListener("click", clearLegacyHash, true);
-    return () => el.removeEventListener("click", clearLegacyHash, true);
-  }, [initialHash]);
+    if (initialHash !== "#order-wizard-anchor") return;
+    setInitialHash("");
+    if (typeof window !== "undefined" && window.location.hash) {
+      window.history.replaceState(null, "", `${base}/${order.publicId}/tasks${window.location.search}`);
+    }
+    setLocation(`${base}/${order.publicId}/tasks`, { replace: true });
+  }, [initialHash, base, order.publicId, setLocation]);
   const [requestedStageKey, setRequestedStageKey] = useState<string | null>(() =>
     pendingStepperSelection && pendingStepperSelection.orderId === order.publicId
       ? pendingStepperSelection.stageKey
@@ -545,14 +541,13 @@ export function CustomerOrderWorkspace({
       />
 
       <div>
-        <div ref={tabsWrapRef}>
-          <RouteTabs
-            idBase="order-tabs"
-            label="Order sections"
-            value={activeTab}
-            items={tabItems}
-          />
-        </div>
+        <RouteTabs
+          idBase="order-tabs"
+          label="Order sections"
+          value={activeTab}
+          items={tabItems}
+          narrowMode="scroll"
+        />
 
         {/* E4 & B1: Compact mobile/tablet shortcuts row directly beneath tabs (< lg) */}
         <nav aria-label="Order billing and sharing" className="mt-3 flex flex-wrap gap-2 lg:hidden">
