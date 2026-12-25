@@ -7,7 +7,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";
 import type { DbOrTx, Tx } from "../../core/types.js";
 import { CATEGORIES, CATEGORY_LABELS, OWNER_COLUMNS, categoryOf, type Category } from "./categories.js";
-import { MANIFEST_VERSION, TABLE_MANIFEST } from "./manifest.js";
+import { CONFIGURATION_ATOMIC_GROUP_SPECS, MANIFEST_VERSION, TABLE_MANIFEST } from "./manifest.js";
 import type { ResetOptions } from "./token.js";
 
 export async function rows<T>(db: DbOrTx, query: SQL): Promise<T[]> {
@@ -152,6 +152,33 @@ export async function takeInventory(db: DbOrTx, options: ResetOptions): Promise<
     externalCopyRecords: removed.get("external_copy_records") ?? 0,
     offsiteBackupCopies: await scalar(db, sql`SELECT COUNT(*) AS n FROM backup_remote_copies`),
   };
+}
+
+/**
+ * N-25ck (LD-25-22): measured on MySQL 8.4.13 against the two 5-table worst FK fan-out groups
+ * (knowledge_articles: 382 ms at 20,000 rows; order_workflows: 232 ms at 20,000 rows — well under 10 s, one sixth
+ * of LEASE_MS). Refused before anything is erased (preview/confirm) and enforced again in atomicTablesBatch.
+ */
+export const ATOMIC_GROUP_MAX_ROWS = 20_000;
+
+export interface OversizedAtomicGroup {
+  readonly key: string;
+  readonly label: string;
+  readonly rows: number;
+  readonly limit: number;
+}
+
+export async function findOversizedAtomicGroup(db: DbOrTx, maxRows: number): Promise<OversizedAtomicGroup | null> {
+  for (const group of CONFIGURATION_ATOMIC_GROUP_SPECS) {
+    let total = 0;
+    for (const table of group.tables) {
+      total += await scalar(db, sql`SELECT COUNT(*) AS n FROM ${sql.identifier(table)}`);
+    }
+    if (total > maxRows) {
+      return { key: group.key, label: group.label, rows: total, limit: maxRows };
+    }
+  }
+  return null;
 }
 
 /* ------------------------------------------------------------------------------------------- preconditions (D2) */

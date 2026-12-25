@@ -20,10 +20,10 @@ import { factoryResetTombstoneColumns } from "../identity/trash.js";
 import { users } from "../identity/schema.js";
 import { isOwnerWriteOnly, listSettingDefinitions } from "../platform/settingsRegistry.js";
 import { categoryOf, recordChunkedCountAudit, type Category } from "./categories.js";
-import { enabledSiemDestinations, noticeRecipients, ownedByRemoved, removedRoles, rows } from "./inventory.js";
+import { ATOMIC_GROUP_MAX_ROWS, enabledSiemDestinations, noticeRecipients, ownedByRemoved, removedRoles, rows } from "./inventory.js";
 import {
-  CONFIGURATION_ATOMIC_GROUPS, CONFIGURATION_PREREQUISITES, NAMESPACES, OBJECT_KEY_COLUMNS, OBJECT_OWNERS,
-  STAGE_TABLES, TABLE_MANIFEST, TABLE_STAGES, type TableStage,
+  CONFIGURATION_ATOMIC_GROUP_SPECS, CONFIGURATION_PREREQUISITES, NAMESPACES, OBJECT_KEY_COLUMNS, OBJECT_OWNERS,
+  STAGE_TABLES, TABLE_MANIFEST, TABLE_STAGES, type ConfigurationAtomicGroup, type TableStage,
 } from "./manifest.js";
 import { FACTORY_RESET_STAGES, factoryResetRuns, type FactoryResetStage } from "./schema.js";
 import type { ResetOptions } from "./token.js";
@@ -36,11 +36,52 @@ export const STEP_BUDGET_MS = 20_000;
 export const DELETE_BATCH = 500;
 export const OBJECT_BATCH = 100;
 export const ACCOUNT_BATCH = 25;
-/** Test seam: the step budget, and the per-account chunk size and units per `accounts` call (N-s). */
-export const RUNNER_LIMITS: { stepBudgetMs: number; accountDeleteBatch: number; accountUnits: number } = {
-  stepBudgetMs: STEP_BUDGET_MS, accountDeleteBatch: DELETE_BATCH, accountUnits: ACCOUNT_BATCH,
+/** N-25cb: bounded per-attempt InnoDB lock wait timeout for audit sealing (strictly below LEASE_MS = 60 s). */
+export const SEAL_LOCK_WAIT_TIMEOUT_SEC = 10;
+/** Test seam: the step budget, per-account chunk size, atomic group row ceiling (N-25ck), and seal lock wait (N-25cb). */
+export const RUNNER_LIMITS: {
+  stepBudgetMs: number;
+  accountDeleteBatch: number;
+  accountUnits: number;
+  atomicGroupMaxRows: number;
+  sealLockWaitTimeoutSec: number;
+} = {
+  stepBudgetMs: STEP_BUDGET_MS,
+  accountDeleteBatch: DELETE_BATCH,
+  accountUnits: ACCOUNT_BATCH,
+  atomicGroupMaxRows: ATOMIC_GROUP_MAX_ROWS,
+  sealLockWaitTimeoutSec: SEAL_LOCK_WAIT_TIMEOUT_SEC,
 };
 const MYSQL_ROW_IS_REFERENCED = 1451;
+const MYSQL_LOCK_WAIT_TIMEOUT = 1205;
+
+export const CONFIGURATION_RESET_NOTICE = "Configuration was reset.";
+export const CONFIGURATION_RESET_MAIL_NOTICE =
+  "Configuration was reset. Set up mail delivery again before you rely on security e-mails.";
+
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/u;
+const SAFE_ERROR_NAME_RE = /^[A-Za-z][A-Za-z0-9]{0,63}$/u;
+
+/** N-25ci: extract only safe, bounded error metadata (finite numeric errno or strict uppercase code; strict alphanumeric name). */
+export function safeErrorMeta(error: unknown): { errno: number | string | null; errorName: string } {
+  const err = error as { errno?: unknown; code?: unknown; cause?: { errno?: unknown; code?: unknown }; name?: unknown } | null | undefined;
+  let errno: number | string | null = null;
+  for (const candidate of [err?.errno, err?.cause?.errno, err?.code, err?.cause?.code]) {
+    if (typeof candidate === "number" && Number.isFinite(candidate)) {
+      errno = candidate;
+      break;
+    }
+    if (typeof candidate === "string" && SAFE_ERROR_CODE_RE.test(candidate)) {
+      errno = candidate;
+      break;
+    }
+  }
+  const rawName = error instanceof Error && error.name
+    ? error.name
+    : (typeof err?.name === "string" ? err.name : "");
+  const errorName = SAFE_ERROR_NAME_RE.test(rawName) ? rawName : "unknown";
+  return { errno, errorName };
+}
 
 export type NotRemovedReason = "invalid_key" | "object_missing" | "still_referenced" | "held";
 
@@ -457,15 +498,43 @@ export function createRunner(deps: ModuleDeps) {
   }
 
   /**
-   * Q25-13 (LD-25-18): delete a coupled small configuration family in ONE fenced transaction (strictly child-first,
-   * without joining to parent tables so pre-existing orphans are also removed).
+   * Q25-13 (LD-25-18) + N-25ck (LD-25-22): delete a coupled small configuration family in ONE fenced transaction
+   * (strictly child-first, without joining to parent tables so pre-existing orphans are also removed).
+   * Defence in depth: re-check the group's total row count before any DELETE; if it exceeds the ceiling, delete 0 rows,
+   * log safe counts only, and fail closed with CONFIGURATION_GROUP_TOO_LARGE.
    */
-  async function atomicTablesBatch(fence: Fence, tables: readonly string[]): Promise<void> {
+  async function atomicTablesBatch(fence: Fence, group: ConfigurationAtomicGroup): Promise<void> {
     await unit(fence, async (tx, run, progress) => {
       const options = optionsOf(run);
+      const pendingTables = group.tables.filter((table) => !progress.done.includes(table));
+      if (pendingTables.length === 0) return;
+      const limit = Math.max(0, Math.floor(RUNNER_LIMITS.atomicGroupMaxRows));
+      let totalRows = 0;
+      for (const table of pendingTables) {
+        totalRows += Number((await rows<{ n: unknown }>(tx, sql`SELECT COUNT(*) AS n FROM ${sql.identifier(table)}`))[0]?.n ?? 0);
+      }
+      if (totalRows > limit) {
+        const earlierErased = Object.entries(progress.removed).some(([k, v]) => k !== "removed_sessions" && Number.isFinite(v) && v > 0)
+          || progress.objectsRemoved > 0;
+        deps.logger.warn("factory reset configuration group exceeds safe step limit", {
+          runPublicId: fence.runPublicId,
+          reasonCode: "CONFIGURATION_GROUP_TOO_LARGE",
+          rowCount: totalRows,
+          limit,
+        });
+        throw new DomainError(
+          "CONFLICT",
+          "CONFIGURATION_GROUP_TOO_LARGE",
+          earlierErased
+            ? `There are ${totalRows} ${group.label} records, more than the ${limit} a reset can erase in one safe step, so nothing in that group was erased. `
+              + `Earlier steps of this reset already erased data. Abandon this reset, reduce the number of ${group.label}, then preview again.`
+            : `There are ${totalRows} ${group.label} records, more than the ${limit} a reset can erase in one safe step, so nothing in that group was erased and earlier steps erased no records. `
+              + `Abandon this reset, reduce the number of ${group.label}, then preview again.`,
+          { group: group.label, rowCount: totalRows, limit },
+        );
+      }
       const idSet = await tablesWithId(tx);
-      for (const table of tables) {
-        if (progress.done.includes(table)) continue;
+      for (const table of pendingTables) {
         if (!(table in progress.watermarks)) {
           progress.watermarks[table] = idSet.has(table)
             ? Number((await rows<{ n: unknown }>(tx, sql`SELECT COALESCE(MAX(id), 0) AS n FROM ${sql.identifier(table)}`))[0]?.n ?? 0)
@@ -484,7 +553,7 @@ export function createRunner(deps: ModuleDeps) {
     const progress = parseProgress(run.countsJson);
     const next = [...CONFIGURATION_PREREQUISITES, ...STAGE_TABLES.configuration].find((t) => !progress.done.includes(t));
     if (next) {
-      const group = CONFIGURATION_ATOMIC_GROUPS.find((g) => g.includes(next));
+      const group = CONFIGURATION_ATOMIC_GROUP_SPECS.find((g) => g.tables.includes(next));
       if (group) await atomicTablesBatch(fence, group);
       else await tableBatch(fence, next, true);
       return false;
@@ -496,8 +565,9 @@ export function createRunner(deps: ModuleDeps) {
   async function reseed(fence: Fence): Promise<boolean> {
     await deps.services.cart.ensureDefaultUpsellOffers();
     await unit(fence, async (_tx, _run, progress) => {
-      progress.notices = [...new Set([...progress.notices,
-        "Configuration was reset. Set up mail delivery again before you rely on security e-mails."])];
+      // N-25cj: only tell the administrator to set up mail delivery again when mail settings were actually cleared.
+      const notice = progress.mailSettingsCleared ? CONFIGURATION_RESET_MAIL_NOTICE : CONFIGURATION_RESET_NOTICE;
+      progress.notices = [...new Set([...progress.notices, notice])];
     });
     return true;
   }
@@ -614,16 +684,6 @@ export function createRunner(deps: ModuleDeps) {
    * `platform.factory_reset.started` and the first two stages' events are covered by the first check (stage index
    * EVIDENCE_FROM_STAGE): stages 0 and 1 delete nothing (sessions are revoked in place; the external report reads).
    */
-  function safeErrorMeta(error: unknown): { errno: number | string | null; errorName: string } {
-    const err = error as { errno?: unknown; code?: unknown; cause?: { errno?: unknown; code?: unknown }; name?: unknown } | null | undefined;
-    const rawErrno = err?.errno ?? err?.cause?.errno ?? err?.code ?? err?.cause?.code ?? null;
-    const errno = typeof rawErrno === "number" || typeof rawErrno === "string" ? rawErrno : null;
-    const errorName = error instanceof Error && error.name
-      ? error.name
-      : (typeof err?.name === "string" && err.name ? err.name : "unknown");
-    return { errno, errorName };
-  }
-
   async function ensureEvidence(fence: Fence, run: RunRow): Promise<void> {
     const progress = parseProgress(run.countsJson);
     if (run.stageIndex < EVIDENCE_FROM_STAGE || progress.sealedThroughStageIndex >= run.stageIndex) return;
@@ -648,13 +708,17 @@ export function createRunner(deps: ModuleDeps) {
         });
         break;
       }
-      const result = await deps.services.auditCenter.sealPending().catch((error: unknown) => {
-        deps.logger.warn("factory reset audit seal failed", {
-          runPublicId: fence.runPublicId,
-          ...safeErrorMeta(error),
+      // N-25cb: bound the seal step's InnoDB lock wait strictly below LEASE_MS so it can never wait unboundedly.
+      const result = await deps.services.auditCenter
+        .sealPending({ lockWaitTimeoutSec: RUNNER_LIMITS.sealLockWaitTimeoutSec })
+        .catch((error: unknown) => {
+          deps.logger.warn("factory reset audit seal failed", {
+            runPublicId: fence.runPublicId,
+            reasonCode: errnoOf(error) === MYSQL_LOCK_WAIT_TIMEOUT ? "AUDIT_SEAL_LOCK_TIMEOUT" : "AUDIT_SEAL_FAILED",
+            ...safeErrorMeta(error),
+          });
+          return null;
         });
-        return null;
-      });
       if (result && await sealedUpToMark()) sealed = result;
     }
     if (!sealed) {
@@ -719,7 +783,16 @@ export function createRunner(deps: ModuleDeps) {
     });
     if (outcome === "completed") {
       // N-r (iv): the run is complete, nothing is left to delete; a failed final seal is reported, not swallowed.
-      const sealed = await deps.services.auditCenter.sealPending().catch(() => null);
+      const sealed = await deps.services.auditCenter
+        .sealPending({ lockWaitTimeoutSec: RUNNER_LIMITS.sealLockWaitTimeoutSec })
+        .catch((error: unknown) => {
+          deps.logger.warn("factory reset final audit seal failed", {
+            runPublicId: fence.runPublicId,
+            reasonCode: errnoOf(error) === MYSQL_LOCK_WAIT_TIMEOUT ? "AUDIT_SEAL_LOCK_TIMEOUT" : "AUDIT_SEAL_FAILED",
+            ...safeErrorMeta(error),
+          });
+          return null;
+        });
       if (!sealed) {
         await db.transaction(async (tx) => {
           const [row] = await tx.select({ countsJson: factoryResetRuns.countsJson }).from(factoryResetRuns)
