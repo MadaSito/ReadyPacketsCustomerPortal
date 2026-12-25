@@ -1,0 +1,276 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+type Step = { number: number; name: string; conclusion: string | null };
+type Job = { id: number; name: string; conclusion: string | null; run_attempt: number; steps: Step[] };
+type Run = {
+  run_attempt: number;
+  actor?: { login: string };
+  triggering_actor?: { login: string };
+  repository?: { full_name: string };
+  head_repository?: { full_name: string };
+};
+type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number }) => {
+  mode: "failed-jobs" | "job" | null;
+  rerun: number[];
+  lines: string[];
+};
+
+const root = resolve(import.meta.dirname, "../..");
+const scriptPath = join(root, "scripts/ci/preflight-retry-decide.mjs");
+const load = (file: string) => readFileSync(join(root, file), "utf8");
+const { decide, hasMarker, MARKER, PREFLIGHT_STEP, ALWAYS_RUN } = (await import(scriptPath)) as {
+  decide: Decide;
+  hasMarker: (text: unknown) => boolean;
+  MARKER: string;
+  PREFLIGHT_STEP: string;
+  ALWAYS_RUN: { exact: string[]; prefix: string };
+};
+/** Synthetic excerpt shaped like a real saved exit-75 job log (address and process ids replaced). */
+const refusalLog = load("scripts/ci/fixtures/preflight-refusal-log.txt");
+const withoutMarker = refusalLog.split("\n").filter((line) => !line.endsWith(MARKER)).join("\n");
+
+const repo = { full_name: "example/portal" };
+const run = (over: Partial<Run> = {}): Run => ({
+  run_attempt: 1,
+  actor: { login: "maintainer" },
+  triggering_actor: { login: "maintainer" },
+  repository: repo,
+  head_repository: repo,
+  ...over,
+});
+
+/** An upgrade-style job: the pre-flight step is step 3, followed by the product step and the diagnostics. */
+const job = (id: number, conclusions: Partial<Record<string, string | null>> = {}, over: Partial<Job> = {}): Job => {
+  const names = [
+    "Set up job",
+    "Run actions/checkout@v7",
+    PREFLIGHT_STEP,
+    "Install baseline, create live state, upgrade to HEAD and run smoke checks",
+    "Diagnostics (on failure)",
+    "Post Run actions/checkout@v7",
+    "Complete job",
+  ];
+  const defaults: Record<string, string> = {
+    [PREFLIGHT_STEP]: "failure",
+    "Install baseline, create live state, upgrade to HEAD and run smoke checks": "skipped",
+  };
+  const steps = names.map((name, index) => ({
+    number: index + 1,
+    name,
+    conclusion: name in conclusions ? (conclusions[name] ?? null) : (defaults[name] ?? "success"),
+  }));
+  return { id, name: "upgrade from f251a10 on ubuntu-26.04 (pre-existing admin, customer and order)", conclusion: "failure", run_attempt: 1, steps, ...over };
+};
+const product = "Install baseline, create live state, upgrade to HEAD and run smoke checks";
+
+const logs = (...ids: number[]) => Object.fromEntries(ids.map((id) => [String(id), refusalLog]));
+const productFailure = (id: number) => job(id, { [PREFLIGHT_STEP]: "success", [product]: "failure" });
+
+describe("pre-flight retry decision (L-CI22 fixtures)", () => {
+  it("re-runs a job whose pre-flight step refused with the marker in its log", () => {
+    const result = decide({ run: run(), jobs: [job(11)], logs: logs(11) });
+    expect(result).toMatchObject({ mode: "failed-jobs", rerun: [11] });
+    expect(result.lines).toEqual([expect.stringMatching(/^job 11 \(upgrade from f251a10.*\): re-run, pre-flight refusal/)]);
+  });
+
+  it("does not re-run when the product step failed", () => {
+    expect(decide({ run: run(), jobs: [productFailure(12)], logs: logs(12) })).toMatchObject({ mode: null, rerun: [] });
+  });
+
+  it("does not re-run the tests job", () => {
+    const result = decide({ run: run(), jobs: [job(13, {}, { name: "tests (node + jsdom, MySQL 8.4)" })], logs: logs(13) });
+    expect(result.mode).toBeNull();
+    expect(result.lines[0]).toContain("tests job");
+  });
+
+  it("does not re-run when the marker is missing from the log", () => {
+    const result = decide({ run: run(), jobs: [job(14)], logs: { "14": withoutMarker } });
+    expect(result.mode).toBeNull();
+    expect(result.lines[0]).toContain("marker missing");
+  });
+
+  it("does not re-run on attempt 2, for the run or for the job", () => {
+    expect(decide({ run: run({ run_attempt: 2 }), jobs: [job(15)], logs: logs(15) }).mode).toBeNull();
+    expect(decide({ run: run(), jobs: [job(15, {}, { run_attempt: 2 })], logs: logs(15) }).mode).toBeNull();
+  });
+
+  it("does not re-run when an earlier step failed or did not succeed", () => {
+    for (const conclusion of ["failure", "cancelled", "skipped", null]) {
+      const earlier = job(16, { "Run actions/checkout@v7": conclusion });
+      expect(decide({ run: run(), jobs: [earlier], logs: logs(16) }).mode).toBeNull();
+    }
+  });
+
+  it("does not re-run when a later product step was not skipped", () => {
+    for (const conclusion of ["success", "failure", "cancelled"]) {
+      expect(decide({ run: run(), jobs: [job(17, { [product]: conclusion })], logs: logs(17) }).mode).toBeNull();
+    }
+  });
+
+  it("with two failed jobs and one eligible, re-runs only the eligible one, as a single job", () => {
+    const result = decide({ run: run(), jobs: [productFailure(18), job(19)], logs: logs(18, 19) });
+    expect(result).toMatchObject({ mode: "job", rerun: [19] });
+    expect(result.lines).toEqual([
+      expect.stringMatching(/^job 18 .*: not eligible, failed step/),
+      expect.stringMatching(/^job 19 .*: re-run, pre-flight refusal on attempt 1 \(single job/),
+    ]);
+  });
+
+  it("2 eligible and no other failure: re-runs the failed jobs, listing each", () => {
+    const result = decide({ run: run(), jobs: [job(20), job(21), job(22, {}, { conclusion: "success" })], logs: logs(20, 21) });
+    expect(result).toMatchObject({ mode: "failed-jobs", rerun: [20, 21] });
+    expect(result.lines).toHaveLength(2);
+    for (const line of result.lines) expect(line).toMatch(/: re-run, pre-flight refusal on attempt 1 \(all failed jobs eligible\)$/);
+  });
+
+  it("3 eligible and no other failure: re-runs the failed jobs", () => {
+    const result = decide({ run: run(), jobs: [job(23), job(24), job(25)], logs: logs(23, 24, 25) });
+    expect(result).toMatchObject({ mode: "failed-jobs", rerun: [23, 24, 25] });
+    expect(result.lines).toHaveLength(3);
+  });
+
+  it("2 eligible and 1 product failure: re-runs one job only and leaves the other eligible job red", () => {
+    const result = decide({ run: run(), jobs: [job(26), productFailure(27), job(28)], logs: logs(26, 27, 28) });
+    expect(result).toMatchObject({ mode: "job", rerun: [26] });
+    expect(result.lines[0]).toMatch(/^job 26 .*: re-run/);
+    expect(result.lines[1]).toMatch(/^job 27 .*: not eligible/);
+    expect(result.lines[2]).toMatch(/^job 28 .*: eligible, left red/);
+  });
+
+  it("0 eligible: nothing is re-run", () => {
+    const result = decide({ run: run(), jobs: [productFailure(29), job(30)], logs: { "30": withoutMarker } });
+    expect(result).toMatchObject({ mode: null, rerun: [] });
+    expect(result.lines.at(-1)).toBe("run: no re-run (no eligible job)");
+    expect(decide({ run: run(), jobs: [job(31, {}, { conclusion: "success" })], logs: {} }).mode).toBeNull();
+  });
+
+  it("never re-runs the failed jobs when a cancelled or timed-out job is among them", () => {
+    for (const conclusion of ["cancelled", "timed_out"]) {
+      const result = decide({ run: run(), jobs: [job(32), job(33, {}, { conclusion })], logs: logs(32, 33) });
+      expect(result).toMatchObject({ mode: "job", rerun: [32] });
+    }
+  });
+
+  it("does not re-run when the job list is longer than the page that was read", () => {
+    const result = decide({ run: run(), jobs: [job(39)], logs: logs(39), totalCount: 101 });
+    expect(result).toMatchObject({ mode: null, rerun: [] });
+    expect(result.lines[0]).toContain("job list incomplete (1 of 101)");
+  });
+
+  it("skips forks and Dependabot", () => {
+    const fork = run({ head_repository: { full_name: "someone/portal" } });
+    expect(decide({ run: fork, jobs: [job(34)], logs: logs(34) }).mode).toBeNull();
+    for (const over of [{ actor: { login: "dependabot[bot]" } }, { triggering_actor: { login: "dependabot[bot]" } }]) {
+      expect(decide({ run: run(over), jobs: [job(35)], logs: logs(35) }).mode).toBeNull();
+    }
+  });
+
+  it("prints the decision from the command line, and a log that was not downloaded fails closed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "preflight-retry-"));
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
+    writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: 2, jobs: [job(36), job(37)] }));
+    mkdirSync(join(dir, "logs"));
+    const cli = () =>
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs")], { encoding: "utf8" })
+        .trim()
+        .split("\n")
+        .at(-1);
+    writeFileSync(join(dir, "logs", "job-36.log"), refusalLog);
+    expect(cli()).toBe("rerun=job:36");
+    writeFileSync(join(dir, "logs", "job-37.log"), refusalLog);
+    expect(cli()).toBe("rerun=failed-jobs");
+    rmSync(join(dir, "logs", "job-36.log"));
+    rmSync(join(dir, "logs", "job-37.log"));
+    expect(cli()).toBe("rerun=none");
+  });
+});
+
+describe("pre-flight retry marker in the job log", () => {
+  const lines = refusalLog.split("\n");
+
+  it("finds the marker as a whole line after the timestamp, between the refusal output and the exit 75 line", () => {
+    expect(hasMarker(refusalLog)).toBe(true);
+    const at = lines.findIndex((line) => line.endsWith(` ${MARKER}`));
+    expect(lines[at]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z RP-PREFLIGHT-REFUSED exit=75$/);
+    expect(lines[at - 1]).toContain('users:(("sshd"');
+    expect(lines[at + 1]).toMatch(/Z ##\[error\]Process completed with exit code 75\.$/);
+    expect(hasMarker(refusalLog.replaceAll("\n", "\r\n"))).toBe(true);
+  });
+
+  it("does not accept the marker inside a longer line", () => {
+    for (const variant of [`echo ${MARKER}`, `${MARKER} `, `x${MARKER}`, `${MARKER}0`]) {
+      expect(hasMarker(refusalLog.replace(` ${MARKER}\n`, ` ${variant}\n`))).toBe(false);
+    }
+  });
+
+  it("needs GitHub's exit 75 line after the marker in the same step", () => {
+    expect(hasMarker(refusalLog.replace("exit code 75.", "exit code 1."))).toBe(false);
+    const moved = lines.filter((line) => !line.endsWith("exit code 75."));
+    expect(hasMarker(moved.join("\n"))).toBe(false);
+  });
+
+  it("fails closed on a missing, empty or truncated log", () => {
+    expect(hasMarker(undefined)).toBe(false);
+    expect(hasMarker(null)).toBe(false);
+    expect(hasMarker("")).toBe(false);
+    const cut = lines.findIndex((line) => line.endsWith("exit code 75."));
+    expect(hasMarker(lines.slice(0, cut + 1).join("\n"))).toBe(false);
+    expect(hasMarker(lines.slice(0, -3).join("\n"))).toBe(false);
+    expect(decide({ run: run(), jobs: [job(38)], logs: { "38": lines.slice(0, cut + 1).join("\n") } }).mode).toBeNull();
+  });
+});
+
+describe("pre-flight retry wiring", () => {
+  const workflow = load(".github/workflows/ci-preflight-retry.yml");
+  const native = load(".github/workflows/native-install.yml");
+
+  it("embeds an identical copy of the decision script", () => {
+    const embedded = /^ {10}cat > decide\.mjs <<'DECIDE'\n([\s\S]*?)\n {10}DECIDE$/m.exec(workflow)?.[1];
+    expect(embedded).toBeDefined();
+    const dedented = embedded!.split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
+    expect(`${dedented}\n`).toBe(load("scripts/ci/preflight-retry-decide.mjs"));
+  });
+
+  it("has exactly actions: write, no checkout, no actions and no secrets", () => {
+    expect(/^permissions:\n {2}actions: write\n\n/m.test(workflow)).toBe(true);
+    expect(workflow.match(/^\s*permissions:/gm)).toHaveLength(1);
+    expect(workflow).not.toMatch(/^\s*-?\s*uses:/m);
+    expect(workflow).not.toContain("secrets.");
+    expect(workflow).toContain("group: preflight-retry-${{ github.event.workflow_run.id }}");
+    expect(workflow).toContain("github.event.workflow_run.run_attempt == 1");
+    expect(workflow).toContain("workflows: [native-install]");
+    expect(workflow).toContain('"repos/$GH_REPO/actions/jobs/$id/rerun"');
+    expect(workflow).toContain('"repos/$GH_REPO/actions/runs/$RUN_ID/rerun-failed-jobs"');
+    expect(workflow).toContain('|| rm -f -- "logs/job-$id.log"');
+    expect(workflow).toContain('gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json');
+    expect(workflow).not.toContain("toJSON(");
+  });
+
+  it("prints the marker only on the exit 75 branch of the port check", () => {
+    const check = load("scripts/ci/runner-port-check.sh");
+    expect(check.split(MARKER)).toHaveLength(2);
+    expect(check).toContain(`echo '${MARKER}'\nexit 75\n`);
+    expect(check.match(/^exit 75$/gm)).toHaveLength(1);
+  });
+
+  it("pins the pre-flight and always-run step names of the three native-install jobs", () => {
+    const jobs = native.split(/^ {2}(?=[a-z-]+:\n {4}name:)/m).slice(1);
+    expect(jobs.map((text) => text.split(":")[0])).toEqual(["self-signed", "acme", "upgrade"]);
+    for (const text of jobs) {
+      const steps = [...text.matchAll(/^ {6}- (?:name: (.+)|uses: (\S+))/gm)].map(([, name, uses]) => name ?? `uses ${uses}`);
+      expect(steps[0]).toBe("uses actions/checkout@v7");
+      expect(steps.filter((name) => name === PREFLIGHT_STEP)).toHaveLength(1);
+      expect(steps.at(-1)).toBe(ALWAYS_RUN.exact[0]);
+      expect(text).toMatch(/^ {6}- name: Diagnostics \(on failure\)\n {8}if: failure\(\)\n/m);
+      expect(text.match(/^ {8}if:/gm)).toHaveLength(1);
+      expect(text.match(/^ {6}- uses:/gm)).toHaveLength(1);
+      expect(text).toMatch(new RegExp(`^ {6}- name: ${PREFLIGHT_STEP}\\n {8}run: sudo [^\\n]*native-install-prepare\\.sh`, "m"));
+    }
+    expect(ALWAYS_RUN).toEqual({ exact: ["Diagnostics (on failure)", "Complete job"], prefix: "Post " });
+    expect(load("scripts/ci/native-install-prepare.sh")).toContain('runner-port-check.sh" 80 443 3306 5000');
+  });
+});

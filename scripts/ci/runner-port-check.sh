@@ -52,4 +52,6 @@ for line in "${busy[@]}"; do
     echo "runner not usable: a runner-owned process (outbound-proxy) listens on $local_address; re-run this job" >&2
 done
 ss -Hltnp >&2
+# Marker for .github/workflows/ci-preflight-retry.yml (one automatic re-run of this job); printed only here.
+echo 'RP-PREFLIGHT-REFUSED exit=75'
 exit 75
