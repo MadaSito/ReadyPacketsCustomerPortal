@@ -9,6 +9,8 @@ const OrderDetailPage = lazy(() => import("./pages/OrderDetailPage"));
 const AdminOrdersPage = lazy(() => import("./pages/AdminOrdersPage"));
 const AdminOrderDetailPage = lazy(() => import("./pages/AdminOrderDetailPage"));
 
+export const ORDERS_RECENT_WIDGET_KEY = "orders.recent" as const;
+
 export const ordersFeature: FeatureRoutes = {
   routes: [
     { path: "/orders", access: "customer", title: "Orders", component: OrdersListPage },
@@ -35,7 +37,7 @@ export const ordersFeature: FeatureRoutes = {
   ],
   customerTabs: [{ key: "orders", label: "Orders", access: "staff", order: 20, component: lazy(() => import("./ConsoleOrderTools")) }],
   widgets: [
-    { key: "orders.recent", area: "customer", access: "customer", order: 10, span: 8, component: lazy(() => import("./RecentOrdersWidget")) },
+    { key: ORDERS_RECENT_WIDGET_KEY, area: "customer", access: "customer", order: 10, span: 8, component: lazy(() => import("./RecentOrdersWidget")) },
     { key: "orders.pipeline", area: "console", access: "staff", capability: "orders.read_all", order: 10, span: 8, component: lazy(() => import("./OrdersPipelineWidget")) },
   ],
 };

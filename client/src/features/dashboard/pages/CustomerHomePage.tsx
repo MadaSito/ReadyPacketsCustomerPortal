@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertCircle, ArrowRight, CheckCircle2, FileText, Inbox, LifeBuoy, MessageSquare, Package, PackagePlus } from "lucide-react";
 import { Link } from "wouter";
-import { NewOrderForCustomerLink, useIsStaffViewer } from "@/app/portal";
+import { useIsStaffViewer, NewOrderForCustomerLink } from "@/app/portal";
 import { WIDGETS } from "@/app/registry";
+import { ENGAGEMENT_CUSTOMER_WIDGET_KEY } from "@/features/engagement/routes";
+import { ORDERS_RECENT_WIDGET_KEY } from "@/features/orders/routes";
 import { CustomerOrderActionButton } from "@/features/orders/CustomerOrderActionButton";
 import { LockBadge, OrderStatusBadge, type LockState } from "@/features/orders/shared";
 import { OrderListProgress } from "@/features/orders/stages/OrderListProgress";
@@ -427,8 +429,9 @@ export default function CustomerHomePage() {
   const isCustomerViewer = view.status === "full" && !staffViewer;
   const firstName = user?.greetingName?.trim() || user?.name.trim().split(/\s+/)[0];
   // Retain banner/policy widgets (e.g. compliance-required-policies) while replacing the old orders/engagement cards.
+  const replacedWidgetKeys = new Set<string>([ORDERS_RECENT_WIDGET_KEY, ENGAGEMENT_CUSTOMER_WIDGET_KEY]);
   const bannerWidgets = user
-    ? widgetsFor(WIDGETS, "customer", user.role).filter((widget) => widget.key !== "orders.recent" && widget.key !== "engagement.customer")
+    ? widgetsFor(WIDGETS, "customer", user.role).filter((widget) => !replacedWidgetKeys.has(widget.key))
     : [];
 
   return (
