@@ -86,10 +86,16 @@ describe("pre-flight retry step, run offline", () => {
     // The embedded decide.mjs is pinned byte-equal to the repository copy elsewhere; here only its imports.
     const shell = block.replace(/^cat > decide\.mjs <<'DECIDE'\n[\s\S]*?\nDECIDE$/m, "cat > decide.mjs");
     expect(shell).not.toContain("DECIDE");
-    const code = shell
+    const uncommented = shell
       .split("\n")
       .map((line) => line.replace(/(^|\s)#.*$/, ""))
-      .join("\n")
+      .join("\n");
+    const allowed = new Set(["gh", "jq", "node", "cat", "tail", "sed", "mkdir", "rm", "tee", "set", "cd", "echo", "case", "esac", "for", "in", "do", "done", "exit"]);
+    // Command substitutions are checked before quotes are blanked, so one inside "..." is seen too; no backticks.
+    expect(uncommented).not.toContain("`");
+    const substituted = [...uncommented.matchAll(/\$\(\s*([^\s)]*)/g)].map((m) => m[1] ?? "");
+    expect(substituted.filter((word) => !allowed.has(word))).toEqual([]);
+    const code = uncommented
       .replace(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"/g, "S")
       // Redirections (">&2", "2>/dev/null") are not commands.
       .replace(/\d*[<>]+&?\d*/g, " > ")
@@ -98,7 +104,6 @@ describe("pre-flight retry step, run offline", () => {
     expect(code).not.toMatch(/(^|[\s;|&(`])\.?\.?\/[\w./-]/m);
     expect(code).not.toMatch(/\b(eval|exec|source|command|builtin|env|xargs|nohup|sudo|curl|wget|git|python3?|perl|nc)\b/);
     expect(code).not.toMatch(/\/dev\/(tcp|udp)/);
-    const allowed = new Set(["gh", "jq", "node", "cat", "tail", "sed", "mkdir", "rm", "tee", "set", "cd", "echo", "case", "esac", "for", "in", "do", "done", "exit"]);
     const words = new Set<string>();
     for (const segment of code.split(/;;|[;|&\n{}]|\$\(|\bthen\b|\bdo\b|\)/)) {
       const first = segment.trim().split(/\s+/)[0];
