@@ -57,8 +57,7 @@ const me = (role: "customer" | "staff" | "admin"): MeResult => ({
   state: "full",
   pendingSteps: [],
   nextStep: null,
-  session: { expiresAt: new Date(Date.now() + 3600_000).toISOString(), elevated: false, elevatedUntil: null },
-  onboarding: { required: false, completed: true, firstRun: false, steps: [] },
+  session: { idleTimeoutSeconds: 900, absoluteExpiresAt: new Date(Date.now() + 3600_000).toISOString() },
 });
 
 beforeEach(() => {
@@ -111,7 +110,7 @@ describe("CustomerHomePage against real WIDGETS registry (G1 / S28-12 / L-28n)",
   });
 
   it("omits the legacy Messages & support widget on '/' for a customer", async () => {
-    renderUi(<CustomerHomePage />, { path: "/", authApi: fakeAuthApi(me("customer")) });
+    renderUi(<CustomerHomePage />, { path: "/", api: fakeAuthApi({ me: async () => me("customer") }) });
 
     await waitFor(() => {
       expect(screen.getByText("Synthetic Project")).toBeInTheDocument();
@@ -120,7 +119,7 @@ describe("CustomerHomePage against real WIDGETS registry (G1 / S28-12 / L-28n)",
   });
 
   it("omits the legacy engagement card and makes zero unreadSummary/openSummary calls for a staff viewer (L-28n)", async () => {
-    renderUi(<CustomerHomePage />, { path: "/", authApi: fakeAuthApi(me("staff")) });
+    renderUi(<CustomerHomePage />, { path: "/", api: fakeAuthApi({ me: async () => me("staff") }) });
 
     await waitFor(() => {
       expect(screen.getByText("Synthetic Project")).toBeInTheDocument();

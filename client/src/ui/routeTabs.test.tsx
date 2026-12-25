@@ -195,18 +195,18 @@ describe("RouteTabs", () => {
 
     // Space activates the focused tab after arrowing.
     await user.keyboard("{ArrowRight}");
-    expect(screen.getByRole("tab", { name: "Files" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "Intake" })).toHaveFocus();
     expect(location.history?.at(-1)).toBe(`${base}/phases`);
     await user.keyboard(" ");
-    await waitFor(() => expect(location.history?.at(-1)).toBe(`${base}/files`));
+    await waitFor(() => expect(location.history?.at(-1)).toBe(`${base}/intake`));
 
     // Active tab is scrolled into view at a 320 px viewport width.
     const rect = (left: number, width: number) => ({ left, right: left + width, width, top: 0, bottom: 44, height: 44, x: left, y: 0, toJSON: () => ({}) });
     list.getBoundingClientRect = () => rect(0, 320);
-    const messagesTab = screen.getByRole("tab", { name: /Messages/ });
-    messagesTab.getBoundingClientRect = () => rect(340, 90);
+    const filesTab = screen.getByRole("tab", { name: "Files" });
+    filesTab.getBoundingClientRect = () => rect(340, 90);
     await user.keyboard("{ArrowRight}");
-    expect(messagesTab).toHaveFocus();
+    expect(filesTab).toHaveFocus();
     expect(list.scrollLeft).toBeGreaterThan(0);
   });
 });

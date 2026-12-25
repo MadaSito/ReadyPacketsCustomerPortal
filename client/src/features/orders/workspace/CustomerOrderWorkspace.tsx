@@ -141,17 +141,12 @@ export function CustomerOrderWorkspace({
   // C6 & G6 (S28-7): Honour legacy `#order-wizard-anchor` deep links by normalizing immediately onto
   // `${base}/${order.publicId}/tasks` and clearing the hash, so subsequent tab switches (e.g. Overview)
   // never snap back to Tasks on any viewport width.
-  const [initialHash, setInitialHash] = useState<string>(() =>
-    typeof window !== "undefined" ? window.location.hash : "",
-  );
+  const currentHash = typeof window !== "undefined" ? window.location.hash : "";
   useEffect(() => {
-    if (initialHash !== "#order-wizard-anchor") return;
-    setInitialHash("");
-    if (typeof window !== "undefined" && window.location.hash) {
-      window.history.replaceState(null, "", `${base}/${order.publicId}/tasks${window.location.search}`);
-    }
+    if (typeof window === "undefined" || window.location.hash !== "#order-wizard-anchor") return;
+    window.history.replaceState(null, "", `${base}/${order.publicId}/tasks${window.location.search}`);
     setLocation(`${base}/${order.publicId}/tasks`, { replace: true });
-  }, [initialHash, base, order.publicId, setLocation]);
+  }, [base, order.publicId, setLocation]);
   const [requestedStageKey, setRequestedStageKey] = useState<string | null>(() =>
     pendingStepperSelection && pendingStepperSelection.orderId === order.publicId
       ? pendingStepperSelection.stageKey
@@ -166,7 +161,7 @@ export function CustomerOrderWorkspace({
     pendingTasksFocusOrderId === order.publicId ? 1 : 0,
   );
 
-  const { activeTab, subRoute } = resolveCustomerWorkspaceRoute(tab, search, initialHash);
+  const { activeTab, subRoute } = resolveCustomerWorkspaceRoute(tab, search, currentHash);
 
   // B3: Move focus to `#order-wizard-anchor` when arriving at `/tasks` from the Next-action banner or stepper.
   useEffect(() => {
@@ -272,7 +267,7 @@ export function CustomerOrderWorkspace({
   // G2 / G3 / G8: Single shared decision for both the tab badge and the Overview banner.
   const actionState = resolveOrderCustomerActionState({
     accessRole: order.accessRole,
-    statusCategory: order.statusCategory,
+    statusKind: order.statusKind,
     canceled: workspace?.progress.canceled,
     workspace,
     workspaceError: workspaceQuery.isError,
@@ -387,7 +382,7 @@ export function CustomerOrderWorkspace({
           <OrderNextActionBanner
             orderPublicId={order.publicId}
             accessRole={order.accessRole}
-            statusCategory={order.statusCategory}
+            statusKind={order.statusKind}
             canceled={workspace?.progress.canceled}
             customerOrderAction={order.customerOrderAction}
             workspace={workspace}

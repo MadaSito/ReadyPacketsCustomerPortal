@@ -1,7 +1,7 @@
 /**
  * Increment 28 (§3.1 item 8, N-28e, N-28s, N-28w, E2): Prominent Next-action banner on `/orders/:orderId` Overview.
  * Zero new server fields: uses `orders.stages.workspace` (`stage.customerLabel`, `stage.decisionMessage`, `stage.waitingOn`),
- * `order.accessRole`, `order.statusCategory`, and optional open invoice info from `compliance.invoices.listForOrder`.
+ * `order.accessRole`, `order.statusKind`, and optional open invoice info from `compliance.invoices.listForOrder`.
  */
 import { ArrowRight, CheckCircle2, Clock, CreditCard, Info } from "lucide-react";
 import type { MouseEvent } from "react";
@@ -37,18 +37,18 @@ export type OrderCustomerActionState =
  * Increment 28 (G2, G3 / LD-28-1, G8): Single decision helper shared by the `Your tasks` tab badge
  * and `OrderNextActionBanner` so they can never contradict each other.
  * - Never treats `isWritable` alone as an action signal for non-owners; relies strictly on server per-caller fields.
- * - Shows "Order complete" only when the server reports terminal `statusCategory === "completed"`.
+ * - Shows "Order complete" only when the server reports terminal `statusKind === "terminal"` (not canceled).
  */
 export function resolveOrderCustomerActionState({
   accessRole,
-  statusCategory,
+  statusKind,
   canceled,
   workspace,
   workspaceError,
   hasFallbackCustomerTransition,
 }: {
   accessRole: string;
-  statusCategory?: string;
+  statusKind?: string;
   canceled?: boolean;
   workspace: WizardWorkspace | undefined;
   workspaceError?: boolean;
@@ -56,13 +56,13 @@ export function resolveOrderCustomerActionState({
 }): OrderCustomerActionState {
   const isViewer = accessRole === "viewer";
 
-  if (canceled || statusCategory === "canceled") {
+  if (canceled) {
     return { kind: "canceled", hasCustomerAction: false };
   }
   if (workspaceError) {
     return { kind: "error", hasCustomerAction: false };
   }
-  if (statusCategory === "completed") {
+  if (statusKind === "terminal") {
     return { kind: "completed", hasCustomerAction: false };
   }
   if (!workspace) {
@@ -111,7 +111,7 @@ export function resolveOrderCustomerActionState({
 export function OrderNextActionBanner({
   orderPublicId,
   accessRole,
-  statusCategory,
+  statusKind,
   canceled,
   customerOrderAction,
   workspace,
@@ -124,8 +124,8 @@ export function OrderNextActionBanner({
 }: {
   orderPublicId: string;
   accessRole: string;
-  /** Server-reported status category (`"active" | "completed" | "canceled"`). */
-  statusCategory?: string;
+  /** Server-reported workflow state kind (`"initial" | "active" | "terminal"`). */
+  statusKind?: string;
   canceled?: boolean;
   customerOrderAction?: "start" | "continue" | "open" | "view" | null;
   workspace: WizardWorkspace | undefined;
@@ -142,7 +142,7 @@ export function OrderNextActionBanner({
   const isViewer = accessRole === "viewer";
   const state = resolveOrderCustomerActionState({
     accessRole,
-    statusCategory,
+    statusKind,
     canceled,
     workspace,
     workspaceError,

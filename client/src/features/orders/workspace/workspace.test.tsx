@@ -66,7 +66,7 @@ function baseOrder(overrides: Record<string, unknown> = {}) {
     statusLabel: "In progress",
     statusTone: "info" as const,
     statusColor: "teal",
-    statusCategory: "active",
+    statusKind: "active",
     lockState: "none",
     version: 2,
     accessRole: "owner",
@@ -462,12 +462,12 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
       <OrderNextActionBanner
         orderPublicId={ORDER_ID}
         accessRole="viewer"
-        statusCategory="active"
+        statusKind="active"
         workspace={defensivePaymentWs}
         payableInvoice={{ publicId: "01JINV000000000000000001", invoiceNumber: "INV-2026-001" }}
         invoicesLoaded
       />,
-      { path: `/orders/${ORDER_ID}`, authApi: fakeAuthApi(customerMe) },
+      { path: `/orders/${ORDER_ID}` },
     );
     expect(screen.getByRole("link", { name: "View invoice" })).toHaveAttribute("href", "/invoices/01JINV000000000000000001");
     expect(screen.queryByRole("link", { name: "Pay now" })).not.toBeInTheDocument();
@@ -762,13 +762,10 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
 
     // 1. Contributor with no server-reported action: no Action needed badge, no Your next step CTA, calm owner-submits line
     const noActionOverview = renderWorkspace(`/orders/${ORDER_ID}`);
-    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    await screen.findByText(/The person who placed this order submits this phase\. Files and questions remain available where the phase allows them\./i);
     const tablist = screen.getByRole("tablist", { name: "Order sections" });
     expect(within(tablist).queryByRole("tab", { name: /Action needed/i })).not.toBeInTheDocument();
     expect(screen.queryByText("Your next step")).not.toBeInTheDocument();
-    expect(
-      screen.getByText(/The person who placed this order submits this phase\. Files and questions remain available where the phase allows them\./i),
-    ).toBeInTheDocument();
     noActionOverview.unmount();
 
     // 2. Contributor on /tasks also sees the calm owner-submits notice
@@ -814,7 +811,7 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
       baseOrder({
         statusKey: "delivered",
         statusLabel: "Delivered",
-        statusCategory: "active",
+        statusKind: "active",
         transitions: [
           { to: "completed", label: "Completed", actionLabel: "Mark as completed", destructive: false, requiresNote: false },
         ],
@@ -832,6 +829,8 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
   });
 
   it("G6 (S28-7): legacy #order-wizard-anchor normalizes to /tasks and choosing Overview lands cleanly on Overview", async () => {
+    handlers.set("orders.get", () => baseOrder());
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
     window.history.replaceState(null, "", `/orders/${ORDER_ID}#order-wizard-anchor`);
     const user = userEvent.setup();
     const { location, unmount } = renderWorkspace(`/orders/${ORDER_ID}`);
