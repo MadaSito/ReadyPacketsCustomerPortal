@@ -9,14 +9,17 @@
 //   area  - a bare underscore area name used for a team (the area names below);
 //   lead  - "/root" meaning the lead rather than a path. A real path is not matched: "/root/...", "/root:",
 //           "x/root", "${drive}/root", or "/root" in double quotes.
-// Each finding is printed as "<file>:<line>: <kind>"; the matched text itself is not printed.
+// Each finding is printed as "<file>:<line>: <kind>"; the matched text itself is not printed. A file name with a
+// control character is printed JSON-quoted and is a finding of its own, so a name cannot start a workflow command.
+// Files with a UTF-16 byte-order mark are decoded and checked; other files with a NUL byte are binary and skipped.
 //
 // The allowlist names the real paths and the source specs that may keep such text. One entry per line:
 //   <path>                    the whole file is allowed
 //   <path> :: <fragment>      lines of that file containing <fragment> are allowed
 // Blank lines and lines starting with "#" are ignored. An entry with an empty or whitespace-only path or
 // fragment fails the guard. A fragment entry that allows nothing fails the guard, so
-// such entries are removed as soon as they stop being needed. A whole-file entry may allow nothing.
+// such entries are removed as soon as they stop being needed. A whole-file entry may allow nothing, but its
+// file must be tracked.
 //
 // The patterns are built from parts, so this file and its test never contain the text they look for.
 import { execFileSync } from "node:child_process";
@@ -36,6 +39,11 @@ const AREAS = [
   ["storage", "sync"],
 ].map((parts) => parts.join(u));
 const ROOT = ["", "root"].join("/");
+
+/** True when the string has a C0 control character or DEL. */
+const hasControl = (s) => [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+/** A path as printed: JSON-quoted when it has a control character. */
+export const printable = (path) => (hasControl(path) ? JSON.stringify(path) : path);
 
 export const PATTERNS = {
   label: new RegExp(String.raw`\b(?:${REVIEWER}|[a-z][a-z_]*${u}(?:${ROLE_WORDS.join("|")}))\b`, "gi"),
@@ -86,19 +94,28 @@ export function check({ files, allowlist }) {
   const findings = [];
   let allowed = 0;
   for (const [path, text] of Object.entries(files)) {
+    if (hasControl(path)) findings.push(`${printable(path)}: control character in file name`);
     for (const hit of scan(text)) {
       const entry = entries.find((one) => one.path === path && (one.fragment === null || hit.text.includes(one.fragment)));
       if (entry) {
         used.add(entry);
         allowed++;
-      } else findings.push(`${path}:${hit.line}: ${hit.kind}`);
+      } else findings.push(`${printable(path)}:${hit.line}: ${hit.kind}`);
     }
   }
   const unused = [
     ...errors,
-    ...entries.filter((entry) => entry.fragment !== null && !used.has(entry)).map((entry) => `allowlist line ${entry.line}: ${entry.path} allows nothing`),
+    ...entries.filter((entry) => entry.fragment === null && !(entry.path in files)).map((entry) => `allowlist line ${entry.line}: ${printable(entry.path)} is not tracked`),
+    ...entries.filter((entry) => entry.fragment !== null && !used.has(entry)).map((entry) => `allowlist line ${entry.line}: ${printable(entry.path)} allows nothing`),
   ];
   return { findings, allowed, unused };
+}
+
+/** Text of a file: UTF-16 with a byte-order mark is decoded; any other file with a NUL byte is binary (null). */
+export function decode(bytes) {
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return bytes.subarray(2).toString("utf16le");
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return Buffer.from(bytes.subarray(2, bytes.length - (bytes.length % 2))).swap16().toString("utf16le");
+  return bytes.includes(0) ? null : bytes.toString("utf8");
 }
 
 function trackedTextFiles(repo) {
@@ -107,9 +124,8 @@ function trackedTextFiles(repo) {
   for (const name of names) {
     const full = join(repo, name);
     if (!existsSync(full) || !lstatSync(full).isFile()) continue;
-    const bytes = readFileSync(full);
-    if (bytes.includes(0)) continue;
-    files[name] = bytes.toString("utf8");
+    files[name] = decode(readFileSync(full));
+    if (files[name] === null) delete files[name];
   }
   return files;
 }

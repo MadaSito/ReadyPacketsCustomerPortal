@@ -8,7 +8,8 @@ type Finding = { line: number; kind: string; text: string };
 const root = resolve(import.meta.dirname, "../..");
 const scriptPath = join(root, "scripts/ci/label-guard.mjs");
 const load = (file: string) => readFileSync(join(root, file), "utf8");
-const { scan, check, parseAllowlist } = (await import(scriptPath)) as {
+const { scan, check, parseAllowlist, decode } = (await import(scriptPath)) as {
+  decode: (bytes: Buffer) => string | null;
   scan: (text: string) => Finding[];
   check: (input: { files: Record<string, string>; allowlist: string }) => { findings: string[]; allowed: number; unused: string[] };
   parseAllowlist: (text: string) => { entries: { path: string; fragment: string | null; line: number }[]; errors: string[] };
@@ -124,10 +125,39 @@ describe("label guard allowlist", () => {
     expect(result).toEqual({ findings: ["src/a.ts:1: label"], allowed: 3, unused: [] });
   });
 
-  it("fails on a fragment entry that allows nothing, but not on an unused whole-file entry", () => {
-    const result = check({ files, allowlist: "docs/other.md\nsrc/a.ts :: no such text\ndocs/spec.md\ndocs/install.md\nsrc/a.ts" });
+  it("fails on a fragment entry that allows nothing, but not on an unused whole-file entry for a tracked file", () => {
+    const result = check({ files: { ...files, "docs/clean.md": "clean" }, allowlist: "docs/clean.md\nsrc/a.ts :: no such text\ndocs/spec.md\ndocs/install.md\nsrc/a.ts" });
     expect(result.findings).toEqual([]);
     expect(result.unused).toEqual(["allowlist line 2: src/a.ts allows nothing"]);
+  });
+
+  it("fails on a whole-file entry for a file that is not tracked, so a future file cannot be allowed in advance", () => {
+    const result = check({ files, allowlist: "docs/spec.md\ndocs/future.md" });
+    expect(result.unused).toEqual(["allowlist line 2: docs/future.md is not tracked"]);
+  });
+
+  it("prints a file name with a control character JSON-quoted, and reports the name as a finding", () => {
+    const name = "z\n::error::injected";
+    const result = check({ files: { [name]: `// ${label("orders", "engineer")}` }, allowlist: "" });
+    expect(result.findings).toEqual([`"z\\n::error::injected": control character in file name`, `"z\\n::error::injected":1: label`]);
+    expect(result.findings.every((line) => !line.includes("\n"))).toBe(true);
+    expect(check({ files: { "tab\tname.ts": "clean" }, allowlist: "" }).findings).toEqual([`"tab\\tname.ts": control character in file name`]);
+  });
+});
+
+describe("label guard file decoding", () => {
+  const text = `// Owner: ${label("orders", "engineer")}\n`;
+  it("decodes UTF-16 with a byte-order mark (both byte orders), so a label in such a file is found", () => {
+    const le = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(text, "utf16le")]);
+    const be = Buffer.concat([Buffer.from([0xfe, 0xff]), Buffer.from(text, "utf16le").swap16()]);
+    for (const bytes of [le, be, Buffer.concat([be, Buffer.from([0x41])])]) {
+      expect(kinds(decode(bytes) ?? "")).toEqual(["label"]);
+    }
+    expect(kinds(decode(Buffer.from(`\uFEFF${text}`, "utf8")) ?? "")).toEqual(["label"]);
+  });
+
+  it("treats any other file with a NUL byte as binary", () => {
+    expect(decode(Buffer.concat([Buffer.from(text), Buffer.from([0])]))).toBeNull();
   });
 });
 
