@@ -40,13 +40,21 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
+type ListedRun = { id: number; run_number: number; workflow_id: number; event: string; head_branch: string };
+/** The workflow runs list: the run itself, and with newer = true a newer run on the same branch before it. */
+function runsList(run: ListedRun, newer = false) {
+  const self = { id: run.id, run_number: run.run_number, workflow_id: run.workflow_id, event: run.event, head_branch: run.head_branch };
+  const list = newer ? [{ ...self, id: run.id + 1, run_number: run.run_number + 1 }, self] : [self];
+  return { total_count: list.length, workflow_runs: list };
+}
+
 type FailedJob = { id: number; preflight: "failure" | "success"; log?: string };
 /** Inputs as they would be fetched by hand: run.json, jobs.json and one raw log per failed job. */
-function inputs(failed: FailedJob[]) {
+function inputs(failed: FailedJob[], newer = false) {
   const dir = mkdtempSync(join(tmpdir(), "offline-inputs-"));
   dirs.push(dir);
   const repo = { full_name: REPO };
-  const run = { run_attempt: 1, name: "native-install", path: ".github/workflows/native-install.yml", actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
+  const run = { id: 7, run_number: 40, workflow_id: 101, event: "pull_request", head_branch: "feature/x", run_attempt: 1, name: "native-install", path: ".github/workflows/native-install.yml", actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
   const jobs = failed.map(({ id, preflight }) => ({
     id,
     name: `upgrade ${id}`,
@@ -60,6 +68,7 @@ function inputs(failed: FailedJob[]) {
   }));
   writeFileSync(join(dir, "run.json"), JSON.stringify(run));
   writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: jobs.length, jobs }));
+  writeFileSync(join(dir, "runs.json"), JSON.stringify(runsList(run, newer)));
   for (const { id, log } of failed) if (log !== undefined) writeFileSync(join(dir, `job-${id}.log`), log);
   return dir;
 }
@@ -101,9 +110,10 @@ function containerInputs(jobs: ApiJob[], logsById: Record<number, string>) {
   const dir = mkdtempSync(join(tmpdir(), "offline-inputs-"));
   dirs.push(dir);
   const repo = { full_name: REPO };
-  const run = { run_attempt: 1, name: "container", path: ".github/workflows/container.yml", actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
+  const run = { id: 7, run_number: 40, workflow_id: 102, event: "pull_request", head_branch: "feature/x", run_attempt: 1, name: "container", path: ".github/workflows/container.yml", actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
   writeFileSync(join(dir, "run.json"), JSON.stringify(run));
   writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: jobs.length, jobs }));
+  writeFileSync(join(dir, "runs.json"), JSON.stringify(runsList(run)));
   for (const [id, log] of Object.entries(logsById)) writeFileSync(join(dir, `job-${id}.log`), log);
   return dir;
 }
@@ -141,7 +151,7 @@ describe("pre-flight retry step, run offline", () => {
     expect(substituted.filter((word) => !allowed.has(word))).toEqual([]);
     // The step has exactly two command substitutions, both unquoted assignments; anything else (a quoted one,
     // whose later commands would be blanked with the quotes, or a process substitution) must be reviewed here.
-    expect([...uncommented.matchAll(/\S*\$\(\S*/g)].map((m) => m[0])).toEqual(["ids=$(jq", "rerun=$(tail"]);
+    expect([...uncommented.matchAll(/\S*\$\(\S*/g)].map((m) => m[0])).toEqual(["wid=$(jq", "ids=$(jq", "rerun=$(tail"]);
     expect(uncommented).not.toMatch(/[<>]\(/);
     const code = uncommented
       .replace(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"/g, "S")
@@ -158,9 +168,9 @@ describe("pre-flight retry step, run offline", () => {
       if (!first || /^\w+=/.test(first) || first === "[[" || first === ">") continue;
       // A quoted or expanded command word ("$x", "S/bin/x") is not allowed: the command must be named.
       words.add(first);
-      if (first === "node") expect(segment.trim()).toBe("node decide.mjs run.json jobs.json logs");
+      if (first === "node") expect(segment.trim()).toBe("node decide.mjs run.json jobs.json logs runs.json");
     }
-    expect([...words].filter((word) => !allowed.has(word) && !/^(failed-jobs|job:\*|none|\*|id|rerun|ids)$/.test(word))).toEqual([]);
+    expect([...words].filter((word) => !allowed.has(word) && !/^(failed-jobs|job:\*|none|\*|id|rerun|ids|wid)$/.test(word))).toEqual([]);
     const decideImports = [...load("scripts/ci/preflight-retry-decide.mjs").matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
     expect(decideImports).toEqual(["node:fs", "node:path", "node:url"]);
     expect(load("scripts/ci/preflight-retry-decide.mjs")).not.toMatch(/\b(import\(|require\(|fetch\(|child_process|node:net|node:http)/);
@@ -173,6 +183,7 @@ describe("pre-flight retry step, run offline", () => {
     expect(out.calls).toEqual([
       `served gh api repos/${REPO}/actions/runs/7`,
       `served gh api repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`,
+      `served gh api repos/${REPO}/actions/workflows/101/runs?per_page=100`,
       `served gh api --allow-escape-sequences repos/${REPO}/actions/jobs/42/logs`,
       `denied gh api -X POST repos/${REPO}/actions/runs/7/rerun-failed-jobs --silent`,
     ]);
@@ -235,6 +246,7 @@ describe("pre-flight retry step, run offline", () => {
     expect(out.calls).toEqual([
       `served gh api repos/${REPO}/actions/runs/7`,
       `served gh api repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`,
+      `served gh api repos/${REPO}/actions/workflows/102/runs?per_page=100`,
       `served gh api --allow-escape-sequences repos/${REPO}/actions/jobs/70/logs`,
       `denied gh api -X POST repos/${REPO}/actions/runs/7/rerun-failed-jobs --silent`,
     ]);
@@ -257,6 +269,26 @@ describe("pre-flight retry step, run offline", () => {
     expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
   });
 
+  it("a newer run of the workflow on the same branch: rerun=none, nothing posted (N-P51)", () => {
+    const out = offline(inputs([{ id: 42, preflight: "failure", log: rawLog }], true));
+    expect(out.status).toBe(0);
+    expect(lastLine(out.decision)).toBe("rerun=none");
+    expect(out.decision).toContain("newer run 8 (number 41) of this workflow for the same branch");
+    expect(out.calls).toContain(`served gh api repos/${REPO}/actions/workflows/101/runs?per_page=100`);
+    expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
+  });
+
+  it("a workflow id that is not digits stops the step before any further call (N-P51)", () => {
+    const dir = inputs([{ id: 42, preflight: "failure", log: rawLog }]);
+    const run = JSON.parse(readFileSync(join(dir, "run.json"), "utf8"));
+    writeFileSync(join(dir, "run.json"), JSON.stringify({ ...run, workflow_id: "101/../../x" }));
+    const out = offline(dir);
+    expect(out.status).toBe(1);
+    expect(out.stderr).toContain("unexpected workflow id");
+    expect(out.calls.some((c) => c.includes("/workflows/"))).toBe(false);
+    expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
+  });
+
   it("refuses to run when the step cannot be found", () => {
     expect(() => offline(inputs([]), workflow.replace(`- name: ${STEP_NAME}`, "- name: renamed"))).toThrow(/step not found/);
   });
@@ -267,6 +299,7 @@ describe("gh stub (default-deny)", () => {
   writeFileSync(join(dir, "gh"), STUB);
   writeFileSync(join(dir, "run.json"), "{}\n");
   writeFileSync(join(dir, "jobs.json"), "{}\n");
+  writeFileSync(join(dir, "runs.json"), "{}\n");
   writeFileSync(join(dir, "job-5.log"), rawLog);
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const gh = (...args: string[]) => {
@@ -278,10 +311,11 @@ describe("gh stub (default-deny)", () => {
     return { status: r.status, out: r.stdout, call: readFileSync(join(dir, "calls.log"), "utf8").trim() };
   };
 
-  it("serves the three GET shapes only", () => {
+  it("serves the four GET shapes only", () => {
     expect(gh("api", `repos/${REPO}/actions/runs/7`)).toMatchObject({ status: 0, out: "{}\n" });
     expect(gh("api", `repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`)).toMatchObject({ status: 0, out: "{}\n" });
     expect(gh("api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/5/logs`)).toMatchObject({ status: 0, out: rawLog });
+    expect(gh("api", `repos/${REPO}/actions/workflows/101/runs?per_page=100`)).toMatchObject({ status: 0, out: "{}\n" });
   });
 
   it.each([
@@ -295,6 +329,11 @@ describe("gh stub (default-deny)", () => {
     [["api", `repos/${REPO}/actions/runs/7`, "--raw-field", "x=1"]],
     [["api", `repos/${REPO}/actions/runs/7`, "--input", "run.json"]],
     [["api", `repos/${REPO}/actions/runs/8`]],
+    [["api", `repos/${REPO}/actions/workflows/101/runs`]],
+    [["api", `repos/${REPO}/actions/workflows/101/runs?per_page=100&branch=main`]],
+    [["api", `repos/${REPO}/actions/workflows/x/runs?per_page=100`]],
+    [["api", `repos/${REPO}/actions/workflows/101/runs?per_page=100`, "--paginate"]],
+    [["api", "-X", "POST", `repos/${REPO}/actions/workflows/101/runs?per_page=100`]],
     [["api", `repos/other/portal/actions/runs/7`]],
     [["api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/5/logs`, "--silent"]],
     [["run", "rerun", "7"]],
