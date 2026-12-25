@@ -7,7 +7,7 @@
 - **Security prerequisites folded in:** Reviewed against `main` `485a29a1` by the security reviewer for Sections 7, 9, 10, 13, and 16.
 - **Scope:** Read-only engineering inventory and increment plan; no production code changes are made here.
 
-## Programme Status (as of `main` `bd8178df`)
+## Programme Status (as of `main` `14d51ec4`)
 
 The requirement tables below record the audit of `main` `485a29a1`. They were not re-audited for this update, so an
 entry may describe a gap that a merged increment has since closed. The status of each increment is:
@@ -17,7 +17,7 @@ entry may describe a gap that a merged increment has since closed. The status of
 | 25 — Factory reset | Merged to `main` via PR #78; follow-ups merged via PR #102. |
 | 26 — Order workflow clean-up | Merged to `main` via PR #80. |
 | 27 — Administrator workflow studio | Merged to `main` via PR #87. |
-| 28 — Customer order workspace & dashboard | Contract only, still in draft (PR #85); no code. |
+| 28 — Customer order workspace & dashboard | Merged to `main` via PR #112 (`14d51ec4`; contract merged earlier via PR #85). |
 | 29–36 | Not started. |
 
 The rows and plans for merged increments below (for example Increment 27 in the Early UI Placement Assessment and

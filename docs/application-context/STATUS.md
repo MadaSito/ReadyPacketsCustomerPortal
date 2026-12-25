@@ -1,6 +1,6 @@
 # ReadyPackets Portal — Status
 
-Last updated: 2026-12-25 (early UTC merges: evening docs record PR #105 as `5fcb284c`, CI pre-flight retry log-fetch fix and offline harness PR #107 as `bd8178df`, workflow and order programme map PR #84 as `0450e8f9`, increment 28 contract PR #85 as `07badda1`, role-label guard tidy and test clean-up PR #109 as `33e7300a`, `L-25aq` expiry-notice wait fix PR #110 as `78318e4f`, container pre-flight retry PR #111 as `f82f32aa`; `main` is at `f82f32aaaa2d286369e9dc5061a181baf2714334`). Earlier: 2026-12-24 (evening merges: factory reset follow-ups PR #102 as `9a985f5e`, Markdown label clean-up PR #103 as `60e4bf90`, CI pre-flight retry PR #104 as `dbb51c36`, code-comment label sweep and role-label CI guard PR #106 as `dfa32b8f`; `main` is at `dfa32b8f`). Earlier: 2026-12-24 (increment 25, factory reset, merged to `main` as `9818d2ba` through PR #78; `main` is at `9818d2ba`). Earlier: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
+Last updated: 2026-12-25 (merges: early-UTC docs record PR #108 as `4ca4b7d9`, pre-flight retry newest-run guard PR #113 as `769d5763`, native-install cancel diagnostics and runner apt limits PR #114 as `d36e1bf6`, second automatic pre-flight retry and digit-only job ID guard PR #115 as `fe3e5c5b`, and increment 28 customer workspace overhaul PR #112 as `14d51ec4`; `main` is at `14d51ec473f1485dc2100737271f4bebf7d07be6`, zero new migrations, 24 migrations `0000`–`0023`). Earlier: 2026-12-25 (early UTC merges: evening docs record PR #105 as `5fcb284c`, CI pre-flight retry log-fetch fix and offline harness PR #107 as `bd8178df`, workflow and order programme map PR #84 as `0450e8f9`, increment 28 contract PR #85 as `07badda1`, role-label guard tidy and test clean-up PR #109 as `33e7300a`, `L-25aq` expiry-notice wait fix PR #110 as `78318e4f`, container pre-flight retry PR #111 as `f82f32aa`; `main` is at `f82f32aaaa2d286369e9dc5061a181baf2714334`). Earlier: 2026-12-24 (evening merges: factory reset follow-ups PR #102 as `9a985f5e`, Markdown label clean-up PR #103 as `60e4bf90`, CI pre-flight retry PR #104 as `dbb51c36`, code-comment label sweep and role-label CI guard PR #106 as `dfa32b8f`; `main` is at `dfa32b8f`). Earlier: 2026-12-24 (increment 25, factory reset, merged to `main` as `9818d2ba` through PR #78; `main` is at `9818d2ba`). Earlier: 2026-12-23 (increment 26 merge record merged as `662d75ee` through PR #86; audit digest fix L-A2 merged as `242fa6b5` through PR #89; P101 and P201 gates merged as `a92c3677` through PR #88; two synthetic increment 27 test fingerprints added to the secret-scanning ignore list as `ff10bb96` through PR #90; runner port check wait L-CI4 merged as `f56ede34` through PR #92; `main` is at `f56ede34`). Earlier: 2026-12-23 (increment 26, workflow clean-up, cloning, phase questions, customer upload button and phase folder switches, built on `feat/increment-26-workflow-cleanup`, merged to `main` as `b43d2933` through PR #80; increment 27 contract, docs only, merged as `4f7abe97` through PR #83; `main` is at `4f7abe97`). Earlier: 2026-12-23 (increment 26 built on PR #80; increment 24 merged to `main` as `485a29a1` through PR #77; `main` is at `485a29a1`). Earlier: 2026-12-22 (increment 24, choose records from tables, workflow export controls and encrypted configuration files, built on `feat/increment-24-portable-selection-config`, PR #77; increment 23 merged to `main` as `565be7d2` through PR #75; runner checks L-CI1 and L-CI2 merged as `7580adb5` through PR #79; native upgrade job on x64 and arm64 (L-CI3) merged as `cd42b6e2` through PR #81; `main` is at `cd42b6e2`). Earlier: 2026-12-22 (increment 22, bulk reconciliation of unknown-outcome jobs, built on `feat/increment-22-bulk-reconcile`, PR #74; `mysql2` held at exactly `3.25.0`, merged to `main` as `76d2dd2f` through PR #76; `main` is at `76d2dd2f`). Earlier: 2026-12-20 (mobile design documents, docs only, merged to `main` as `1db2cd3b` through PR #68; `main` is at `1db2cd3b`). Earlier: 2026-12-20 (increment 21, policy centre, clearer order flow, workflow restore, file versions and customer menu, built on `feat/increment-21-policies-order-flow`, merged to `main` as `964e31d5` through PR #66; `main` is at `964e31d5`). Earlier: 2026-12-11 (increment 20, interrupted housekeeping jobs and the upgrade gate, merged to `main` as `b4d7b86c` through PR #61; `main` is at `b4d7b86c`). Earlier: 2026-12-10 (increment 19, Open SharePoint folder link and flow order for older-format workflows, merged to `main` as `aada543c` through PR #58; merge record PR #59 as `7ebd6530`; promo-code test fix PR #60 as `03d72307`); 2026-12-09 (increment 17, e-mail codes as a second factor, merged to `main` as `4be7480` through PR #51; increment 16, customer ID built from the name, merged to `main` as `345a412` through PR #49; increment 07 merged to `main` as `c337492` through PR #16; fix pack 07.1 merged as `547a31d` through PR #19; fix pack 07.2 merged as `762ea41` through PR #21; increment 08 merged as `1587d11` through PR #23; increment 09 merged to `main` as `5e45745` through PR #25 on 2026-11-28; `main` is at `5e45745`; increment 09 merge record merged as `253578f` through PR #26; increment 10 merged through PR #27; increment 10.1 merged as `143fb0a` through PR #29; `main` is at `8c34be0`; increment 11 merged as `b089b5d` through PR #35 on 2026-12-04; increment 12 (welcome wizard) merged as `ca204e7` through PR #37 on 2026-12-04; `main` is at `ca204e7`; increment 12 merge record merged through PR #38; `main` is at `7d542b5`; increment 13 (default order folders) merged as `2929b71` through PR #39 on 2026-12-04; `main` is at `2929b71`; increment 14 (company-branded e-mail) merged as `761a8ea` through PR #41 on 2026-12-05; `main` is at `761a8ea`; increment 14 merge record merged as `e5fdb55` through PR #42; increment 15, first pull request (order files visible through the flow) merged as `fa4a186` through PR #43 on 2026-12-05; increment 15, second pull request (SharePoint sync tab) merged as `38ecc3d` through PR #45 on 2026-12-05; `main` is at `38ecc3d`). Keep this file current; it is the honest state of the build,
 not a certification. "Verified" below means the integrator ran the check and saw the result. Anything not
 listed under "Verified" has not been proven and must not be described as working in production.
 
@@ -82,7 +82,7 @@ listed under "Verified" has not been proven and must not be described as working
 | Migration (increment 07) | `migrations/0007_increment_07.sql`, additive: 16 tables, 40 columns on 11 tables, one widened enum, 96 statements, no `DROP` | `migrations/` |
 | Staff ordering handoff and portal switch (increment 07.1) | staff and administrators get a handoff panel on `/orders/new`, `/cart`, `/cart/checkout`, `/checkout/return` and `/checkout/cancel` with **New order for a customer** → `/admin/orders?new=1`; visible **Customer portal** / **Admin portal** / **Staff portal** switch; staff landing on `/admin` with a per-tab choice; discount code hints | `client/src/app/portal.tsx`, `client/src/lib/portal.ts`, `client/src/features/{cart,orders}` |
 | Increment 07.2 fix pack | Stripe checkout failure diagnostics, **Verify Checkout session creation**, ACTIVE / NOT ACTIVE banner, **Pay now** recovery; signing secret normalisation and per-field errors; branded invoice / receipt / refund note PDFs with Order and Project; **Set as default** workflow; clearer update prompt. No migration | `server/modules/{payments,cart,compliance,orders,jobs}`, `client/src/features/{payments,cart,compliance,orders}`, `client/src/app/PwaUpdatePrompt.tsx` |
-| Customer workspace (increment 28) | `orders.dashboardSummary` (`activeCount`, `completedCount`, `needsAttentionCount`, `capped`, `upNext`, 500-order cap) and `orders.list` `bucket` filter (`all`, `active`, `needs_attention`, `completed`, `canceled`; `api` rate limit), `/tasks` action-needed links, redesigned customer dashboard and orders list, six-tab customer order workspace (`Overview`, `Your tasks`, `Files`, `Messages`, along with `Questions & answers` and `Activity`, plus `/invoices` sub-route) with server-owned phase stepper, single lifted workspace query, Viewer read-only state and mobile shortcuts (draft PR #112; zero migrations) | `server/modules/orders`, `client/src/features/{dashboard,orders,engagement}` |
+| Customer workspace (increment 28) | `orders.dashboardSummary` (`activeCount`, `completedCount`, `needsAttentionCount`, `capped`, `upNext`, 500-order cap) and `orders.list` `bucket` filter (`all`, `active`, `needs_attention`, `completed`, `canceled`; `api` rate limit), `/tasks` action-needed links, redesigned customer dashboard and orders list, six-tab customer order workspace (`Overview`, `Your tasks`, `Files`, `Messages`, along with `Questions & answers` and `Activity`, plus `/invoices` sub-route) with server-owned phase stepper, single lifted workspace query, Viewer/Contributor read-only states (`LD-28-1`), and mobile shortcuts (merged 2026-12-25 as `14d51ec4`, PR #112; zero migrations) | `server/modules/orders`, `client/src/features/{dashboard,orders,engagement}` |
 | Documentation | 62 ADRs, threat model, security reviews, guides for customers / staff / admins, runbooks, requirements register | `docs/` |
 
 ## Verified in session 01 (integrator's own runs)
@@ -536,30 +536,113 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   current because the later merges (`60e4bf90`, `dbb51c36`, `dfa32b8f`, `5fcb284c`, `bd8178df`) changed only docs,
   comments, tests, and CI; 24 migrations (`0000`–`0023`).
 
-## Increment 28: customer workspace, dashboard and orders list (draft PR #112)
+## Increment 28: customer workspace, dashboard and orders list (merged 2026-12-25 as `14d51ec4`, PR #112)
 
-Branch `feat/increment-28-customer-workspace`, draft PR #112. Contract: `docs/engineering/INCREMENT_28_CONTRACT.md`
-(Revision 6, updated in Slice 0 with `N-28u` and `N-28v`). Zero database migrations (schema remains 24 migrations,
-`0000`–`0023`).
+Branch `feat/increment-28-customer-workspace`, PR #112. Contract: `docs/engineering/INCREMENT_28_CONTRACT.md`
+(Revision 6, updated in Slice 0 with `N-28u` and `N-28v`). Merged to `main` on 2026-12-25 as
+`14d51ec473f1485dc2100737271f4bebf7d07be6` (merge commit, parents `fe3e5c5bedbd97720a3a461188a2292992fe37ce` and
+`baacd27df1cb597ddc702391a60121d5d98f4f31`, tree `b551f5059698f57da37d950de872912b4e4998c0` equal to head tree; one
+trailer; branch kept). Zero database migrations (schema remains 24 migrations, `0000`–`0023`).
 
-Scope implemented across Slices 0–5:
+Scope delivered across Slices 0–5 plus QA (`G1`–`G12`, `Q1`) and review (`R1`–`R4`) corrections:
 
-- **Server (`server/modules/orders`):** `orders.dashboardSummary` (returns `activeCount`, `completedCount`,
-  `needsAttentionCount`, `capped` and `upNext` scoped to authorised orders, with a 500-active-order evaluation ceiling
-  showing `500+` when `capped` is true, `N-28x`), optional `bucket` enum (`all`, `active`, `needs_attention`,
+- **Server (`server/modules/orders`):** `orders.dashboardSummary` (`api` rate limit; returns caller-scoped
+  `activeCount`, `completedCount`, `needsAttentionCount`, `capped`, and `upNext`, with a 500-active-order evaluation
+  ceiling showing `500+` when `capped` is true, `N-28x`), optional `bucket` enum (`all`, `active`, `needs_attention`,
   `completed`, `canceled`) and `api` rate limit on `orders.list`, and `/orders/:publicId/tasks` links on customer
-  action-needed notices and e-mails.
-- **Client (`client/src/features/{dashboard,orders,engagement}`):** redesigned customer dashboard and orders list with
-  status bucket chips; six-tab customer order workspace (`Overview`, `Your tasks`, `Files`, `Messages`, along with
-  `Questions & answers` and `Activity`, with preserved sub-routes including `/invoices`, `/sharing`, `/refund`,
-  `/acceptances`) with server-owned `OrderPhaseStepper` progress, single lifted `orders.stages.workspace` query,
-  Viewer/Contributor read-only states (`N-28w` / `LD-28-1`), scrollable 44 px narrow tabs, mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`),
-  unique accessible names on `/messages` row actions, and legacy `#order-wizard-anchor` redirect. Deferred follow-ups:
-  `N-28y` (non-owner waiting-reason server field), `N-28z` (shared `Breadcrumbs` 44 px touch targets and `RouteTabs`
-  `"Scroll tabs left"` / `"Scroll tabs right"` 36×44 px buttons at 320 px in the later global target-size PR alongside
-  Button disabled-contrast), and `N-28aa` (gate order message composer on server `canPost`).
-- **Pending before merge:** responsive browser pass by the tester at 320 px, 768 px and desktop in both themes, final
-  CI on the Slice 5 head, and merge authorisation from the lead.
+  action-needed notices and e-mails (`N-28j`).
+- **Client (`client/src/features/{dashboard,orders,engagement}`):** redesigned customer dashboard filtering the legacy
+  `engagement.customer_overview` widget key (`G1`) and omitting/not querying `Unread messages` and `Recent messages`
+  for staff viewers (`L-28n`); `/orders` status bucket chips; six-tab customer order workspace (`Overview`,
+  `Your tasks`, `Files`, `Messages`, along with `Questions & answers` and `Activity`, plus preserved sub-routes `/invoices`,
+  `/sharing`, `/refund`, `/acceptances`) with server-owned `OrderPhaseStepper` progress, single lifted
+  `orders.stages.workspace` query (`E5`), shared `resolveOrderCustomerActionState` for the `Your tasks` badge and
+  `OrderNextActionBanner` (`G2`, `G8`, `R4`; `"Order complete"` gated strictly on `order.statusKind === "terminal"`
+  after workspace load), phase-name action labels and headings without index prefixes (`N-28t`, `N-28u`, `N-28v`,
+  `Q1`), Viewer and Contributor read-only states (`N-28w`, `LD-28-1`, `G3`, `G7`, `G11`, `R3`), header
+  `CustomerOrderActionButton` navigation and `#order-wizard-anchor` focus across tabs and sub-routes (`G10`),
+  scrollable 44 px narrow tabs via `RouteTabs` `narrowMode="scroll"` with default classes byte-identical to `main`
+  (`G5`, `R1`), mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`), legacy `#order-wizard-anchor`
+  normalization (`G6`), 44 px touch targets on account action buttons and standalone customer links (`G4`, `G9`), and
+  unique accessible names on `/messages` row actions.
+
+Verification:
+
+- **Head CI at `baacd27d` (lead-verified):** 18 success, 2 skipped, 0 failure; `native-install` green on attempt 3
+  after refusals on attempts 1 and 2. **Engineer-reported:** both re-runs were started by the automatic retry (runs
+  `51788466443` and `51788747898`), the first live use of the `N-P50` second retry.
+- **CI on `main` at `14d51ec4` (lead-verified):** 19 success, 3 skipped, 0 failure, all attempt 1, `tests` job success.
+  **Engineer-reported counts:** node 247 files / 3,423 passed + 4 todo, jsdom 142 files / 2,122 passed.
+- **Client maintainer (`baacd27d`, engineer-reported):** `tc`, `lint .`, full client suite 142/142 files (2,122/2,122
+  tests), client + server production build, `label-guard` 0 findings, guide overlap 0/0/0/0.
+- **Security reviewer (`baacd27d`, reviewer-measured):** GO, no findings (overlap clean, 18 `client/src/features/orders`
+  test files 413/413 passed, lint 0 on changed client files, mutation checks verified).
+- **Browser QA (tester-reported):** three runs against native builds on `rp_qa_inc25` (synthetic data only) — initial
+  pass on `35aa0bc3` (9 passed, 6 failed, 12 findings `S28-1`–`S28-12`), re-test on `1e9e4708` (closing `S28-1`–`S28-12`
+  with new findings `S28-13`–`S28-15`), and narrow re-check on `baacd27d` (all items PASS across 320 px, 768 px, and
+  1280 px in light and dark themes). Dispositions for `S28-1`–`S28-15`: `S28-1`, `S28-2` (standalone links), `S28-3`,
+  `S28-4`/`S28-5`, `S28-7`, `S28-8`, `S28-10`, `S28-11`, `S28-12`, `S28-13`, and `S28-15` fixed in PR #112; `S28-6`
+  fixed under `Q1`; `S28-9` withdrawn under `LD-28-1`; `S28-14` and shared `Breadcrumbs` size deferred to `N-28z`.
+- **Not tested:** Phase I (P101) / Phase II (P201) — queued to non-resolving example hosts, delivery simulated; real
+  delivery, Retry and Redeliver not tested; staff dashboard order tiles (staff accounts cannot own orders); 500+
+  capped state and failed phase-data load in a browser; physical devices; ~80-character phase name (designer caps
+  labels at 60, 59 used and accepted by the lead); phase questions in the keyboard run; OS file chooser by keyboard;
+  legacy order at `awaiting_customer`.
+
+Deferred follow-ups:
+
+- **`N-28y`:** read-only waiting reason for non-owner members needs a separate server field designed with the role work
+  in increments 30/33.
+- **`N-28z`:** shared `Breadcrumbs` 44 px touch targets and `RouteTabs` `"Scroll tabs left"` / `"Scroll tabs right"`
+  36×44 px buttons at 320 px deferred to the later global target-size PR alongside Button disabled-contrast.
+- **`N-28aa`:** gate the order message composer on the server's `canPost` flag rather than `accessRole`.
+
+## 2026-12-25 CI & docs merges (PR #108, PR #113, PR #114, PR #115) and `N-P52`
+
+- **PR #108 — documentation record of early 2026-12-25 UTC merges** (merged as `4ca4b7d91baeffca37b04a78d22908fabbe8f38e`,
+  parents `f82f32aa` + `de930755`, tree `158de9b9`; 4 Markdown files): records PR #105, #107, #84, #85, #109, #110,
+  and #111, rulings `LD-P22`–`LD-P25`, `LD-25-27`, and `L-CI39`–`L-CI42`, and refusal/stall counts. `main` CI
+  (engineer-reported from check runs and saved logs): 21 success, 6 skipped, 0 failure; `ci`, `security`, and
+  `container` passed on attempt 1 (`tests` server 245 files / 3,373 + 4 todo, client 139 files / 2,093, guard 0
+  findings); `native-install` `51762430485` ACME cell refused on attempt 1 and automatic attempt 2, then passed 7/7 on
+  attempt 3 after one hand re-run under `L-CI43` (first case where the single automatic retry was not enough).
+- **PR #113 — pre-flight retry newest-run guard (`N-P51`)** (merged as `769d57633d21d842a3571b51c890323b11869c50`,
+  parents `4ca4b7d9` + `0ec9dc55`, tree `1fbf0453`; commits `775f4318`, `0ec9dc55`): checks the latest 100 runs of the
+  workflow by numeric workflow ID (digits checked) and re-runs nothing when a newer run exists for the same branch from
+  any event, failing closed on missing or malformed lists (`LD-P25`). `main` CI: lead-verified `tests` 3,386 + 4 todo,
+  client 2,093, guard clean, CodeQL "7 result(s), 3 accepted, 0 stale"; engineer-reported check-run API count 23
+  success, 10 skipped, 0 failure. Closes `N-P51`.
+- **PR #114 — native-install diagnostics on cancel and runner apt limits (`N-P47`, `LD-P26`)** (merged as
+  `d36e1bf6bc5c1091c0f936e945cbab5a2f872a30`, parents `769d5763` + `dbdf767a`, tree `a74dbd90`): runs diagnostics on
+  `failure() || cancelled()`, lists processes newest first (~60 rows, command name only), bounds each command to 20 s,
+  filters TCP state to apt download methods only, and prints the runner's apt limits in one read-only line. The
+  runner-only apt override was withdrawn under `LD-P26` after `6c41563c` showed the runner image already sets
+  `Acquire::Retries "1"` and 15 s timeouts read after `/etc/apt/apt.conf.d/` (stall cause remains unknown). `main` CI
+  (lead-verified): 22 success, 16 skipped, 0 failure; `native-install` `51769985226` green on attempt 4 after refusals
+  on attempts 1–3 (`L-CI44`, `L-CI45`); `tests` 3,392 + 4 todo, client 2,093, guard 0 findings, CodeQL "7 result(s), 3
+  accepted, 0 stale". Closes `N-P47`.
+- **PR #115 — second automatic pre-flight retry and digit-only job ID guard (`N-P50`, `LD-P27`, `LD-P28`)** (merged as
+  `fe3e5c5bedbd97720a3a461188a2292992fe37ce`, parents `d36e1bf6` + `e6175f4d`, tree `6362b134`; commits `55559ec4`,
+  `e6175f4d`, 6 files): adds a second and last automatic pre-flight re-run after attempt 2 (at most 3 attempts; requires
+  every failed attempt-2 job to be a refusal and its attempt-1 namesake to have been a refusal with complete evidence,
+  plus the newest-run guard) and enforces digits-only job IDs in both the shell log loop and
+  `preflight-retry-decide.mjs` (failing closed). Head CI at `e6175f4d` (lead-verified): 18 success, 2 skipped, 0
+  failure (`native-install` green on attempt 4 under `L-CI46`/`L-CI47`). `main` CI at `fe3e5c5b` (lead-verified): 19
+  success, 4 skipped, 0 failure, all attempt 1. Closes `N-P50`.
+- **`N-P52` refusal-rate study (engineer-measured, closed; leads to `LD-P29`):** across 2026-12-24 11:00Z to
+  2026-12-25 10:59Z (`native-install` and `container`, all attempts, excluding PR #114 `6c41563c` exit-1 apt check),
+  pre-flight refusals were 74/944 (8%) on x64, 46/395 (12%) on arm, and 120/1,339 (~9%) overall (most hours 5–14%,
+  10:00Z hour 15% with arm 9/31 = 29%). Refused and passing logs of the same cell used identical runner images
+  (`ubuntu-26.04-arm 20261213.214.1`, `ubuntu-26.04 20261214.36.1`, provisioner `20261207.648`). In 10 refused logs,
+  `outbound-proxy` (parent PID 1) started 10–15 s after PID 1 at boot and had been up 00:33–20:16 at refusal (versus
+  15–20 s for `Runner.Listener`). Under `LD-P29`, no bounded wait is added before the port check refuses.
+- **Parked CI follow-ups:** `N-P53` (cosmetic step-summary heading fallback `"attempt 1"` when `run.json` holds an
+  attempt other than 1 or 2) and `N-P54` (proposal, needs lead's word: one read-only line on the passing pre-flight
+  branch reporting whether an `outbound-proxy` process exists and its loopback address and port).
+- **Owner server note:** `main` is at `14d51ec473f1485dc2100737271f4bebf7d07be6` (now including Increment 28 product
+  code with zero new database migrations; schema stays at 24 migrations `0000`–`0023`). Full ruling wordings
+  (`L-CI43`–`L-CI47`, `LD-P26`–`LD-P29`, `LD-28-1`, `G1`–`G12`, `Q1`, `R1`–`R4`) and tester findings (`S28-1`–`S28-15`)
+  are recorded in `docs/session-logs/2026-12-25-session-01.md`.
 
 ## Increment 25: factory reset (merged 2026-12-24 as `9818d2ba`, PR #78)
 
