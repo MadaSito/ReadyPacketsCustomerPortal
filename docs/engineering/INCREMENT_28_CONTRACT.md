@@ -4,7 +4,7 @@
 - **Base commit:** `main` `485a29a13ff82e1dc6c42ec8dd4a09ca07f87cd9`
 - **Programme reference:** `docs/engineering/WORKFLOW_ORDER_PROGRAMME_MAP.md` (PR #84; Lead Rulings `R1`–`R17`, especially `R8`, `R16`, `R17`)
 - **Review findings addressed:** `E1`–`E7`, `N-28a`–`N-28o`, `L-28f`–`L-28h`, `L-28n`, `O3`, plus Lead implementation notes (`needs_attention` bucket & bounded cost)
-- **Owner:** `client_builder`
+- **Owner:** client maintainer
 
 ---
 
