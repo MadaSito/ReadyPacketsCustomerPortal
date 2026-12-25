@@ -95,6 +95,10 @@ describe("pre-flight retry step, run offline", () => {
     expect(uncommented).not.toContain("`");
     const substituted = [...uncommented.matchAll(/\$\(\s*([^\s)]*)/g)].map((m) => m[1] ?? "");
     expect(substituted.filter((word) => !allowed.has(word))).toEqual([]);
+    // The step has exactly two command substitutions, both unquoted assignments; anything else (a quoted one,
+    // whose later commands would be blanked with the quotes, or a process substitution) must be reviewed here.
+    expect([...uncommented.matchAll(/\S*\$\(\S*/g)].map((m) => m[0])).toEqual(["ids=$(jq", "rerun=$(tail"]);
+    expect(uncommented).not.toMatch(/[<>]\(/);
     const code = uncommented
       .replace(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"/g, "S")
       // Redirections (">&2", "2>/dev/null") are not commands.
