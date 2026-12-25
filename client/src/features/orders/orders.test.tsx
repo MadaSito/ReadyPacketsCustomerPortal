@@ -289,6 +289,30 @@ describe("customer order list", () => {
     renderUi(<OrdersListPage />, { path: "/orders" });
     expect(await screen.findByRole("button", { name: /try again|retry/i })).toBeInTheDocument();
   });
+
+  it("Increment 28: passes server-side bucket filters, enforces ?bucket= allowlist without reflection (N-28i), and stays within §7.1 request allowlist (E7)", async () => {
+    handlers.set("orders.list", () => ({ items: [], nextCursor: null }));
+    const user = userEvent.setup();
+    const { container, location } = renderUi(<OrdersListPage />, { path: "/orders?bucket=bogus_probe_value" });
+
+    // Unknown ?bucket= falls back silently to "all" and is never reflected into DOM.
+    await screen.findByRole("button", { name: "All orders", pressed: true });
+    expect(container.textContent).not.toContain("bogus_probe_value");
+    expect(calls.some((c) => c.path === "orders.list" && !(c.input as { bucket?: string }).bucket)).toBe(true);
+
+    // Clicking "Needs your attention" updates URL and passes bucket="needs_attention" to orders.list.
+    await user.click(screen.getByRole("button", { name: "Needs your attention" }));
+    expect(location.history.at(-1)).toBe("/orders?bucket=needs_attention");
+    await waitFor(() =>
+      expect(calls.some((c) => c.path === "orders.list" && (c.input as { bucket?: string }).bucket === "needs_attention")).toBe(true),
+    );
+    expect(screen.getByText(/500 most recent active orders/i)).toBeInTheDocument();
+
+    // E7: /orders only calls orders.list and orders.sharing.myInvitations.
+    const allowed = new Set(["orders.list", "orders.sharing.myInvitations"]);
+    for (const call of calls) expect(allowed.has(call.path)).toBe(true);
+    await expectNoAxeViolations(container);
+  });
 });
 
 describe("new order wizard", () => {

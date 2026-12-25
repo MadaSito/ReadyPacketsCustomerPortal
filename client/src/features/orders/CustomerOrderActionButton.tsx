@@ -57,17 +57,19 @@ export function CustomerOrderActionButton({
       <Button
         size={size}
         variant={variant}
+        className="min-h-11"
         loading={start.isPending}
         onClick={async () => {
           try {
             await start.mutateAsync({ orderId });
             await Promise.all([
               queryClient.invalidateQueries({ queryKey: trpc.orders.list.pathKey() }),
+              queryClient.invalidateQueries({ queryKey: trpc.orders.dashboardSummary.pathKey() }),
               queryClient.invalidateQueries({ queryKey: trpc.orders.get.queryKey({ orderId }) }),
             ]);
             if (onStarted) await onStarted();
             if (mode === "navigate") {
-              setLocation(`/orders/${orderId}#${ORDER_WIZARD_ANCHOR_ID}`);
+              setLocation(`/orders/${orderId}/tasks`);
             } else {
               focusOrderWizardAnchor();
             }
@@ -89,7 +91,7 @@ export function CustomerOrderActionButton({
 
   if (mode === "focus") {
     return (
-      <Button size={size} variant={variant} onClick={focusOrderWizardAnchor}>
+      <Button size={size} variant={variant} className="min-h-11" onClick={focusOrderWizardAnchor}>
         {label}
         {" "}
         <span className="sr-only">{`– ${projectName}`}</span>
@@ -97,9 +99,9 @@ export function CustomerOrderActionButton({
     );
   }
 
-  const href = action === "view" ? `/orders/${orderId}` : `/orders/${orderId}#${ORDER_WIZARD_ANCHOR_ID}`;
+  const href = action === "view" ? `/orders/${orderId}` : `/orders/${orderId}/tasks`;
   return (
-    <Button asChild size={size} variant={variant}>
+    <Button asChild size={size} variant={variant} className="min-h-11">
       <Link href={href}>
         {label}
         {" "}

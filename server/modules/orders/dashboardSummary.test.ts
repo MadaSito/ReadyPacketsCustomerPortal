@@ -427,5 +427,48 @@ describe("Increment 28 — orders.dashboardSummary, orders.list bucket filter & 
     expect(engagement.notifications).toContainEqual(
       expect.objectContaining({ userId: alice.id, kind: "order.phase_unlocked", link: `/orders/${phasedOrder.publicId}/tasks` }),
     );
+
+    // Best-effort fallback: a transient DB error during post-commit notice-link resolution never fails the committed
+    // transition and falls back cleanly to /orders/:publicId.
+    const fallbackOrder = await mod.orders.create(alice.principal, {
+      projectName: "Notice link fallback order",
+      items: [{ productPublicId, quantity: 1 }],
+      idempotencyKey: idemKey(),
+    });
+    const fallbackView = await mod.assertCanReadOrder(staff.principal, fallbackOrder.publicId);
+    engagement.notifications = [];
+    const pool = t.pool as unknown as {
+      query: (...args: unknown[]) => unknown;
+      execute: (...args: unknown[]) => unknown;
+    };
+    const origExecute = pool.execute.bind(pool);
+    const origQuery = pool.query.bind(pool);
+    let injected = false;
+    const maybeFail = (fn: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
+      const sqlText = typeof args[0] === "string" ? args[0] : (args[0] as { sql?: string } | undefined)?.sql ?? "";
+      if (!injected && sqlText.includes("order_stage_progress")) {
+        injected = true;
+        return Promise.reject(new Error("transient link lookup failure"));
+      }
+      return fn(...args);
+    };
+    pool.execute = maybeFail(origExecute);
+    pool.query = maybeFail(origQuery);
+    try {
+      await expect(
+        mod.orders.transition(staff.principal, {
+          orderId: fallbackOrder.publicId,
+          expectedVersion: fallbackView.version,
+          toStatus: "in_review",
+        }),
+      ).resolves.toMatchObject({ statusKey: "in_review" });
+    } finally {
+      pool.execute = origExecute;
+      pool.query = origQuery;
+    }
+    expect(injected).toBe(true);
+    expect(engagement.notifications).toContainEqual(
+      expect.objectContaining({ userId: alice.id, kind: "order.status_changed", link: `/orders/${fallbackOrder.publicId}` }),
+    );
   });
 });

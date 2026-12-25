@@ -290,19 +290,28 @@ export function createOrderService(deps: OrderServiceDeps) {
     bound: BoundWorkflow,
     toStatus: string,
   ): Promise<string> {
-    const state = findState(bound.definition, toStatus);
-    if (state?.kind === "terminal") return `/orders/${order.publicId}`;
-    const canAct = await ownerCanActOnPhase(
-      deps.db,
-      { id: order.id, workflowVersionId: order.workflowVersionId, statusKey: toStatus, lockState: order.lockState },
-      bound.definition,
-    );
-    if (canAct === true) return `/orders/${order.publicId}/tasks`;
-    if (canAct === null) {
-      const lookup = await readStatusLookupInTx(deps.db, bound, toStatus);
-      if (lookup.attention === "customer_response") return `/orders/${order.publicId}/tasks`;
+    const fallback = `/orders/${order.publicId}`;
+    try {
+      const state = findState(bound.definition, toStatus);
+      if (state?.kind === "terminal") return fallback;
+      const canAct = await ownerCanActOnPhase(
+        deps.db,
+        { id: order.id, workflowVersionId: order.workflowVersionId, statusKey: toStatus, lockState: order.lockState },
+        bound.definition,
+      );
+      if (canAct === true) return `/orders/${order.publicId}/tasks`;
+      if (canAct === null) {
+        const lookup = await readStatusLookupInTx(deps.db, bound, toStatus);
+        if (lookup.attention === "customer_response") return `/orders/${order.publicId}/tasks`;
+      }
+      return fallback;
+    } catch (error) {
+      deps.logger.warn("order status notice link fallback", {
+        orderPublicId: order.publicId,
+        errorName: error instanceof Error ? error.name : "unknown",
+      });
+      return fallback;
     }
-    return `/orders/${order.publicId}`;
   }
 
   /** Best-effort in-app notification (+ optional mail). Never blocks or undoes a committed change. */

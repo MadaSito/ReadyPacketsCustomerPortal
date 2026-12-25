@@ -2,7 +2,7 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Package, Plus } from "lucide-react";
 import { useState } from "react";
-import { Link } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { NewOrderForCustomerLink, useIsStaffViewer } from "@/app/portal";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import { Button, Card, DataTable, DateTime, EmptyState, LoadMore, Money, PageHeader, useToast } from "@/ui";
@@ -10,12 +10,67 @@ import { ACCESS_ROLE_LABELS, LockBadge, OrderStatusBadge, money, type LockState 
 import { CustomerOrderActionButton } from "../CustomerOrderActionButton";
 import { OrderListProgress } from "../stages/OrderListProgress";
 
+export const ORDER_BUCKET_OPTIONS = [
+  { key: "all", label: "All orders" },
+  { key: "needs_attention", label: "Needs your attention" },
+  { key: "active", label: "Active" },
+  { key: "completed", label: "Completed" },
+  { key: "canceled", label: "Canceled" },
+] as const;
+
+export type OrderListBucketKey = (typeof ORDER_BUCKET_OPTIONS)[number]["key"];
+
+const ALLOWED_BUCKETS = new Set<string>(ORDER_BUCKET_OPTIONS.map((option) => option.key));
+
+/** Strict client allowlist for `/orders?bucket=` (N-28i): unknown values fall back silently to `"all"` and are never reflected. */
+export function parseOrderListBucket(search: string): OrderListBucketKey {
+  const raw = new URLSearchParams(search).get("bucket");
+  return raw && ALLOWED_BUCKETS.has(raw) ? (raw as OrderListBucketKey) : "all";
+}
+
+const BUCKET_EMPTY_COPY: Record<OrderListBucketKey, { title: string; description: string }> = {
+  all: {
+    title: "No orders yet",
+    description: "When you place an order, or someone shares one with you, it appears here.",
+  },
+  needs_attention: {
+    title: "Nothing needs your attention",
+    description: "You're all caught up on your active orders.",
+  },
+  active: {
+    title: "No active orders",
+    description: "Orders currently in progress appear here.",
+  },
+  completed: {
+    title: "No completed orders yet",
+    description: "Finished orders appear here once all phases are complete.",
+  },
+  canceled: {
+    title: "No canceled orders",
+    description: "Canceled orders appear here if any are closed before completion.",
+  },
+};
+
 export default function OrdersListPage() {
   // Increment 07.1 (D4): staff/admin cannot place customer orders here; their buttons lead to the console dialog.
   const staffViewer = useIsStaffViewer();
   const trpc = useTRPC();
-  const list = useInfiniteQuery(trpc.orders.list.infiniteQueryOptions({ limit: 25 }, { getNextPageParam: (page) => page.nextCursor ?? undefined }));
+  const search = useSearch();
+  const [, setLocation] = useLocation();
+  const bucket = parseOrderListBucket(search);
+
+  const listInput = bucket === "all" ? { limit: 25 } : { limit: 25, bucket };
+  const list = useInfiniteQuery(
+    trpc.orders.list.infiniteQueryOptions(listInput, { getNextPageParam: (page) => page.nextCursor ?? undefined }),
+  );
   const rows = list.data?.pages.flatMap((page) => page.items);
+
+  const selectBucket = (next: OrderListBucketKey) => {
+    setLocation(next === "all" ? "/orders" : `/orders?bucket=${next}`);
+  };
+
+  const emptyCopy = BUCKET_EMPTY_COPY[bucket];
+
   return (
     <>
       <PageHeader
@@ -33,6 +88,36 @@ export default function OrdersListPage() {
       />
       <div className="flex flex-col gap-6">
         <PendingInvitations />
+
+        <nav aria-label="Filter orders by status" className="flex flex-col gap-2">
+          <ul className="flex flex-wrap gap-2">
+            {ORDER_BUCKET_OPTIONS.map((option) => {
+              const active = bucket === option.key;
+              return (
+                <li key={option.key}>
+                  <button
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => selectBucket(option.key)}
+                    className={`inline-flex min-h-11 items-center rounded-full border px-4 text-sm font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action ${
+                      active
+                        ? "border-action bg-action text-white"
+                        : "border-line bg-surface text-ink hover:border-line-strong hover:bg-surface-muted"
+                    }`}
+                  >
+                    {option.label}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {bucket === "needs_attention" ? (
+            <p className="text-xs text-muted">
+              Showing actionable orders among your 500 most recent active orders.
+            </p>
+          ) : null}
+        </nav>
+
         <DataTable
           caption="Your orders"
           rows={rows}
@@ -87,10 +172,14 @@ export default function OrdersListPage() {
           empty={
             <EmptyState
               icon={Package}
-              title="No orders yet"
-              description="When you place an order, or someone shares one with you, it appears here."
+              title={emptyCopy.title}
+              description={emptyCopy.description}
               action={
-                staffViewer ? (
+                bucket !== "all" ? (
+                  <Button variant="secondary" onClick={() => selectBucket("all")}>
+                    Show all orders
+                  </Button>
+                ) : staffViewer ? (
                   <NewOrderForCustomerLink variant="secondary" />
                 ) : (
                   <Button asChild>
@@ -129,6 +218,7 @@ function PendingInvitations() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: trpc.orders.sharing.myInvitations.queryKey() }),
         queryClient.invalidateQueries({ queryKey: trpc.orders.list.pathKey() }),
+        queryClient.invalidateQueries({ queryKey: trpc.orders.dashboardSummary.pathKey() }),
       ]);
     } catch (error) {
       toast.show({ tone: "danger", title: "Could not respond to the invitation", description: errorMessage(error) });
@@ -154,10 +244,10 @@ function PendingInvitations() {
               </p>
             </div>
             <div className="flex gap-2">
-              <Button size="sm" variant="secondary" disabled={busy !== null} onClick={() => void answer(invite.publicId, false)}>
+              <Button size="sm" variant="secondary" className="min-h-11" disabled={busy !== null} onClick={() => void answer(invite.publicId, false)}>
                 Decline{" "}<span className="sr-only">invitation to {invite.projectName}</span>
               </Button>
-              <Button size="sm" loading={busy === invite.publicId} disabled={busy !== null} onClick={() => void answer(invite.publicId, true)}>
+              <Button size="sm" className="min-h-11" loading={busy === invite.publicId} disabled={busy !== null} onClick={() => void answer(invite.publicId, true)}>
                 Accept{" "}<span className="sr-only">invitation to {invite.projectName}</span>
               </Button>
             </div>

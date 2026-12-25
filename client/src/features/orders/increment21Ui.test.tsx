@@ -59,7 +59,7 @@ function renderWithProviders(ui: React.ReactNode, initialPath = "/orders") {
 }
 
 describe("Increment 21 UI: R6/R8 CustomerOrderActionButton", () => {
-  it("calls orders.start and navigates to #order-wizard-anchor on Start order", async () => {
+  it("calls orders.start and navigates to /orders/:id/tasks on Start order", async () => {
     const startSpy = vi.fn().mockResolvedValue({ started: true, changed: true });
     handlers.set("orders.start", startSpy);
     const { loc } = renderWithProviders(
@@ -69,7 +69,7 @@ describe("Increment 21 UI: R6/R8 CustomerOrderActionButton", () => {
     const btn = screen.getByRole("button", { name: "Start order – Alpha Packet" });
     fireEvent.click(btn);
     await waitFor(() => expect(startSpy).toHaveBeenCalledWith({ orderId: "ord_1" }));
-    expect(loc.history.at(-1)).toBe("/orders/ord_1#order-wizard-anchor");
+    expect(loc.history.at(-1)).toBe("/orders/ord_1/tasks");
   });
 
   it("renders accessible links for continue, open, and view actions", () => {
@@ -82,10 +82,10 @@ describe("Increment 21 UI: R6/R8 CustomerOrderActionButton", () => {
     );
 
     expect(screen.getByRole("link", { name: "Continue order – Beta Packet" }).getAttribute("href")).toBe(
-      "/orders/ord_2#order-wizard-anchor",
+      "/orders/ord_2/tasks",
     );
     expect(screen.getByRole("link", { name: "Open order – Gamma Packet" }).getAttribute("href")).toBe(
-      "/orders/ord_3#order-wizard-anchor",
+      "/orders/ord_3/tasks",
     );
     expect(screen.getByRole("link", { name: "View order – Delta Packet" }).getAttribute("href")).toBe(
       "/orders/ord_4",
