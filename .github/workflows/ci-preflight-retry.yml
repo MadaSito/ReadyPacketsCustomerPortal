@@ -50,7 +50,8 @@ jobs:
           //
           // run.json is the run from the runs API, jobs.json the jobs of attempt 1 from the jobs API, and <log-dir> holds
           // job-<id>.log for each failed job whose log was downloaded. Prints one line per job that did not pass, then the last line:
-          // "rerun=failed-jobs", "rerun=job:<id>" or "rerun=none". It decides only; the workflow makes the API call.
+          // "rerun=failed-jobs", "rerun=job:<id>" or "rerun=none". It decides only; the workflow reads only that last line
+          // and makes the API call.
           //
           // A failed job is eligible only when ALL of these hold: the run is attempt 1, from this repository and not from
           // Dependabot; the job is not the tests job; its only failed step is the pre-flight step (by name); every step
@@ -94,11 +95,17 @@ jobs:
           }
 
           /** @returns {{ mode: "failed-jobs" | "job" | null, rerun: number[], lines: string[] }} */
-          export function decide({ run, jobs, logs, totalCount = jobs.length }) {
+          export function decide({ run, jobs, logs, totalCount }) {
             const none = (why) => ({ mode: null, rerun: [], lines: [`run: no re-run (${why})`] });
+            // Every input must be present and well-formed; anything else means no re-run (fail closed).
+            if (!Array.isArray(jobs)) return none("job list missing");
+            if (!Number.isInteger(totalCount)) return none("job count missing");
             if (totalCount !== jobs.length) return none(`job list incomplete (${jobs.length} of ${totalCount})`);
-            if (run.run_attempt !== 1) return none(`attempt ${run.run_attempt}`);
-            if (run.head_repository?.full_name !== run.repository?.full_name) return none("fork");
+            if (run?.run_attempt !== 1) return none(`attempt ${String(run?.run_attempt)}`);
+            const own = run.repository?.full_name;
+            const head = run.head_repository?.full_name;
+            if (typeof own !== "string" || own === "" || typeof head !== "string" || head === "") return none("repository missing");
+            if (head !== own) return none("fork");
             const actors = [run.actor?.login, run.triggering_actor?.login];
             if (actors.some((login) => typeof login === "string" && login.startsWith("dependabot"))) return none("dependabot");
 
@@ -108,7 +115,8 @@ jobs:
             if (failed.length === 0) return none("no failed job");
             const verdicts = failed.map((job) => ({ job, why: ineligible(job, logs[String(job.id)]) }));
             const eligible = verdicts.filter((verdict) => verdict.why === null).map((verdict) => verdict.job);
-            const label = (job) => `job ${job.id} (${job.name})`;
+            // Job names are printed on one line each, so a name can never add a line of its own.
+            const label = (job) => `job ${job.id} (${String(job.name).replace(/[\r\n]+/g, " ")})`;
             const lines = [];
 
             if (eligible.length === 0) {
@@ -169,7 +177,8 @@ jobs:
             gh api "repos/$GH_REPO/actions/jobs/$id/logs" > "logs/job-$id.log" || rm -f -- "logs/job-$id.log"
           done
           node decide.mjs run.json jobs.json logs | tee decision.txt
-          rerun=$(sed -n 's/^rerun=//p' decision.txt)
+          # Only the last line is the decision.
+          rerun=$(tail -n 1 decision.txt | sed -n 's/^rerun=//p')
           {
             echo "### Pre-flight refusal retry (run $RUN_ID, attempt 1)"
             sed 's/^/- /' decision.txt

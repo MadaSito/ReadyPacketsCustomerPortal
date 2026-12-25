@@ -67,52 +67,54 @@ const job = (id: number, conclusions: Partial<Record<string, string | null>> = {
 };
 const product = "Install baseline, create live state, upgrade to HEAD and run smoke checks";
 
+/** The decision with a complete job list (total_count equal to the jobs read), as the jobs API returns it. */
+const dec: Decide = (input) => decide({ totalCount: input.jobs.length, ...input });
 const logs = (...ids: number[]) => Object.fromEntries(ids.map((id) => [String(id), refusalLog]));
 const productFailure = (id: number) => job(id, { [PREFLIGHT_STEP]: "success", [product]: "failure" });
 
 describe("pre-flight retry decision (L-CI22 fixtures)", () => {
   it("re-runs a job whose pre-flight step refused with the marker in its log", () => {
-    const result = decide({ run: run(), jobs: [job(11)], logs: logs(11) });
+    const result = dec({ run: run(), jobs: [job(11)], logs: logs(11) });
     expect(result).toMatchObject({ mode: "failed-jobs", rerun: [11] });
     expect(result.lines).toEqual([expect.stringMatching(/^job 11 \(upgrade from f251a10.*\): re-run, pre-flight refusal/)]);
   });
 
   it("does not re-run when the product step failed", () => {
-    expect(decide({ run: run(), jobs: [productFailure(12)], logs: logs(12) })).toMatchObject({ mode: null, rerun: [] });
+    expect(dec({ run: run(), jobs: [productFailure(12)], logs: logs(12) })).toMatchObject({ mode: null, rerun: [] });
   });
 
   it("does not re-run the tests job", () => {
-    const result = decide({ run: run(), jobs: [job(13, {}, { name: "tests (node + jsdom, MySQL 8.4)" })], logs: logs(13) });
+    const result = dec({ run: run(), jobs: [job(13, {}, { name: "tests (node + jsdom, MySQL 8.4)" })], logs: logs(13) });
     expect(result.mode).toBeNull();
     expect(result.lines[0]).toContain("tests job");
   });
 
   it("does not re-run when the marker is missing from the log", () => {
-    const result = decide({ run: run(), jobs: [job(14)], logs: { "14": withoutMarker } });
+    const result = dec({ run: run(), jobs: [job(14)], logs: { "14": withoutMarker } });
     expect(result.mode).toBeNull();
     expect(result.lines[0]).toContain("marker missing");
   });
 
   it("does not re-run on attempt 2, for the run or for the job", () => {
-    expect(decide({ run: run({ run_attempt: 2 }), jobs: [job(15)], logs: logs(15) }).mode).toBeNull();
-    expect(decide({ run: run(), jobs: [job(15, {}, { run_attempt: 2 })], logs: logs(15) }).mode).toBeNull();
+    expect(dec({ run: run({ run_attempt: 2 }), jobs: [job(15)], logs: logs(15) }).mode).toBeNull();
+    expect(dec({ run: run(), jobs: [job(15, {}, { run_attempt: 2 })], logs: logs(15) }).mode).toBeNull();
   });
 
   it("does not re-run when an earlier step failed or did not succeed", () => {
     for (const conclusion of ["failure", "cancelled", "skipped", null]) {
       const earlier = job(16, { "Run actions/checkout@v7": conclusion });
-      expect(decide({ run: run(), jobs: [earlier], logs: logs(16) }).mode).toBeNull();
+      expect(dec({ run: run(), jobs: [earlier], logs: logs(16) }).mode).toBeNull();
     }
   });
 
   it("does not re-run when a later product step was not skipped", () => {
     for (const conclusion of ["success", "failure", "cancelled"]) {
-      expect(decide({ run: run(), jobs: [job(17, { [product]: conclusion })], logs: logs(17) }).mode).toBeNull();
+      expect(dec({ run: run(), jobs: [job(17, { [product]: conclusion })], logs: logs(17) }).mode).toBeNull();
     }
   });
 
   it("with two failed jobs and one eligible, re-runs only the eligible one, as a single job", () => {
-    const result = decide({ run: run(), jobs: [productFailure(18), job(19)], logs: logs(18, 19) });
+    const result = dec({ run: run(), jobs: [productFailure(18), job(19)], logs: logs(18, 19) });
     expect(result).toMatchObject({ mode: "job", rerun: [19] });
     expect(result.lines).toEqual([
       expect.stringMatching(/^job 18 .*: not eligible, failed step/),
@@ -121,20 +123,20 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
   });
 
   it("2 eligible and no other failure: re-runs the failed jobs, listing each", () => {
-    const result = decide({ run: run(), jobs: [job(20), job(21), job(22, {}, { conclusion: "success" })], logs: logs(20, 21) });
+    const result = dec({ run: run(), jobs: [job(20), job(21), job(22, {}, { conclusion: "success" })], logs: logs(20, 21) });
     expect(result).toMatchObject({ mode: "failed-jobs", rerun: [20, 21] });
     expect(result.lines).toHaveLength(2);
     for (const line of result.lines) expect(line).toMatch(/: re-run, pre-flight refusal on attempt 1 \(all failed jobs eligible\)$/);
   });
 
   it("3 eligible and no other failure: re-runs the failed jobs", () => {
-    const result = decide({ run: run(), jobs: [job(23), job(24), job(25)], logs: logs(23, 24, 25) });
+    const result = dec({ run: run(), jobs: [job(23), job(24), job(25)], logs: logs(23, 24, 25) });
     expect(result).toMatchObject({ mode: "failed-jobs", rerun: [23, 24, 25] });
     expect(result.lines).toHaveLength(3);
   });
 
   it("2 eligible and 1 product failure: re-runs one job only and leaves the other eligible job red", () => {
-    const result = decide({ run: run(), jobs: [job(26), productFailure(27), job(28)], logs: logs(26, 27, 28) });
+    const result = dec({ run: run(), jobs: [job(26), productFailure(27), job(28)], logs: logs(26, 27, 28) });
     expect(result).toMatchObject({ mode: "job", rerun: [26] });
     expect(result.lines[0]).toMatch(/^job 26 .*: re-run/);
     expect(result.lines[1]).toMatch(/^job 27 .*: not eligible/);
@@ -142,15 +144,15 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
   });
 
   it("0 eligible: nothing is re-run", () => {
-    const result = decide({ run: run(), jobs: [productFailure(29), job(30)], logs: { "30": withoutMarker } });
+    const result = dec({ run: run(), jobs: [productFailure(29), job(30)], logs: { "30": withoutMarker } });
     expect(result).toMatchObject({ mode: null, rerun: [] });
     expect(result.lines.at(-1)).toBe("run: no re-run (no eligible job)");
-    expect(decide({ run: run(), jobs: [job(31, {}, { conclusion: "success" })], logs: {} }).mode).toBeNull();
+    expect(dec({ run: run(), jobs: [job(31, {}, { conclusion: "success" })], logs: {} }).mode).toBeNull();
   });
 
   it("never re-runs the failed jobs when a cancelled or timed-out job is among them", () => {
     for (const conclusion of ["cancelled", "timed_out"]) {
-      const result = decide({ run: run(), jobs: [job(32), job(33, {}, { conclusion })], logs: logs(32, 33) });
+      const result = dec({ run: run(), jobs: [job(32), job(33, {}, { conclusion })], logs: logs(32, 33) });
       expect(result).toMatchObject({ mode: "job", rerun: [32] });
     }
   });
@@ -161,11 +163,42 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     expect(result.lines[0]).toContain("job list incomplete (1 of 101)");
   });
 
+  it("fails closed when the job count, the attempt or the repository fields are missing or malformed", () => {
+    const missingCount = decide({ run: run(), jobs: [job(40)], logs: logs(40) });
+    expect(missingCount).toMatchObject({ mode: null, lines: ["run: no re-run (job count missing)"] });
+    expect(decide({ run: run(), jobs: [job(40)], logs: logs(40), totalCount: "1" as unknown as number }).mode).toBeNull();
+    expect(decide({ run: run(), jobs: undefined as unknown as Job[], logs: {}, totalCount: 0 }).mode).toBeNull();
+    for (const attempt of [undefined, "1", 1.5, 0, null]) {
+      expect(dec({ run: run({ run_attempt: attempt as unknown as number }), jobs: [job(41)], logs: logs(41) }).mode).toBeNull();
+    }
+    const cases: Partial<Run>[] = [
+      { repository: undefined, head_repository: undefined },
+      { repository: { full_name: "" }, head_repository: { full_name: "" } },
+      { head_repository: undefined },
+      { repository: undefined },
+      { head_repository: { full_name: 5 as unknown as string } },
+    ];
+    for (const over of cases) {
+      const result = dec({ run: { ...run(), ...over }, jobs: [job(42)], logs: logs(42) });
+      expect(result.mode).toBeNull();
+      expect(result.lines[0]).toMatch(/repository missing|fork/);
+    }
+    expect(dec({ run: undefined as unknown as Run, jobs: [job(43)], logs: logs(43) }).mode).toBeNull();
+  });
+
+  it("keeps every job on one line, so a job name cannot add a decision line", () => {
+    const name = "upgrade x\nrerun=job:999\r\nrerun=failed-jobs";
+    const result = dec({ run: run(), jobs: [job(44, {}, { name }), productFailure(45)], logs: logs(44, 45) });
+    expect(result.lines.every((line) => !line.includes("\n") && !line.includes("\r"))).toBe(true);
+    expect(result.lines.filter((line) => line.startsWith("rerun="))).toEqual([]);
+    expect(result).toMatchObject({ mode: "job", rerun: [44] });
+  });
+
   it("skips forks and Dependabot", () => {
     const fork = run({ head_repository: { full_name: "someone/portal" } });
-    expect(decide({ run: fork, jobs: [job(34)], logs: logs(34) }).mode).toBeNull();
+    expect(dec({ run: fork, jobs: [job(34)], logs: logs(34) }).mode).toBeNull();
     for (const over of [{ actor: { login: "dependabot[bot]" } }, { triggering_actor: { login: "dependabot[bot]" } }]) {
-      expect(decide({ run: run(over), jobs: [job(35)], logs: logs(35) }).mode).toBeNull();
+      expect(dec({ run: run(over), jobs: [job(35)], logs: logs(35) }).mode).toBeNull();
     }
   });
 
@@ -220,7 +253,7 @@ describe("pre-flight retry marker in the job log", () => {
     const cut = lines.findIndex((line) => line.endsWith("exit code 75."));
     expect(hasMarker(lines.slice(0, cut + 1).join("\n"))).toBe(false);
     expect(hasMarker(lines.slice(0, -3).join("\n"))).toBe(false);
-    expect(decide({ run: run(), jobs: [job(38)], logs: { "38": lines.slice(0, cut + 1).join("\n") } }).mode).toBeNull();
+    expect(dec({ run: run(), jobs: [job(38)], logs: { "38": lines.slice(0, cut + 1).join("\n") } }).mode).toBeNull();
   });
 });
 
@@ -233,6 +266,8 @@ describe("pre-flight retry wiring", () => {
     expect(embedded).toBeDefined();
     const dedented = embedded!.split("\n").map((line) => line.replace(/^ {10}/, "")).join("\n");
     expect(`${dedented}\n`).toBe(load("scripts/ci/preflight-retry-decide.mjs"));
+    // Actions would expand an expression inside the run block; the embedded script has none.
+    expect(embedded).not.toContain("${{");
   });
 
   it("has exactly actions: write, no checkout, no actions and no secrets", () => {
@@ -248,6 +283,7 @@ describe("pre-flight retry wiring", () => {
     expect(workflow).toContain('|| rm -f -- "logs/job-$id.log"');
     expect(workflow).toContain('gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json');
     expect(workflow).not.toContain("toJSON(");
+    expect(workflow).toContain("rerun=$(tail -n 1 decision.txt | sed -n 's/^rerun=//p')");
   });
 
   it("prints the marker only on the exit 75 branch of the port check", () => {
