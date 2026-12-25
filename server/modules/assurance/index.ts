@@ -1,5 +1,5 @@
 /**
- * Assurance module — public service surface and factory. Owner: assurance module engineer.
+ * Assurance module — public service surface and factory. Owner: assurance module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.assurance` at call time.
  */
 import type { ModuleDeps } from "../../container.js";

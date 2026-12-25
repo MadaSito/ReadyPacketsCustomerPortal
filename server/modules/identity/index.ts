@@ -1,5 +1,5 @@
 /**
- * Identity module — public service surface and factory. Owner: identity module engineer.
+ * Identity module — public service surface and factory. Owner: identity module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.identity` at call time.
  * See API.md for the contract.
  */

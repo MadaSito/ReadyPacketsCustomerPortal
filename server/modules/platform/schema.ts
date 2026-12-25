@@ -1,5 +1,5 @@
 /**
- * Platform module — Drizzle MySQL tables. Owner: platform module engineer.
+ * Platform module — Drizzle MySQL tables. Owner: platform module maintainer.
  */
 import { bigint, boolean, char, index, int, json, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import { createdAtColumn, idColumn, publicIdColumn, refColumn, updatedAtColumn, utcDateTime, versionColumn } from "../../db/columns.js";

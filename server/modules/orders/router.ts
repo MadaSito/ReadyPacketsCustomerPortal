@@ -1,5 +1,5 @@
 /**
- * Orders module — tRPC router (mounted at `trpc.orders.*`). Owner: orders module engineer.
+ * Orders module — tRPC router (mounted at `trpc.orders.*`). Owner: orders module maintainer.
  * Routers validate + guard + delegate; resource scope lives in the services (policy.ts).
  */
 import { z } from "zod";

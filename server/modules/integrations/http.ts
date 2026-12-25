@@ -1,5 +1,5 @@
 /**
- * Integrations module — raw HTTP routes and signed provider webhooks. Owner: integrations module engineer.
+ * Integrations module — raw HTTP routes and signed provider webhooks. Owner: integrations module maintainer.
  *
  * `registerSignedIntegrationWebhooks(router, services)` mounts under `/api/integrations/webhooks`
  * BEFORE JSON body parsing, cookie session resolution or browser CSRF:

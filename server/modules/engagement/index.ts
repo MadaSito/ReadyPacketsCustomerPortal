@@ -1,5 +1,5 @@
 /**
- * Engagement module — public service surface and factory. Owner: engagement module engineer.
+ * Engagement module — public service surface and factory. Owner: engagement module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.engagement` at call time.
  */
 import type { ModuleDeps } from "../../container.js";
