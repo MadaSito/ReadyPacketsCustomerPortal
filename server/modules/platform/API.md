@@ -103,7 +103,7 @@ Labels default to the humanised property name (`retention_days` → "Retention d
 schema's `.describe()` text. The form is a convenience only: writes are validated by the declared schema on the
 server, and `INVALID_SETTING_VALUE` errors carry `details.fields` (dot paths, `_` = root) that the client maps
 to form fields. `SettingView` also carries `managedBy` / `writeCapability` when declared. The form renderer
-lives in `client/src/features/platform/SettingFieldsForm.tsx` (feature-local; ask ui_foundation to promote it
+lives in `client/src/features/platform/SettingFieldsForm.tsx` (feature-local; ask the UI foundation maintainer to promote it
 to `@/ui` if another feature needs it).
 
 ## 2. Service interface — `deps.services.platform: PlatformModule`

@@ -144,7 +144,7 @@ Other features may link to `/admin/audit?correlationId=<workflow correlation id>
 
 ## Increment 03 — audit tap and trigger catalogue (package J)
 
-Consumers: the automations module (engagement engineer). Source: `tap.ts`, `triggerCatalogue.ts`.
+Consumers: the automations module (engagement maintainer). Source: `tap.ts`, `triggerCatalogue.ts`.
 
 ```ts
 import { type AuditTap, type AuditTapEvent, TRIGGER_CATALOGUE, automationCorrelationId, isAutomationOrigin } from "../audit/index.js";
@@ -235,16 +235,16 @@ Audit owns the names; each owner emits its events (`deps.audit.record`, snake_ca
 | Owner | Events | Key attributes |
 | --- | --- | --- |
 | orders (D1, D3, D9) — confirmed | `order.stage.advanced` (Next), `order.stage.submitted` (Submit and lock), `order.stage.reviewed`, `order.stage.reopened`, `order.stage.status_overridden`, `order.stage.passed_by_status` (business, action update; staff-only in order activity: a status change by staff, admin or system passed a phase with unsubmitted customer work; `submitted: "false"`, reason TRANSITION / API_TRANSITION / internal), `order.progress.lowered` (only on reopen), `order.payment_state.changed` | `stage_key`, `stage_index`, `from_state`, `to_state`, `outcome` (accepted, changes_requested), `ack_policy`, `ack_text_hash`, `progress_percent`, `from_status`, `to_status`, `reason_code`, `payment_state` |
-| recovery_ops (D2, D9 cart) — confirmed | `order.status_catalog.created`, `.updated`, `.reordered`, `.retired`, `.restored` (category admin); `cart.checkout_completed` (business) {order_public_id, invoice_public_id} | `status_key`, `category`, `attention` |
+| recovery ops maintainer (D2, D9 cart) — confirmed | `order.status_catalog.created`, `.updated`, `.reordered`, `.retired`, `.restored` (category admin); `cart.checkout_completed` (business) {order_public_id, invoice_public_id} | `status_key`, `category`, `attention` |
 | assurance (D4) — confirmed (220d2e2; category business, resource order) | `order.question.asked` {stage_key, question_public_id, required}, `order.question.withdrawn` {stage_key, question_public_id}, `order.question.answered` {stage_key, question_public_id, answer_version}, `order.admin_task.checked` / `.unchecked` {stage_key, task_key, task_version} | no bodies or hashes |
 | engagement (D5) — confirmed | `order.stage_run.completed`, `.partial_failed`, `.failed` (existing `order.stage_actions.run` stays readable), `order.completion.updated`, `.scheduled`, `.canceled`, `.superseded`, `.failed`, `automation.rules.reordered` | `stage_key`, `run_public_id`, `slot`, `result`, `completion_kind`, `percent`, `delay_minutes`, `completion_revision` |
 | jobs (D6) — confirmed | `ops.alert.opened`, `.escalated`, `.acknowledged`, `.resolved` (category `job`, resource `operational_alert`); proposed `ops.alert.reminders_changed`, `ops.attention.reminder_sent` | `alert_source`, `alert_severity`, `reason_code` (producer code); never text or dedup key |
 | integrations (D7) — confirmed | `integration.production.signing_updated`, `integration.production.signing_secret_rotated`, `integration.production.workflow_auto_queue_updated`, `integration.production.dispatch.stopped`, `integration.production.dispatch.refused`, `integration.webhook.delivery_stopped`, `integration.webhook.delivery_retried`, `integration.graph.sites_selected_checked` | `target_key`, `delivery_public_id`, `stage_key`, `reason_code` |
 | files (D8) — confirmed | `file.playback.ticket_issued`, `file.playback.grant_started`, `file.playback.access`, `file.playback.result`, `file.deliverable.open`; `file.uploaded` keeps its name and gains `stage_key`, `file_source` | `stage_key`, `file_source`, `bytes_sent` |
-| portable_contract (D8 ZIP) — confirmed (category `file`, staff-only in order activity) | `file.archive.requested`, `.built`, `.failed`, `.ticket_issued`, `.downloaded` (written twice: outcome `attempted` on admission, then `completed`/`failed`/`unknown`), `.denied`, `.expired`, `.revoked`. `order_public_id` is absent only on the outcome-only `downloaded` row and on `denied` rows raised before the order is known | `archive_public_id`, `scope` (phase, order), `stage_key`, `file_count`, `total_bytes`, `reason_code` |
+| portable contract maintainer (D8 ZIP) — confirmed (category `file`, staff-only in order activity) | `file.archive.requested`, `.built`, `.failed`, `.ticket_issued`, `.downloaded` (written twice: outcome `attempted` on admission, then `completed`/`failed`/`unknown`), `.denied`, `.expired`, `.revoked`. `order_public_id` is absent only on the outcome-only `downloaded` row and on `denied` rows raised before the order is known | `archive_public_id`, `scope` (phase, order), `stage_key`, `file_count`, `total_bytes`, `reason_code` |
 | compliance (D9) — confirmed | `payments.webhook.rejected` (existing); `payments.attempt.pending_async` (business) {order_public_id, invoice_public_id, provider, event_type, payment_state}; `payments.attempt.paid` (existing); `payments.attempt.failed` {order_public_id, invoice_public_id, provider, reason_code, payment_state}; `payment.refund.flagged` (security, denied, WARN) {provider, reason_code, event_type}; `payments.setup.self_test` (admin) {provider, reason_code}; `payments.secret.rotated` (admin) {provider, secret_slot, action_kind}; `payment.refund.succeeded` also for manual refunds | no bodies, headers or addresses |
 | identity (D10) | `identity.saml.config_changed`, `identity.saml.certificate_changed`, `identity.saml.mfa_mode_changed` (outcome warning for `entra`), `identity.saml.test_signin`, `auth.login.succeeded` / `auth.login.failed` with `method: "saml"` | `protocol`, `mfa_mode`, `reason_code`, `mfa_source` (entra_claim, portal, entra_managed) |
-| portable_ops (D12) — confirmed (category integration) | `storage.file_sync.write_test`, `.target_changed`, `.resync_requested`, `.attempted`, `.completed`, `.failed`, `.unknown`, `.blocked` | ids, counts and controlled reason codes only |
+| portable ops maintainer (D12) — confirmed (category integration) | `storage.file_sync.write_test`, `.target_changed`, `.resync_requested`, `.attempted`, `.completed`, `.failed`, `.unknown`, `.blocked` | ids, counts and controlled reason codes only |
 
 **Customer order timeline (`orderActivity.ts`)**: customer-visible are `order.stage.advanced` ("Phase completed"), `.submitted` ("Phase submitted"), `.reviewed` ("Phase reviewed"), `.reopened` ("Phase reopened"), `order.question.asked` / `.answered`, `order.payment_state.changed` ("Payment updated"). Staff-only: everything else above.
 
@@ -261,11 +261,11 @@ Audit owns the names; each owner emits its events (`deps.audit.record`, snake_ca
 
 Fields are safe attributes only: `stage_key`, `payment_state`, `questionnaire_slug`, `revision_number`, `order_public_id`. Intake answers are never fields. `automations.catalogue` gets the option lists (statuses, phases, payment outcomes) from the owners' resolvers (engagement).
 
-**Package E client (D4)**: the customer order page wizard composes `OrderProgress` and the stepper (ui_foundation), `StageQuestions` (assurance), `PhaseUploadPanel` and `PhaseTeamFiles` (files) on `orders.stages.{workspace,next,submit}` (orders). It has no server code and no schema.
+**Package E client (D4)**: the customer order page wizard composes `OrderProgress` and the stepper (UI foundation maintainer), `StageQuestions` (assurance), `PhaseUploadPanel` and `PhaseTeamFiles` (files) on `orders.stages.{workspace,next,submit}` (orders). It has no server code and no schema.
 
 ## Increment 09 — trash event names (D2.3)
 
-Emitter: recovery_ops (`server/modules/trash`). Status: **confirmed** by recovery_ops. Public ids and counts only — never names, e-mail addresses, file names or bodies. Correlation id = the trash batch id; a purge also carries `run_public_id`. The audit centre filters them with Category = Administration and Event name *starts with* `order.`, `customer.` or `trash.`.
+Emitter: recovery ops maintainer (`server/modules/trash`). Status: **confirmed** by the recovery ops maintainer. Public ids and counts only — never names, e-mail addresses, file names or bodies. Correlation id = the trash batch id; a purge also carries `run_public_id`. The audit centre filters them with Category = Administration and Event name *starts with* `order.`, `customer.` or `trash.`.
 
 | Event | Category, outcome, severity | Key attributes |
 | --- | --- | --- |
@@ -281,7 +281,7 @@ Order history (`orderActivity.ts`): `order.trashed`, `order.restored`, `order.pu
 
 ## Increment 10 — status colours and phase policy acknowledgement (D1, D2.6)
 
-Emitters: orders (`order.stage.submitted`, `order.status_catalog.*` via recovery_ops' catalogue router) and identity (`order.acceptance.recorded`). Public ids, keys and numbers only. Never policy text, typed names, note bodies or addresses.
+Emitters: orders (`order.stage.submitted`, `order.status_catalog.*` via the recovery ops maintainer's catalogue router) and identity (`order.acceptance.recorded`). Public ids, keys and numbers only. Never policy text, typed names, note bodies or addresses.
 
 | Event | Category, outcome | New attributes |
 | --- | --- | --- |

@@ -1124,7 +1124,7 @@ Check your messages after setting up branding with the go-live rows `EML-01` onw
 
 ## Welcome wizard
 
-<!-- platform maintainer, increment 12. Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049), recovery_ops (a954756), engagement (7db6081, 8c67be0, d3aec7f), integrations (7f5eb3f, 2acbdc1). -->
+<!-- platform maintainer, increment 12. -->
 
 The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
 
@@ -1588,7 +1588,7 @@ This feature was tested against a local stand-in for Microsoft Graph only. It ha
 
 ## Increment 10: status colours and policy acknowledgement on a phase (draft)
 
-<!-- DRAFT by platform maintainer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). compliance (c6b6bca); orders labels read from the landed source. -->
+<!-- DRAFT by platform maintainer. -->
 
 ### Status colours
 

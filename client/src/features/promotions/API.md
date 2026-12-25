@@ -1,6 +1,6 @@
 # Promotions client feature (increment 05, D3 / package C2)
 
-Owner: audit engineer. Server: `server/modules/promotions` (SIEM maintainer, see its `API.md`, `contracts.ts`).
+Owner: audit maintainer. Server: `server/modules/promotions` (SIEM maintainer, see its `API.md`, `contracts.ts`).
 
 ## Registry
 
@@ -13,7 +13,7 @@ Owner: audit engineer. Server: `server/modules/promotions` (SIEM maintainer, see
   - `/admin/promotions/:promotionId` (staff, read): one code.
   - `/admin/promotions/:promotionId/edit` (admin, manage): edit.
 - Nav: "Discount codes", console / Operations, order 20. It has deliberately no `enabledBy`, because the on/off switch is on that page.
-- Startup: `capturePromoLinkAtStartup()` (savedCode.ts) is called in `client/src/main.tsx` before `createRoot` (ui_foundation 187da97).
+- Startup: `capturePromoLinkAtStartup()` (savedCode.ts) is called in `client/src/main.tsx` before `createRoot` (UI foundation maintainer, 187da97).
 
 ## Shared component: `PromoCodeField`
 

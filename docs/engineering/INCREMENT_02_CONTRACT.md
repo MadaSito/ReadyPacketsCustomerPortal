@@ -8,7 +8,7 @@ Owner input received during session 01 (after the first build was integrated):
 
 `BUILD_CONTRACT.md` still governs everything (ownership, authorization, audit, errors, tx/lock rules,
 client conventions). This file only adds what the two features need so engineers can work in parallel.
-Only the lead and ui_foundation run builds or browsers. Run one test file at a time. Commit with
+Only the lead and the UI foundation maintainer run builds or browsers. Run one test file at a time. Commit with
 `scripts/dev/commit.sh`. Do not create migrations: the lead generates `migrations/0001_*.sql` once after the
 schema changes land. Tell the lead when your schema is final.
 

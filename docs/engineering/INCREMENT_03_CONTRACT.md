@@ -245,7 +245,7 @@ providers); the lead for ADRs, status, application context, requirements registe
 | --- | --- | --- |
 | `MailTransport` registration; `MailTemplateStore.resolve(key)` | jobs maintainer | C, D |
 | `GraphClient` | integrations maintainer | B (through C), G / H |
-| `StorageAdapter`, `storage.copy(...)`, assignment purposes `order_files`, `backups`, `order_data` | files maintainer | portable_ops, portable_contract, L, J |
+| `StorageAdapter`, `storage.copy(...)`, assignment purposes `order_files`, `backups`, `order_data` | files maintainer | portable ops maintainer, portable contract maintainer, L, J |
 | `registerAutomationAction`, `registerAutomationTrigger` (catalogue entry + context resolver) | engagement maintainer | D, G, H, engagement, orders, compliance, backup |
 | audit tap (in-transaction, name + safe attributes) | audit maintainer | J |
 | draft workflow API | orders maintainer | client of F |

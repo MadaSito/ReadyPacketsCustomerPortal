@@ -18,7 +18,7 @@ interface UserView {                            // decrypted SERVER-SIDE view �
 
 interface IssuedSession { token: string; csrfToken: string; absoluteExpiresAt: Date }
 // Caller passes it to ctx.transport.issue(issued) AFTER its transaction commits.
-// csrfToken = deriveSessionCsrfToken(sessionId, csrfSecret) from server/security/csrf.ts (http_security).
+// csrfToken = deriveSessionCsrfToken(sessionId, csrfSecret) from server/security/csrf.ts (HTTP security maintainer).
 ```
 
 ## Service interface (`IdentityModule`)
@@ -220,7 +220,7 @@ not update `lastSeenAt`. With `tx` it locks `users` then `user_sessions` (lock o
 
 ## Lock ordering (all modules)
 `users` row(s) → `user_sessions` row(s) → `identity_tokens` → other modules' rows (e.g. assurance account).
-Exception (orders/files, agreed with http_security): order-scoped mutations lock the `orders` row FIRST, then
+Exception (orders/files, agreed with the HTTP security maintainer): order-scoped mutations lock the `orders` row FIRST, then
 `users` → `user_sessions` (via `assertCurrent`) → grants → files. Identity itself never locks an orders row, so the
 two orders cannot interleave into a cycle with identity's own transactions.
 Identity never locks another module's rows. Admin mutations lock the ACTOR and TARGET users rows together in

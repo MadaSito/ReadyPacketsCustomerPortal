@@ -1,6 +1,6 @@
 # Cross-module audit and logging coverage review
 
-Reviewer: audit engineer. Date: 2026-11-20. Scope: every state-changing tRPC mutation and HTTP route in
+Reviewer: audit maintainer. Date: 2026-11-20. Scope: every state-changing tRPC mutation and HTTP route in
 identity, assurance, orders, files, engagement, compliance, siem, platform, jobs, portable, backup,
 integrations, http/trpc, plus the audit module itself.
 

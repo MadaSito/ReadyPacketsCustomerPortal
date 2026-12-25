@@ -64,7 +64,7 @@ scripts/dev/add-dep.sh <pkg>              # only if truly needed; record why in 
 ```
 
 - **Never** run `pnpm install`, bare `tsc`, bare `vitest`, `vite`, `pnpm dev`, a browser, Playwright or any
-  long-lived server. Only the lead and the UI foundation engineer run builds/browsers. Verify UI with jsdom
+  long-lived server. Only the lead and the UI foundation maintainer run builds/browsers. Verify UI with jsdom
   component tests (`@testing-library/react`, `axe-core`).
 - Never run `git add -A`, `git commit -a`, `git stash`, `git reset`, `git checkout -- .`, `git rebase` or push.
   Commit **only your own paths** through `scripts/dev/commit.sh`, early and often (small, conventional
@@ -229,7 +229,7 @@ never forwarded. Authentication failures use uniform messages and timing (no acc
 | platform | `FieldCrypto`, `SettingsStore`, feature flags, `assertSchemaContract()`, health aggregation over `services.allModules` | everyone |
 | audit | `AuditEmitter`; a read API for SIEM projection (`readEventsAfter(cursor, limit)`) | everyone, siem |
 | integrations | `egress.assertAllowed(url)` SSRF/egress policy + provider status registry | siem, files, jobs (SMTP), platform |
-| http_security | pipeline, `SessionTransport`, `RateLimiter`, download-safe response helpers (`sendPrivateDownload`) | identity, files, audit exports, portable, backup |
+| HTTP security maintainer | pipeline, `SessionTransport`, `RateLimiter`, download-safe response helpers (`sendPrivateDownload`) | identity, files, audit exports, portable, backup |
 
 If you need something from another owner, message them directly with the exact signature you need; do not
 block — code against the agreed signature and use a fake in tests.

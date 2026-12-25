@@ -329,10 +329,10 @@ interface NavItem {
 
 | Section | Label | href | order | owner | enabledBy |
 | --- | --- | --- | --- | --- | --- |
-| main | Dashboard | `/` | 0 | dashboard (ui_foundation) | |
+| main | Dashboard | `/` | 0 | dashboard (UI foundation maintainer) | |
 | main | My orders | `/orders` | 10 | orders | |
 | main | Create an order | `/orders/new` | 12 | orders | |
-| main | Cart | `/cart` | 14 | cart (recovery_ops) | `cart` |
+| main | Cart | `/cart` | 14 | cart (recovery ops maintainer) | `cart` |
 | main | Messages | `/messages` | 20 | engagement | |
 | main | Invoices | `/invoices` | 40 | compliance | |
 | Support | Support | `/support` | 100 | engagement | |

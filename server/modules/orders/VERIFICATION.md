@@ -85,7 +85,7 @@ Server tests use a test database with fake identity, audit, files and engagement
 | Change listener in-tx (throw aborts), sync view, order ref, keyset id listing, automation trigger context | automated-test | workflowDesigner.test.ts |
 | Existing order behaviour unchanged | automated-test | server/modules/orders/orders.test.ts (35 tests) |
 | Workflows page (install standard, list, drafts, edit-as-copy, new workflow dialog), wizard (step blocking from server issues, all steps, publish payload), conflict message, canvas (form-based add transition, side panel edit, same draft as wizard), versions list, read-only version view; axe on each | automated-test (jsdom + axe; colour contrast not evaluable) | client/src/features/orders/pages/workflows/workflows.test.tsx (8 tests); client/src/features/orders/orders.test.tsx (29 tests) |
-| Canvas "Tidy layout" action (left-to-right arrangement) | automated-test (owned by ui_foundation) | client/src/ui/flow/types.ts `arrangeFlow`; client/src/ui/flow/arrange.test.ts |
+| Canvas "Tidy layout" action (left-to-right arrangement) | automated-test (owned by the UI foundation maintainer) | client/src/ui/flow/types.ts `arrangeFlow`; client/src/ui/flow/arrange.test.ts |
 | Wizard + canvas + publish (new version; existing orders keep theirs) in a real browser | manual check by the lead on the preview build | — |
 
 Not verified here: the real identity module's step-up and actor re-validation (integration suite); assistive-technology use and 320–1920 px layouts beyond the lead's browser check; drag interactions on the canvas (jsdom tests use keyboard/form alternatives); behaviour under real concurrent connections (tests are sequential).
