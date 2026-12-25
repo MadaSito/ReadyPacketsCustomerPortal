@@ -6,6 +6,7 @@ import { z } from "zod";
 import { ULID_PATTERN } from "../../core/ids.js";
 import { adminProcedure, protectedProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";
 import { GRANT_ROLES, NOTE_VISIBILITIES, ORDER_LOCK_STATES, PACKET_TIERS, WORKFLOW_DRAFT_SOURCES } from "./schema.js";
+import { ORDER_LIST_BUCKETS } from "./orderService.js";
 import { AGREEMENT_SIGNATURE_MODES, bundleRuleSchema } from "./settings.js";
 // ── increment 07 router imports (other owners: one import line each, below this anchor; orders maintainer owns the file) ──
 import { adminTasksRouter, questionsRouter } from "./questionsRouter.js";
@@ -318,8 +319,14 @@ export const ordersRouter = router({
     .input(z.strictObject({ items: orderItems, promoCode, forCustomerPublicId: id.optional() }))
     .mutation(({ ctx, input }) => ctx.services.orders.orders.quote(ctx.session, input)),
   list: protectedProcedure
-    .input(z.strictObject({ cursor, limit, status: statusKey.optional() }))
+    .meta({ rateLimit: "api" })
+    .input(z.strictObject({ cursor, limit, status: statusKey.optional(), bucket: z.enum(ORDER_LIST_BUCKETS).optional() }))
     .query(({ ctx, input }) => ctx.services.orders.orders.list(ctx.session, input)),
+  /** Increment 28 (E1, L-28f/g/h): caller-scoped dashboard KPI counts and highest-priority Up next order. */
+  dashboardSummary: protectedProcedure
+    .meta({ rateLimit: "api" })
+    .input(z.strictObject({}))
+    .query(({ ctx }) => ctx.services.orders.orders.dashboardSummary(ctx.session)),
   get: protectedProcedure.input(z.strictObject({ orderId: id })).query(({ ctx, input }) => ctx.services.orders.orders.get(ctx.session, input.orderId, "customer")),
   summary: protectedProcedure.input(z.strictObject({ orderId: id })).query(({ ctx, input }) => ctx.services.orders.getOrderSummary(ctx.session, input.orderId)),
   create: protectedProcedure
