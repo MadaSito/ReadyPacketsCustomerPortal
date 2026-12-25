@@ -81,6 +81,38 @@ describe("pre-flight retry step, run offline", () => {
     expect(workflow.match(/^\s+run: \|$/gm)).toHaveLength(1);
   });
 
+  it("names only gh, jq, node, coreutils and builtins, and no absolute path (what keeps it from writing)", () => {
+    const block = extractRunBlock(workflow, STEP_NAME);
+    // The embedded decide.mjs is pinned byte-equal to the repository copy elsewhere; here only its imports.
+    const shell = block.replace(/^cat > decide\.mjs <<'DECIDE'\n[\s\S]*?\nDECIDE$/m, "cat > decide.mjs");
+    expect(shell).not.toContain("DECIDE");
+    const code = shell
+      .split("\n")
+      .map((line) => line.replace(/(^|\s)#.*$/, ""))
+      .join("\n")
+      .replace(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"/g, "S")
+      // Redirections (">&2", "2>/dev/null") are not commands.
+      .replace(/\d*[<>]+&?\d*/g, " > ")
+      .replace(/\$\{[^}\n]*\}/g, "V");
+    // No absolute or relative executable path, no indirection that could run something unnamed.
+    expect(code).not.toMatch(/(^|[\s;|&(`])\.?\.?\/[\w./-]/m);
+    expect(code).not.toMatch(/\b(eval|exec|source|command|builtin|env|xargs|nohup|sudo|curl|wget|git|python3?|perl|nc)\b/);
+    expect(code).not.toMatch(/\/dev\/(tcp|udp)/);
+    const allowed = new Set(["gh", "jq", "node", "cat", "tail", "sed", "mkdir", "rm", "tee", "set", "cd", "echo", "case", "esac", "for", "in", "do", "done", "exit"]);
+    const words = new Set<string>();
+    for (const segment of code.split(/;;|[;|&\n{}]|\$\(|\bthen\b|\bdo\b|\)/)) {
+      const first = segment.trim().split(/\s+/)[0];
+      if (!first || /^\w+=/.test(first) || first === "[[" || first === ">") continue;
+      // A quoted or expanded command word ("$x", "S/bin/x") is not allowed: the command must be named.
+      words.add(first);
+      if (first === "node") expect(segment.trim()).toBe("node decide.mjs run.json jobs.json logs");
+    }
+    expect([...words].filter((word) => !allowed.has(word) && !/^(failed-jobs|job:\*|none|\*|id|rerun|ids)$/.test(word))).toEqual([]);
+    const decideImports = [...load("scripts/ci/preflight-retry-decide.mjs").matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
+    expect(decideImports).toEqual(["node:fs", "node:path", "node:url"]);
+    expect(load("scripts/ci/preflight-retry-decide.mjs")).not.toMatch(/\b(import\(|require\(|fetch\(|child_process|node:net|node:http)/);
+  });
+
   it("raw log with escape sequences: re-run of the failed jobs; the POST is recorded and not served", () => {
     const out = offline(inputs([{ id: 42, preflight: "failure", log: rawLog }]));
     expect(out.gh).toBe(join(out.dir, "bin", "gh"));
@@ -191,6 +223,19 @@ describe("gh stub (default-deny)", () => {
     expect(r.status).toBe(1);
     expect(r.out).toBe("");
     expect(r.call).toBe(`denied gh ${args.join(" ")}`.trimEnd());
+  });
+
+  it("matches the repository literally (a dot is not a wildcard)", () => {
+    const r = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", join(dir, "gh"), "api", "repos/exampleXportal/actions/runs/7"], {
+      encoding: "utf8",
+      env: { PATH: "/nonexistent", GH_REPO: "example.portal", RUN_ID: "7", STUB_INPUTS: dir, STUB_CALLS: join(dir, "calls.log") },
+    });
+    expect(r.status).toBe(1);
+    const logs = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", join(dir, "gh"), "api", "--allow-escape-sequences", "repos/exampleXportal/actions/jobs/5/logs"], {
+      encoding: "utf8",
+      env: { PATH: "/nonexistent", GH_REPO: "example.portal", RUN_ID: "7", STUB_INPUTS: dir, STUB_CALLS: join(dir, "calls.log") },
+    });
+    expect(logs.status).toBe(1);
   });
 
   it("refuses a raw log fetched without --allow-escape-sequences, as gh does", () => {

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
-// Offline run of the pre-flight retry workflow step, for tests and for replaying a saved run. It cannot reach
-// GitHub: no real gh is involved at any point.
+// Offline run of the pre-flight retry workflow step, for tests and for replaying a saved run. No real gh is
+// involved, and no credential is in the step's environment. That keeps it from writing to GitHub for the
+// workflow's own run block as pinned by the tests (only gh, jq, node and coreutils by name; no absolute paths).
+// It is environment isolation, not a sandbox: files and the network stay reachable to a block that names them.
 //
 //   node scripts/ci/preflight-retry-offline.mjs <inputs-dir> <run-id> <owner/repo>
 //
@@ -65,16 +67,17 @@ log() { printf '%s %s\\n' "$1" "$2" >> "$STUB_CALLS"; }
 call="gh $*"
 serve() { [[ -f $1 ]] || { log missing "$call"; exit 1; }; log served "$call"; /usr/bin/cat -- "$1"; exit 0; }
 deny() { log denied "$call"; echo "gh stub: denied: $call" >&2; exit 1; }
-logs_re="^repos/$GH_REPO/actions/jobs/([0-9]+)/logs$"
+# Literal match on the log path (no regex built from GH_REPO): returns the job id, or fails.
+log_id() { local p="repos/$GH_REPO/actions/jobs/" id; id=\${1#"$p"}; id=\${id%/logs}; [[ $1 == "$p$id/logs" && $id =~ ^[0-9]+$ ]] && echo "$id"; }
 if [[ $# -eq 2 && $1 == api && $2 == "repos/$GH_REPO/actions/runs/$RUN_ID" ]]; then serve "$STUB_INPUTS/run.json"; fi
 if [[ $# -eq 2 && $1 == api && $2 == "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/1/jobs?per_page=100" ]]; then
   serve "$STUB_INPUTS/jobs.json"
 fi
-if [[ $# -eq 3 && $1 == api && $2 == --allow-escape-sequences && $3 =~ $logs_re ]]; then
-  serve "$STUB_INPUTS/job-\${BASH_REMATCH[1]}.log"
+if [[ $# -eq 3 && $1 == api && $2 == --allow-escape-sequences ]] && id=$(log_id "$3"); then
+  serve "$STUB_INPUTS/job-$id.log"
 fi
-if [[ $# -eq 2 && $1 == api && $2 =~ $logs_re ]]; then
-  f="$STUB_INPUTS/job-\${BASH_REMATCH[1]}.log"
+if [[ $# -eq 2 && $1 == api ]] && id=$(log_id "$2"); then
+  f="$STUB_INPUTS/job-$id.log"
   if [[ -f $f && $(<"$f") == *$'\\x1b'* ]]; then
     log refused-escapes "$call"
     echo "the response contains terminal escape sequences; pass --allow-escape-sequences" >&2
