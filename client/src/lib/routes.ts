@@ -93,7 +93,7 @@ export interface DetailTab<Props> {
    */
   labelComponent?: ComponentType<Props>;
 }
-export type OrderTab = DetailTab<{ orderId: string; area: "customer" | "console" }>;
+export type OrderTab = DetailTab<{ orderId: string; area: "customer" | "console"; accessRole?: string }>;
 /**
  * Full-width block a feature contributes to the order page, rendered between the header and the tab strip
  * (host: orders feature; e.g. the acceptance gate). Rendered inside Suspense with no fallback; the component

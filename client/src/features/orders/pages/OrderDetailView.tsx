@@ -321,7 +321,7 @@ function orderTabItems(order: OrderDetail, area: Area): TabEntry[] {
       labelContent,
       content: (
         <Suspense fallback={<Spinner label={`Loading ${t.label}`} />}>
-          <Component orderId={order.publicId} area={area} />
+          <Component orderId={order.publicId} area={area} accessRole={order.accessRole} />
         </Suspense>
       ),
     };

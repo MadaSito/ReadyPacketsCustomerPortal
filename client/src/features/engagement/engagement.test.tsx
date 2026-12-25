@@ -284,6 +284,47 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
     );
   });
 
+  it("G7 (S28-10): hides the message composer for a Viewer on the customer Messages tab with a calm read-only notice", async () => {
+    const sendSpy = vi.fn();
+    renderEngagement(
+      <OrderMessagesTab orderId={ORDER_ID} area="customer" accessRole="viewer" />,
+      {
+        "engagement.messages.unreadSummary": () => ({
+          totalUnread: 0,
+          byOrder: [],
+        }),
+        "engagement.messages.listByOrder": () => ({
+          items: [
+            {
+              publicId: "01JENG00000000000000000079",
+              orderPublicId: ORDER_ID,
+              orderReference: "RP-2026-0001",
+              authorUserPublicId: STAFF_ID,
+              authorRole: "staff",
+              authorDisplayLabel: "ReadyPackets Support",
+              isOwnMessage: false,
+              visibility: "customer",
+              body: "Welcome to your order thread.",
+              attachments: [],
+              unread: false,
+              readAt: FIXED_DATE,
+              readReceiptsCount: 1,
+              createdAt: FIXED_DATE,
+            },
+          ],
+          nextCursor: null,
+        }),
+        "engagement.messages.send": sendSpy,
+      },
+    );
+
+    expect(await screen.findByText("Welcome to your order thread.")).toBeInTheDocument();
+    expect(screen.getByText("View-only access")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: /Message/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Send message/i })).toBeNull();
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
   it("renders customer messages, support list/new/detail (with paginated replies), notifications & search cleanly with zero axe violations", async () => {
     const user = userEvent.setup();
 
