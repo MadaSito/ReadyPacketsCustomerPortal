@@ -1,5 +1,5 @@
 /**
- * Increment 09 (D2) — the customer side of the Trash centre. Owner: identity engineer.
+ * Increment 09 (D2) — the customer side of the Trash centre. Owner: identity maintainer.
  *
  * Trusted, in-process functions for the trash coordinator (`server/modules/trash`). They are NOT on tRPC: the
  * coordinator authorises (trash.manage / trash.purge + step-up), owns idempotency and moves the customer's orders.
@@ -13,7 +13,7 @@
  * reissued), and erases names, password, tokens, sessions and SSO links. MFA factors live in the assurance module and
  * are erased by its own participant.
  * Audit: the coordinator records customer.trashed / customer.restored / customer.purge_started / customer.purged in
- * the same transaction (agreed with recovery_ops_engineer, so nothing is emitted twice). Identity emits none of them.
+ * the same transaction (agreed with recovery ops maintainer, so nothing is emitted twice). Identity emits none of them.
  */
 import { and, count, desc, eq, gte, inArray, isNotNull, isNull, like, lt, lte, type SQL } from "drizzle-orm";
 import type { ModuleDeps } from "../../container.js";

@@ -1,5 +1,5 @@
 /**
- * Field encryption, blind indexes, pseudonyms and token hashing. Owner: platform engineer.
+ * Field encryption, blind indexes, pseudonyms and token hashing. Owner: platform maintainer.
  *
  * Envelope (v1): `rpenc:v1:<keyId>:<iv>:<ciphertext>:<tag>` — AES-256-GCM, 96-bit random IV, 128-bit tag,
  * base64url fields. The authenticated data is `rpenc:v1:<keyId>:<aad>` so the version, the key id and the

@@ -1,5 +1,5 @@
 /**
- * Console overview widget: orders needing staff attention + newest orders. Owner: orders_engineer.
+ * Console overview widget: orders needing staff attention + newest orders. Owner: orders maintainer.
  * Uses only `orders.admin.list` (orders.read_all, no step-up). Counts are per status, capped at one page:
  * when more exist the count is shown as "N+" rather than guessed.
  */

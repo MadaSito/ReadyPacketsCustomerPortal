@@ -1,6 +1,6 @@
 /**
  * Payments tRPC router — mounted at `payments` on `appRouter` (Increment 04, Package K).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  * Every input uses bounded `z.strictObject` schemas and `publicId` ULIDs (never internal numeric IDs).
  */
 import { z } from "zod";

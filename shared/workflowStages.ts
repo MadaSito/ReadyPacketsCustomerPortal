@@ -2,8 +2,8 @@
  * Increment 07 (D1) — format-3 workflow stages ("Phases" in the UI). Shared by the server (orders module validates
  * and compiles) and the client (phase editor). Data only: never code, scripts, URLs or secrets.
  *
- * Owner: orders_engineer. Consumers: ui_foundation (A), audit (E), engagement (F), siem (G), files (I),
- * integrations (K), portable_ops (L). Every field is additive; a definition without `stages` is format 1/2 and
+ * Owner: orders maintainer. Consumers: UI foundation (A), audit (E), engagement (F), siem (G), files (I),
+ * integrations (K), portable ops (L). Every field is additive; a definition without `stages` is format 1/2 and
  * shows derived stages (see `deriveStages`).
  */
 import { z } from "zod";
@@ -44,7 +44,7 @@ export type StageAlertSeverity = (typeof STAGE_ALERT_SEVERITIES)[number];
 /** Runtime state of a stage on one order (`order_stage_progress.state`; `locked_ahead` / `not_started` are derived, never stored). */
 export const STAGE_RUN_STATES = ["open", "submitted", "in_review", "accepted", "reopened"] as const;
 export type StageRunState = (typeof STAGE_RUN_STATES)[number];
-/** Upload intents for phase binding (files_engineer, D8). */
+/** Upload intents for phase binding (files maintainer, D8). */
 export const STAGE_UPLOAD_INTENTS = ["document", "recording", "prerecorded_audio", "document_edit", "legacy"] as const;
 export type StageUploadIntent = (typeof STAGE_UPLOAD_INTENTS)[number];
 
@@ -101,7 +101,7 @@ export const stageGovernanceSchema = z.strictObject({
 });
 export type StageGovernance = z.output<typeof stageGovernanceSchema>;
 
-/** D12 folders and file sync targets: owned by portable_ops (shared/orderStageFileSync.ts); re-exported here. */
+/** D12 folders and file sync targets: owned by portable ops maintainer (shared/orderStageFileSync.ts); re-exported here. */
 export { stageFileSyncSchema, stageFoldersSchema } from "./orderStageFileSync.js";
 export type { StageFileSync, StageFileSyncPlan, StageFolders } from "./orderStageFileSync.js";
 

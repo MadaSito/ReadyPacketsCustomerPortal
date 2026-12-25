@@ -1,7 +1,7 @@
 /**
  * Increment 12 (Security Ruling 10) — Onboarding `TrashParticipant`.
  *
- * Owner: integrations_engineer (`server/modules/onboarding/trash.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/trash.ts`).
  *
  * Rules:
  *  - `summarize`: counts `onboardingProgress` rows for a customer (`entity.kind === "customer"`), zero PII.

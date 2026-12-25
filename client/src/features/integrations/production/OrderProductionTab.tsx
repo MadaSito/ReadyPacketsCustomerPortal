@@ -2,7 +2,7 @@
  * Console-only "Automation" tab on `/admin/orders/:orderId/automation` (Increment 04 Part B, B4).
  *
  * Layout:
- * - Full-width top slot for `audit_engineer`'s `OrderWorkflowStageActionsPanel` ("Workflow stage actions")
+ * - Full-width top slot for audit maintainer's `OrderWorkflowStageActionsPanel` ("Workflow stage actions")
  * - Two columns at >= 900 px (`min-[900px]:grid-cols-2`), one column below 900 px down to 320 px:
  *   - Left column: Phase I (P101) and Phase II (P201) cards with payload previews, start actions,
  *     explicit disabled reasons, and an administrator link to `/admin/integrations/production`.

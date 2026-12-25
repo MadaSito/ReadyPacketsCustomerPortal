@@ -1,5 +1,5 @@
 /**
- * Automations trash participant (Increment 09, D2.2 / D2.5 / D2.6 / D2.8). Owner: siem_engineer.
+ * Automations trash participant (Increment 09, D2.2 / D2.5 / D2.6 / D2.8). Owner: SIEM maintainer.
  *
  * Contract invariants:
  * - On move to trash (`onTrashedInTx`), queued automation runs and scheduled completion jobs for

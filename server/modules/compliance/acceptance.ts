@@ -1,5 +1,5 @@
 /**
- * Order policy acceptance gateway (increment 04 part B, package V, ADR 0039). Owner: identity_engineer.
+ * Order policy acceptance gateway (increment 04 part B, package V, ADR 0039). Owner: identity maintainer.
  *
  * A workflow version may attach policies as gates (`order_start` or a named step). While a gate is unmet the
  * acting customer (owner or grantee, each for themselves) may read the order but every customer work mutation
@@ -31,7 +31,7 @@ import {
   verifyTypedSignatureInTx,
 } from "./signatureNameCheck.js";
 
-/* ------------------------------------------------------------------ ports (orders.gates, agreed with orders_engineer) */
+/* ------------------------------------------------------------------ ports (orders.gates, agreed with orders maintainer) */
 
 export interface AcceptanceGate {
   key: string;

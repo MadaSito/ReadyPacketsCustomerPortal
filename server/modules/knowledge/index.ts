@@ -1,6 +1,6 @@
 /**
  * Knowledge Base module (`server/modules/knowledge`).
- * Owner: engagement_engineer (Increment 04, Package F).
+ * Owner: engagement maintainer (Increment 04, Package F).
  */
 import type { ModuleDeps } from "../../container.js";
 import { createKnowledgeService, type KnowledgeModule } from "./service.js";

@@ -1,4 +1,4 @@
-/** Compliance console — small shared hooks and components. Owner: orders_engineer (compliance admin UI). */
+/** Compliance console — small shared hooks and components. Owner: orders maintainer (compliance admin UI). */
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { roleHasCapability, type Capability } from "@shared/capabilities";

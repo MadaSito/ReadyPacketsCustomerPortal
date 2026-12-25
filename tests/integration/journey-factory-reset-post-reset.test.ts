@@ -7,7 +7,7 @@
  *   4. the ticket assignee lookup (assigning to a tombstone public id is refused at the lookup);
  *   5. the orders console list filtered by a tombstone's public id;
  *   6. mail addressed to a tombstone's userId (never delivered).
- * The identity-side reads (lists, search, pickers, select-all, export, sign-in, reactivate) are identity_builder's
+ * The identity-side reads (lists, search, pickers, select-all, export, sign-in, reactivate) are identity maintainer's
  * file. SYNTHETIC data only (example.test).
  */
 import { and, count as drizzleCount, inArray } from "drizzle-orm";

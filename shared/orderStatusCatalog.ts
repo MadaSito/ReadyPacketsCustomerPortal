@@ -1,9 +1,9 @@
 /**
  * Increment 07 (D2) — global order status catalogue shared contracts, Zod schemas, built-in seeds, and fallback helper.
  *
- * Owner: recovery_ops_engineer (Package C).
- * Consumers: ui_foundation_engineer (A), orders_engineer (B), engagement_engineer (F), siem_engineer (G),
- * portable_contract_engineer (J).
+ * Owner: recovery ops maintainer (Package C).
+ * Consumers: UI foundation maintainer (A), orders maintainer (B), engagement maintainer (F), SIEM maintainer (G),
+ * portable contract maintainer (J).
  */
 import { z } from "zod";
 

@@ -1,5 +1,5 @@
 /**
- * Orders module — public service surface and factory. Owner: orders module engineer.
+ * Orders module — public service surface and factory. Owner: orders module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.orders` at call time.
  * See ./API.md for the contract (access policy, hooks, procedures, audit events).
  */

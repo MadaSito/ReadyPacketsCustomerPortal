@@ -1,5 +1,5 @@
 /**
- * Database-backed settings + feature flags with encrypted secrets. Owner: platform engineer.
+ * Database-backed settings + feature flags with encrypted secrets. Owner: platform maintainer.
  *
  *  - Only DECLARED keys (settingsRegistry.ts) can be written; values are validated by the declared schema.
  *  - Secrets are AES-256-GCM envelopes (AAD `platform_settings.secret:<key>`); plaintext is never cached and

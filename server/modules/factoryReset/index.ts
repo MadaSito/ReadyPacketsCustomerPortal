@@ -1,5 +1,5 @@
 /**
- * Increment 25: factory reset module. Owner: assurance_builder. Contract: docs/engineering/INCREMENT_25_CONTRACT.md.
+ * Increment 25: factory reset module. Owner: assurance maintainer. Contract: docs/engineering/INCREMENT_25_CONTRACT.md.
  *
  * The central gate port; readiness, current, report, preview, confirm, cancel window and the evidence step
  * (checkpoint 1); start, continue, abandon and the deletion stages (checkpoint 2, runner.ts).

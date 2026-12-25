@@ -74,7 +74,7 @@ export function isErasedUserRow(row: { purgedAt: Date | null; purgeStartedAt: Da
   return row.purgedAt !== null || row.purgeStartedAt !== null;
 }
 
-/** Options for mutation consumers (D2 integration, http_security review). */
+/** Options for mutation consumers (D2 integration, HTTP security maintainer review). */
 export interface TrashedCheckOptions {
   /**
    * "share": a current (locking) read, `SELECT … FOR SHARE`, held until the caller's transaction ends, so a

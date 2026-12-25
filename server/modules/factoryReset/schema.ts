@@ -1,5 +1,5 @@
 /**
- * Increment 25 (D9.1, A4, B2, B6, B10.1): the factory-reset run table. Owner: assurance_builder.
+ * Increment 25 (D9.1, A4, B2, B6, B10.1): the factory-reset run table. Owner: assurance maintainer.
  *
  * Invariants:
  *  - One open run at a time: `active_slot` is 1 while the run holds the gate (scheduled, running, paused, or failed

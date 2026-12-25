@@ -1,5 +1,5 @@
 /**
- * Fake Microsoft Entra ID for tests (synthetic keys and claims; no network). Owner: identity module engineer.
+ * Fake Microsoft Entra ID for tests (synthetic keys and claims; no network). Owner: identity module maintainer.
  * Publishable test fixture: other modules' tests (assurance, http) may import it.
  *
  *   const idp = createFakeEntra({ tenantId, clientId });

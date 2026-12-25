@@ -1,5 +1,5 @@
 /**
- * JS-realm taint flag (review finding INT-01). Owner: ui_foundation_engineer (authorised by /root).
+ * JS-realm taint flag (review finding INT-01). Owner: UI foundation maintainer (authorised by the lead).
  *
  * Once any third-party analytics code has run in, or been contacted from, this document, the realm is "tainted"
  * for the rest of the document's life. The app root then refuses to commit any private or personalised DOM and

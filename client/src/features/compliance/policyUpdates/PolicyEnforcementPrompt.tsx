@@ -165,7 +165,7 @@ const snoozeFallback = new Map<string, number>();
 const SNOOZE_PREFIX = "rp:policy-snooze:";
 
 function snoozeStorage() {
-  // eslint-disable-next-line no-restricted-properties -- Approved by /root for tab-scoped policy snoozing: opaque public ids in the key and a numeric checkpoint only; no policy text, profile fields, or credentials.
+  // eslint-disable-next-line no-restricted-properties -- Approved by the lead for tab-scoped policy snoozing: opaque public ids in the key and a numeric checkpoint only; no policy text, profile fields, or credentials.
   return window.sessionStorage;
 }
 

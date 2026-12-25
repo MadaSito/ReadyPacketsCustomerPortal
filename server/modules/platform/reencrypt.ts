@@ -1,5 +1,5 @@
 /**
- * Resumable re-encryption of one encrypted column to the current data key. Owner: platform engineer.
+ * Resumable re-encryption of one encrypted column to the current data key. Owner: platform maintainer.
  *
  * Mechanics (see scripts/ops/keys/RUNBOOK.md):
  *  - Walk rows by ascending numeric id in bounded batches, starting after the persisted checkpoint.

@@ -1,5 +1,5 @@
 /**
- * Structured JSON logger with redaction and request-context correlation. Owner: audit engineer.
+ * Structured JSON logger with redaction and request-context correlation. Owner: audit maintainer.
  *
  * One JSON object per line (journald / container log drivers capture it). Field names follow the
  * OpenTelemetry Logs Data Model where one exists (snake_case flattening):

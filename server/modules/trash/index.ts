@@ -1,5 +1,5 @@
 /**
- * Trash module public surface and factory (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Trash module public surface and factory (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  */
 import type { ModuleDeps } from "../../container.js";
 import type { ModuleHealth, ModuleLifecycle } from "../../core/types.js";

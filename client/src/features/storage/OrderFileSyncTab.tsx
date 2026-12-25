@@ -1,6 +1,6 @@
 /**
  * Console-only order tab ("SharePoint sync (x of y copied)" / "File sync (x of y copied)", key "sync", order 60).
- * Owner: recovery_ops_engineer (Increment 04 Part B, Package W client / Decision B7; Increment 15 D4).
+ * Owner: recovery ops maintainer (Increment 04 Part B, Package W client / Decision B7; Increment 15 D4).
  *
  * Security & role-isolation invariants:
  *  - Registered with `access: "staff"` and guarded defensively (`area === "console"` +

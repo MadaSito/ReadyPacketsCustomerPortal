@@ -1,6 +1,6 @@
 /**
  * Server-side Cart & Checkout business logic (Increment 04, Package L).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Security & business invariants:
  *  - Feature `cart` defaults OFF; all customer operations fail closed (`NOT_FOUND: CART_FEATURE_DISABLED`) when off.

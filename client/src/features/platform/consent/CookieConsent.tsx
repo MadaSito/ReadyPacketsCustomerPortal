@@ -1,5 +1,5 @@
 /**
- * Cookie banner + preference centre (increment 04, package J). Owner: platform engineer.
+ * Cookie banner + preference centre (increment 04, package J). Owner: platform maintainer.
  * Mounted by the UI foundation as the FIRST element of every layout (CookieConsentSlot).
  *
  * - The banner is a non-modal region in normal page flow at the very top: it is first in tab order, never

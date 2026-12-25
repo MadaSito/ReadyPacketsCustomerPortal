@@ -1,4 +1,4 @@
-/** Integrity administration: status, verify, checkpoints. Owner: audit engineer. */
+/** Integrity administration: status, verify, checkpoints. Owner: audit maintainer. */
 import { desc } from "drizzle-orm";
 import type { AuditEventInput, SessionPrincipal, Tx } from "../../core/types.js";
 import { actorOf, assertActorCurrent, assertAuditCapability, type AuditCtx } from "./access.js";

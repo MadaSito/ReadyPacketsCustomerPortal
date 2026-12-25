@@ -244,7 +244,7 @@ export function customerPhaseStep(input: CustomerPhaseStepInput): CustomerPhaseS
     // R12a: a phase the customer submits offers Submit until it is submitted (its choices come after acceptance).
     if (stageCustomerSubmits(stage)) return { ...none, canSubmit: true };
     if (customerMayNext(stage)) {
-      // QA (ui_foundation #3): a customer choice into the next phase finishes it; Next would only duplicate it.
+      // QA (UI foundation maintainer #3): a customer choice into the next phase finishes it; Next would only duplicate it.
       return offered.some((choice) => choice.kind === "next_phase") ? { ...none, waitingOn: "status_action" } : { ...none, canNext: true };
     }
     if (stage.completesOn === "payment") return { ...none, waitingOn: "payment" };
@@ -279,7 +279,7 @@ const fileSync = { originals: null, conversionStaging: null, intakeDelivery: nul
 
 /**
  * Seeded on new installs as the published default, and prepared as a DRAFT on upgrade (never published for the
- * administrator). Status keys match recovery_ops' built-in status catalogue (`BUILT_IN_STATUS_CATALOG`).
+ * administrator). Status keys match recovery ops maintainer's built-in status catalogue (`BUILT_IN_STATUS_CATALOG`).
  */
 export const STANDARD_V3_DEFINITION: WorkflowDefinition = {
   states: [

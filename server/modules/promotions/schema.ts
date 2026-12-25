@@ -1,5 +1,5 @@
 /**
- * Promotions module — Drizzle MySQL tables. Owner: siem_engineer (Increment 05, Package C1).
+ * Promotions module — Drizzle MySQL tables. Owner: SIEM maintainer (Increment 05, Package C1).
  *
  * Security & data invariants (Decision D3, ADR 0044):
  * - Plaintext promotion codes are NEVER stored in cleartext or written to logs/audit attributes.

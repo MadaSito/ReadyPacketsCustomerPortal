@@ -1,6 +1,6 @@
 /**
  * Cart, Checkout, Upsell & Promo Code tRPC router (Increments 04 & 05, Packages L & B).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  */
 import { DomainError } from "../../core/errors.js";
 import { protectedProcedure, requireCapability, router, staffProcedure } from "../../trpc/trpc.js";

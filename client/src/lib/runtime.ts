@@ -1,5 +1,5 @@
 /**
- * Build/runtime wiring. Owner: integrator (/root).
+ * Build/runtime wiring. Owner: integrator (the lead).
  *
  * production / development: path routing, same-origin API, `__Host-` HttpOnly cookie session + CSRF header.
  * preview (sandboxed iframe demo only): hash routing, proxied API base, in-memory header session.

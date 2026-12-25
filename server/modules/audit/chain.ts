@@ -1,6 +1,6 @@
 /**
  * Tamper evidence: per-installation HMAC hash chain, sealing, verification and signed checkpoints.
- * Owner: audit engineer.
+ * Owner: audit maintainer.
  *
  * DESIGN (why sealing is separate from writing)
  *   Business transactions insert audit rows concurrently and may commit out of auto-increment order.

@@ -2,7 +2,7 @@
  * Increment 12 D6 — Pure state, canvas graph, ordering, rule-hint, and validation helpers
  * for the `/admin/onboarding` Welcome Wizard builder.
  *
- * Owner: recovery_ops_engineer (`client/src/features/onboarding/admin/model.ts`).
+ * Owner: recovery ops maintainer (`client/src/features/onboarding/admin/model.ts`).
  */
 import {
   BLANK_ONBOARDING_DRAFT,

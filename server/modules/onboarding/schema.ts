@@ -1,7 +1,7 @@
 /**
  * Increment 12 (D1–D5) — Customer Welcome Wizard Drizzle MySQL schema.
  *
- * Owner: integrations_engineer (`server/modules/onboarding/schema.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/schema.ts`).
  *
  * Tables:
  *  - `onboarding_wizard`: singleton head (`wizard_key = 'customer_welcome'`), `enabled`,

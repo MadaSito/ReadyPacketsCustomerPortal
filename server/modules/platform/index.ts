@@ -1,5 +1,5 @@
 /**
- * Platform module — public service surface and factory. Owner: platform module engineer.
+ * Platform module — public service surface and factory. Owner: platform module maintainer.
  * Other modules import TYPES and the pure declaration helpers from here and reach the instance through
  * `deps.services.platform` at call time.
  */

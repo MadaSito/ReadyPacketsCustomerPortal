@@ -1,6 +1,6 @@
 /**
  * SAML certificate store, Entra metadata import / refresh, certificate-expiry alerts and JIT role mappings
- * (increment 07, D10). Owner: identity engineer. Called only through the SSO service (lock order:
+ * (increment 07, D10). Owner: identity maintainer. Called only through the SSO service (lock order:
  * [policy] → sso_configuration → sso_saml_certificates / sso_role_mappings).
  */
 import { asc, eq, isNull } from "drizzle-orm";

@@ -1,6 +1,6 @@
 /**
  * Billing profile domain service (Increment 08, Decision D4).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  *
  * Security & correctness invariants:
  *  - Every tRPC read/write scopes strictly to `principal.userId` (re-verified live in `users` inside the transaction

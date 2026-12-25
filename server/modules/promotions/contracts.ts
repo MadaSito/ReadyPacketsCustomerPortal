@@ -1,6 +1,6 @@
 /**
  * Promotions module — shared TypeScript view and port types (types only, zero runtime imports).
- * Owner: siem_engineer (Increment 05 C1, Increment 06 D5). Safe for client `import type`.
+ * Owner: SIEM maintainer (Increment 05 C1, Increment 06 D5). Safe for client `import type`.
  */
 
 export type PromoDiscountType = "percent" | "fixed" | "set_total";

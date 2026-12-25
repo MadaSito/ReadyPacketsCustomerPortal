@@ -1,5 +1,5 @@
 /**
- * Increment 24 (portable selection, review L5/L6). Owner: orders engineer.
+ * Increment 24 (portable selection, review L5/L6). Owner: orders maintainer.
  *
  * ONE order matcher shared by the portable picker, the selection preview and the export snapshot: live orders only,
  * the same filters as the admin order list, every read in the caller's `db` (the snapshot transaction when given).

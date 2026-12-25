@@ -1,5 +1,5 @@
 /**
- * Event correlation rules (increment 06, D7 / ADR 0050). Owner: audit engineer.
+ * Event correlation rules (increment 06, D7 / ADR 0050). Owner: audit maintainer.
  *
  * Pure: classified audit events in, findings out. No I/O, no clock (the caller passes `now`), so every rule
  * and abuse case is unit-tested without a database. The runner (incidents.ts) loads the events, turns

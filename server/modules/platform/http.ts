@@ -1,6 +1,6 @@
 /**
  * Platform module — raw HTTP routes (mounted under /api/platform AFTER session resolution, CSRF/origin
- * enforcement and rate limits). Owner: platform module engineer.
+ * enforcement and rate limits). Owner: platform module maintainer.
  *
  *   POST /presentation/images        admin + fresh step-up; raw body image/png|image/jpeg|image/webp ≤ 2 MiB
  *   GET  /presentation/images/:id    public (sign-in page); served with nosniff + `default-src 'none'`

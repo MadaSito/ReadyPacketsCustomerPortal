@@ -1,5 +1,5 @@
 /**
- * Trash centre wording and pure helpers (increment 09 D2.3, D2.6, D2.7). Owner: audit_engineer.
+ * Trash centre wording and pure helpers (increment 09 D2.3, D2.6, D2.7). Owner: audit maintainer.
  * Everything a dialog says about what is erased or kept comes from here, so the words match the contract.
  */
 import { formatDateTime } from "@/ui";

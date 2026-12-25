@@ -1,4 +1,4 @@
-/** backup feature — routes and navigation. Owner: audit engineer (UI). Every page is lazy and admin-only; the server re-checks capabilities and step-up. */
+/** backup feature — routes and navigation. Owner: audit maintainer (UI). Every page is lazy and admin-only; the server re-checks capabilities and step-up. */
 import { lazy } from "react";
 import { DatabaseBackup } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

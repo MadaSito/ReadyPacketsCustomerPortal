@@ -1,7 +1,7 @@
 /**
- * D4 customer phase wizard — UI (package E, audit_engineer; D2.5 policy acknowledgement: engagement_engineer).
+ * D4 customer phase wizard — UI (package E, audit maintainer; D2.5 policy acknowledgement: engagement maintainer).
  * Pure view over `WizardWorkspace`: the container (`CustomerPhaseWizard`) supplies the workspace, `forPhase`
- * policy details, mutations and the action panels of other owners (questions: assurance; files: files_engineer).
+ * policy details, mutations and the action panels of other owners (questions: assurance; files: files maintainer).
  * The server enforces every rule; the client only shows them. Browser storage is never used.
  */
 import { Upload } from "lucide-react";
@@ -143,7 +143,7 @@ export interface PhaseWizardProps {
   phasePolicy?: PhasePolicyState | null;
   /** Current phase requirement definitions from `orders.requirements.forOrder`, when available. */
   phaseRequirements?: PhaseRequirementsCatalog | null;
-  /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files_engineer's `onPendingChange`). */
+  /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files maintainer's `onPendingChange`). */
   pendingUploads?: (stageKey: string, kind?: "document" | "audio") => number;
   /** Files the customer already uploaded in a phase (documents / audio), for the step state and the summary. */
   uploadCounts?: (stageKey: string) => { documents: number; audio: number; documentNames?: readonly string[]; audioNames?: readonly string[] };

@@ -1,4 +1,4 @@
-/** Welcome wizard customer runner (increment 12 D7). Owner: ui_foundation_engineer. */
+/** Welcome wizard customer runner (increment 12 D7). Owner: UI foundation maintainer. */
 import { lazy } from "react";
 import type { RouteDef } from "@/lib/routes";
 

@@ -1,5 +1,5 @@
 /**
- * Increment 11 D4: "Folders in Microsoft 365" on the console order file sync tab. Owner: ui_foundation_engineer.
+ * Increment 11 D4: "Folders in Microsoft 365" on the console order file sync tab. Owner: UI foundation maintainer.
  *
  * One row per Microsoft 365 destination that applies to the order (storage.orderFolders.forOrder, staff with
  * orders.read_all): name, the route in plain words, a state badge (icon + text, never colour alone), the folder

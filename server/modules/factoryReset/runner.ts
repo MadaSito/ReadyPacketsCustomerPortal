@@ -1,5 +1,5 @@
 /**
- * Increment 25 (D9, B5, B11): the deletion stages of a factory reset. Owner: assurance_builder.
+ * Increment 25 (D9, B5, B11): the deletion stages of a factory reset. Owner: assurance maintainer.
  *
  * Bounded and resumable. Every unit of work runs in one transaction that first locks the run row and checks the
  * caller's fence (state `running`, fencing token, lease owner); the counts and the stage cursor are written in that

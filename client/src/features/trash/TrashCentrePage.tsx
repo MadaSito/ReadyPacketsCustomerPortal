@@ -1,5 +1,5 @@
 /**
- * Trash centre `/admin/trash` (increment 09 D2.7). Owner: audit_engineer.
+ * Trash centre `/admin/trash` (increment 09 D2.7). Owner: audit maintainer.
  * Tabs Orders and Customers; filters (text, date range, moved by, due within N days), sort, cursor pages, row and
  * bulk restore / delete permanently (explicit list of public ids ≤ 100, D2.8), the retention panel and the last
  * clean-up run. Desktop: a table; phones: labelled cards (DataTable), no horizontal scroll at 240 px.

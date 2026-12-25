@@ -1,5 +1,5 @@
 /**
- * Increment 08 (D6) — customer order page layout (audit_engineer): the wizard first, the former tabs behind a
+ * Increment 08 (D6) — customer order page layout (audit maintainer): the wizard first, the former tabs behind a
  * secondary "Order details" disclosure on the same page. A deep link to a tab (`/orders/:id/files`, `?slot=` …)
  * opens the details on load, so every existing link keeps working.
  *
