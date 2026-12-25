@@ -1,6 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Route } from "wouter";
 import type * as trpcModule from "@/lib/trpc";
 import { expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
@@ -13,7 +13,10 @@ import {
   type WizardWorkspace,
 } from "../stages/wizardModel";
 import { PhaseWizard } from "../stages/PhaseWizard";
-import { CustomerOrderWorkspace } from "./CustomerOrderWorkspace";
+import {
+  CustomerOrderWorkspace,
+  resetCustomerWorkspaceNavigationState,
+} from "./CustomerOrderWorkspace";
 import { PROJECT_TEAM_ALLOWED_PROPS, ProjectTeamCard } from "./ProjectTeamCard";
 
 const { handlers, calls } = vi.hoisted(() => ({
@@ -582,25 +585,31 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     errRender.unmount();
   });
 
-  it("C2, C3 & C6: Stepper uses single stage source + singular 'Show 1 phase'; sub-route renders heading + document.title; legacy hash opens tasks and Overview tab clears it", async () => {
+  afterEach(() => {
+    resetCustomerWorkspaceNavigationState();
+  });
+
+  it("D3, C3 & C6: Stepper shows server-owned progress.percent even when visible phases < progress.total + singular 'Show 1 phase'; sub-route renders heading + document.title; legacy hash opens tasks and Overview tab clears it", async () => {
     const user = userEvent.setup();
     const base = makeWorkspace();
     const singleStageWs: WizardWorkspace = {
       ...base,
-      stages: [base.stages[1]!],
-      currentStageKey: base.stages[1]!.key,
-      // Intentionally disagreeing progress.total to prove C2 uses workspace.stages as the single source.
-      progress: { percent: 50, canceled: false, currentIndex: 0, total: 3, currentLabel: base.stages[1]!.customerLabel },
+      // D3: 1 completed visible stage while server workspace.progress reports 33% of 3 total phases.
+      stages: [{ ...base.stages[0]!, completed: true }],
+      currentStageKey: base.stages[0]!.key,
+      progress: { percent: 33, canceled: false, currentIndex: 1, total: 3, currentLabel: base.stages[0]!.customerLabel },
     };
     handlers.set("orders.get", () => baseOrder());
     handlers.set("orders.stages.workspace", () => singleStageWs);
 
-    // C2: single source of truth + singular "Show 1 phase"
-    const c2Render = renderWorkspace(`/orders/${ORDER_ID}`);
+    // D3: stepper displays server-owned percent (33% complete), never client-recomputed 100% or "1 of 1 complete".
+    const d3Render = renderWorkspace(`/orders/${ORDER_ID}`);
     await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
-    expect(await screen.findByText("0 of 1 complete (0%)")).toBeInTheDocument();
+    expect(await screen.findByText("33% complete")).toBeInTheDocument();
+    expect(screen.queryByText(/1 of 1 complete/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("100% complete")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Show 1 phase" })).toBeInTheDocument();
-    c2Render.unmount();
+    d3Render.unmount();
 
     // C3: sub-route (/invoices) has its own h2 heading and sets document.title
     const prevTitle = document.title;
@@ -611,6 +620,7 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     expect(document.title).toBe(prevTitle);
 
     // C6: initial legacy hash #order-wizard-anchor opens Your tasks; clicking Overview tab clears it and returns to Overview.
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
     window.location.hash = "#order-wizard-anchor";
     try {
       const c6Render = renderWorkspace(`/orders/${ORDER_ID}`);
@@ -622,5 +632,90 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     } finally {
       window.location.hash = "";
     }
+  });
+
+  it("D5: modified banner click (new tab) does not leave a stale focus flag for a later ordinary /tasks visit", async () => {
+    handlers.set("orders.get", () => baseOrder());
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
+
+    const overviewView = renderWorkspace(`/orders/${ORDER_ID}`);
+    const cta = await screen.findByRole("link", { name: "Continue order" });
+    // Simulate Ctrl+click (open in new tab) on the banner link.
+    fireEvent.click(cta, { ctrlKey: true, button: 0 });
+    overviewView.unmount();
+
+    // A later ordinary visit to /tasks must not steal focus to #order-wizard-anchor.
+    const tasksView = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    await screen.findByRole("button", { name: "Submit Phase 1 intake" });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(document.getElementById("order-wizard-anchor")).not.toHaveFocus();
+    tasksView.unmount();
+  });
+
+  it("Security reviewer Note 1: PhaseWizard ignores requestedStageKey when the target stage has viewable: false", () => {
+    const base = makeWorkspace();
+    const lockedFuture = {
+      ...base.stages[1]!,
+      key: "delivery",
+      index: 2,
+      customerLabel: "Delivery",
+      state: "future" as const,
+      viewable: false,
+      completed: false,
+      canNext: false,
+      canSubmit: false,
+      waitingOn: null,
+    };
+    const ws: WizardWorkspace = {
+      ...base,
+      stages: [...base.stages, lockedFuture],
+      progress: { ...base.progress, total: 3 },
+    };
+    expect(lockedFuture.viewable).toBe(false);
+
+    const view = renderUi(
+      <PhaseWizard
+        workspace={ws}
+        requestedStageKey={lockedFuture.key}
+        requestedStageToken={1}
+        renderAction={() => null}
+        onNext={async () => {}}
+        onSubmit={async () => {}}
+        busy={false}
+        error={null}
+      />,
+      { path: `/orders/${ORDER_ID}/tasks` },
+    );
+
+    // Must remain on the current open phase ("Phase 1 intake"), never jump to non-viewable "Delivery".
+    expect(screen.getByRole("button", { name: "Submit Phase 1 intake" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Delivery/i })).not.toBeInTheDocument();
+    view.unmount();
+  });
+
+  it("Security reviewer Note 2: Viewer with no stages and pending order.transitions gets no Action needed badge and no fallback action banner", async () => {
+    handlers.set("orders.get", () =>
+      baseOrder({
+        accessRole: "viewer",
+        transitions: [
+          { to: "confirmed", label: "Confirmed", actionLabel: "Confirm order", destructive: false, requiresNote: false },
+        ],
+      }),
+    );
+    handlers.set("orders.stages.workspace", () => ({
+      ...makeWorkspace(),
+      stages: [],
+      currentStageKey: null,
+      progress: { percent: 0, canceled: false, currentIndex: 0, total: 0, currentLabel: null },
+    }));
+
+    const viewerFallbackRender = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    const tablist = screen.getByRole("tablist", { name: "Order sections" });
+    expect(within(tablist).queryByRole("tab", { name: /Action needed/i })).not.toBeInTheDocument();
+    expect(within(tablist).getByRole("tab", { name: "Your tasks" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Action needed on this order" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Open your tasks" })).not.toBeInTheDocument();
+    viewerFallbackRender.unmount();
   });
 });

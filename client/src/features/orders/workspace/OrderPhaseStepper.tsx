@@ -21,13 +21,13 @@ export function OrderPhaseStepper({
 
   const stages = progressStages(workspace);
   const current = currentStage(workspace);
-  // C2: derive completed, total, and percent from one source (`workspace.stages`) so visible counts and % never disagree.
-  const totalCount = workspace.stages.length;
-  const completedCount = workspace.stages.filter((s) => s.completed).length;
-  const percent =
-    totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : workspace.progress.percent;
-  const expandLabel = totalCount === 1 ? "Show 1 phase" : `Show all ${totalCount} phases`;
-  const collapseLabel = totalCount === 1 ? "Hide phase" : "Hide all phases";
+  // D3: The server owns order progress (`workspace.progress.percent` / `workspace.progress.total`).
+  // Because `workspace.progress` does not carry a completed count, display the server percent only so
+  // the stepper never disagrees with the complete banner, progress bar, order list, or dashboard.
+  const percent = workspace.progress.percent;
+  const visibleCount = workspace.stages.length;
+  const expandLabel = visibleCount === 1 ? "Show 1 phase" : `Show all ${visibleCount} phases`;
+  const collapseLabel = visibleCount === 1 ? "Hide phase" : "Hide all phases";
 
   return (
     <Card className="mb-6">
@@ -39,9 +39,7 @@ export function OrderPhaseStepper({
               {current ? current.customerLabel : percent === 100 ? "All phases complete" : "In progress"}
             </p>
           </div>
-          <p className="shrink-0 text-xs font-medium tabular-nums text-body">
-            {completedCount} of {totalCount} complete ({percent}%)
-          </p>
+          <p className="shrink-0 text-xs font-medium tabular-nums text-body">{percent}% complete</p>
         </div>
 
         {/* Desktop / tablet horizontal journey stepper */}

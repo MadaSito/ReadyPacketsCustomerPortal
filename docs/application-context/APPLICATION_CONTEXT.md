@@ -577,6 +577,15 @@ Owner's request in the session of 2026-12-21 ([contract](../engineering/INCREMEN
 - **Unchanged:** `deploy/upgrade.sh` and its gate, the single action, and nothing is re-run, retried or resent.
 - **Database driver:** `mysql2` is pinned to exactly `3.25.0` in `package.json` (PR #76, advisory GHSA-f763-mv98-7rv9). `3.26.0` and later need an opt-in to retrieve the server's RSA public key without TLS, which breaks non-TLS connections such as the test database; see STATUS L-D2 before changing it. Installer-made installations connect with `tls=required` and accounts `REQUIRE SSL`.
 
+## Increment 28: customer workspace, dashboard and orders list
+
+Owner's request in the workflow and order programme ([contract](../engineering/INCREMENT_28_CONTRACT.md) Revision 6, draft PR #112). Zero database migrations; schema stays at 24 migrations (`0000`–`0023`).
+
+- **Server API delta (`server/modules/orders/orderService.ts`, `requirements.ts`, `router.ts`):** `orders.dashboardSummary` (`api` rate limit; aggregate counts, recent-activity feed and up to 10 action-needed items scoped to the caller's authorised orders, with `files.count` for documents/audio); optional `bucket` filter (`all`, `active`, `needs_action`, `completed`) and `api` rate limit on `orders.list`; customer action-needed notices and e-mails link directly to `/orders/:publicId/tasks` (`N-28u` / `N-28v`).
+- **Customer dashboard and lists (`client/src/features/dashboard/pages/CustomerHomePage.tsx`, `client/src/features/orders/pages/OrdersListPage.tsx`, `client/src/features/engagement/pages/CustomerMessagesPage.tsx`):** customer dashboard shows summary cards, action-needed list with fixed verbs (`Pay now`, `Continue`, `View invoice`, `View`) and recent activity; `/orders` adds status bucket chips backed by `orders.list` (`bucket`); `/messages` row actions carry unique accessible names per conversation.
+- **Customer order workspace (`client/src/features/orders/workspace/`):** `/orders/:orderId` and `/orders/:orderId/:tab?` present six always-visible tabs (`Overview`, `Your tasks`, `Files`, `Messages`, `Invoices & payments`, `History`), a server-owned phase stepper (`OrderPhaseStepper`), a single lifted `orders.stages.workspace` query (`E5`), a calm read-only state for Viewers (`N-28w`, `N-28e`), mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`), legacy `#order-wizard-anchor` hash redirect, and 44 px minimum touch targets.
+- **Unchanged:** database schema, workflow definitions, staff/admin console order workspace, and authorisation boundaries (Viewers never receive payment or mutation affordances).
+
 ## Increment 26: workflow clean-up, cloning, phase questions, customer upload button, folder switches
 
 <!-- Facts from the code and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5) on feat/increment-26-workflow-cleanup at ea765c73; see STATUS.md (increment 26). -->

@@ -7,15 +7,13 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger" | "link
 export type ButtonSize = "sm" | "md" | "lg";
 
 const base =
-  "inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] max-w-full font-semibold whitespace-nowrap select-none max-[359px]:whitespace-normal max-[359px]:text-center max-[359px]:break-words transition-colors duration-150 disabled:cursor-not-allowed aria-disabled:cursor-not-allowed [&_svg]:size-4 [&_svg]:shrink-0";
-const disabledSurface =
-  "disabled:border disabled:border-line-strong disabled:bg-surface-sunken disabled:text-body disabled:shadow-none disabled:hover:bg-surface-sunken aria-disabled:border aria-disabled:border-line-strong aria-disabled:bg-surface-sunken aria-disabled:text-body aria-disabled:shadow-none aria-disabled:hover:bg-surface-sunken";
+  "inline-flex items-center justify-center gap-2 rounded-[var(--radius-control)] max-w-full font-semibold whitespace-nowrap select-none max-[359px]:whitespace-normal max-[359px]:text-center max-[359px]:break-words transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-60 aria-disabled:cursor-not-allowed aria-disabled:opacity-60 [&_svg]:size-4 [&_svg]:shrink-0";
 const variants: Record<ButtonVariant, string> = {
-  primary: `bg-action text-on-action hover:bg-action-hover shadow-[var(--shadow-card)] ${disabledSurface}`,
-  secondary: `bg-surface text-ink border border-control-border hover:bg-surface-sunken ${disabledSurface}`,
-  ghost: `bg-transparent text-ink hover:bg-surface-sunken ${disabledSurface}`,
-  danger: `bg-danger-action text-on-danger-action hover:bg-danger-action-hover ${disabledSurface}`,
-  link: "bg-transparent text-action underline underline-offset-2 hover:text-action-hover px-0 min-h-0 h-auto disabled:opacity-75 aria-disabled:opacity-75",
+  primary: "bg-action text-on-action hover:bg-action-hover shadow-[var(--shadow-card)]",
+  secondary: "bg-surface text-ink border border-control-border hover:bg-surface-sunken",
+  ghost: "bg-transparent text-ink hover:bg-surface-sunken",
+  danger: "bg-danger-action text-on-danger-action hover:bg-danger-action-hover",
+  link: "bg-transparent text-action underline underline-offset-2 hover:text-action-hover px-0 min-h-0 h-auto",
 };
 const sizes: Record<ButtonSize, string> = {
   sm: "min-h-9 px-3 text-sm pointer-coarse:min-h-11",

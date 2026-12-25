@@ -172,7 +172,12 @@ export default function CustomerMessagesPage() {
         ]}
         rowActions={(row) => (
           <Button asChild size="sm" variant="secondary" className="min-h-11">
-            <Link href={`/orders/${row.orderPublicId}/messages`}>Open</Link>
+            <Link href={`/orders/${row.orderPublicId}/messages`}>
+              Open{" "}
+              <span className="sr-only">
+                conversation for {row.projectName} ({row.orderReference})
+              </span>
+            </Link>
           </Button>
         )}
         empty={

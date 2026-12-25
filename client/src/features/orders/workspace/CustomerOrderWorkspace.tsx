@@ -13,7 +13,7 @@
  */
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, CreditCard, FileCheck2, RotateCcw, Users } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Link, useLocation, useSearch } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
@@ -67,6 +67,12 @@ const SUB_ROUTE_TITLES: Record<string, string> = {
 let pendingTasksFocusOrderId: string | null = null;
 let pendingStepperSelection: { orderId: string; stageKey: string; token: number } | null = null;
 let stepperSelectionSeq = 0;
+
+/** D5: Test helper to clear cross-remount workspace navigation state between tests. */
+export function resetCustomerWorkspaceNavigationState(): void {
+  pendingTasksFocusOrderId = null;
+  pendingStepperSelection = null;
+}
 
 const PRIMARY_TABS = new Set<CustomerWorkspaceTab>([
   "overview",
@@ -193,6 +199,21 @@ export function CustomerOrderWorkspace({
     }
   }, [activeTab, order.publicId]);
 
+  // D5: If the workspace unmounts without navigating to this order's `/tasks` route, clear any pending focus/stepper handoff.
+  useEffect(() => {
+    const tasksPath = `${base}/${order.publicId}/tasks`;
+    return () => {
+      if (typeof window !== "undefined" && window.location.pathname !== tasksPath) {
+        if (pendingTasksFocusOrderId === order.publicId) {
+          pendingTasksFocusOrderId = null;
+        }
+        if (pendingStepperSelection?.orderId === order.publicId) {
+          pendingStepperSelection = null;
+        }
+      }
+    };
+  }, [base, order.publicId]);
+
   // C3: Set a descriptive document title while viewing a preserved sub-route (/invoices, /sharing, /refund, /acceptances).
   useEffect(() => {
     if (!subRoute || typeof document === "undefined") return;
@@ -204,7 +225,17 @@ export function CustomerOrderWorkspace({
     };
   }, [subRoute, order.projectName]);
 
-  const requestTasksFocus = () => {
+  const requestTasksFocus = (event?: MouseEvent<HTMLAnchorElement>) => {
+    // D5: Modified clicks (open in new tab/window) must not leave a stale focus flag for a later ordinary visit.
+    if (
+      event &&
+      (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0 || event.defaultPrevented)
+    ) {
+      if (pendingTasksFocusOrderId === order.publicId) {
+        pendingTasksFocusOrderId = null;
+      }
+      return;
+    }
     pendingTasksFocusOrderId = order.publicId;
     setTasksFocusToken((n) => n + 1);
   };

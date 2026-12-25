@@ -4,6 +4,7 @@
  * `order.accessRole`, `order.statusCategory`, and optional open invoice info from `compliance.invoices.listForOrder`.
  */
 import { ArrowRight, CheckCircle2, Clock, CreditCard, Info } from "lucide-react";
+import type { MouseEvent } from "react";
 import { Link } from "wouter";
 import { Button, Callout } from "@/ui";
 import {
@@ -42,8 +43,8 @@ export function OrderNextActionBanner({
   onRetryWorkspace?: () => void;
   /** B4: true when `order.transitions` has a non-destructive customer step even with no stages / no current stage. */
   hasFallbackCustomerTransition?: boolean;
-  /** B3: called when a `/tasks` CTA is activated so focus moves to `#order-wizard-anchor`. */
-  onOpenTasks?: () => void;
+  /** B3 & D5: called when a `/tasks` CTA is activated so focus moves to `#order-wizard-anchor` on unmodified clicks. */
+  onOpenTasks?: (event: MouseEvent<HTMLAnchorElement>) => void;
   payableInvoice?: BannerInvoiceInfo | null;
   invoicesLoaded?: boolean;
 }) {

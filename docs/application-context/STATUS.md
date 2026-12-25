@@ -82,6 +82,7 @@ listed under "Verified" has not been proven and must not be described as working
 | Migration (increment 07) | `migrations/0007_increment_07.sql`, additive: 16 tables, 40 columns on 11 tables, one widened enum, 96 statements, no `DROP` | `migrations/` |
 | Staff ordering handoff and portal switch (increment 07.1) | staff and administrators get a handoff panel on `/orders/new`, `/cart`, `/cart/checkout`, `/checkout/return` and `/checkout/cancel` with **New order for a customer** → `/admin/orders?new=1`; visible **Customer portal** / **Admin portal** / **Staff portal** switch; staff landing on `/admin` with a per-tab choice; discount code hints | `client/src/app/portal.tsx`, `client/src/lib/portal.ts`, `client/src/features/{cart,orders}` |
 | Increment 07.2 fix pack | Stripe checkout failure diagnostics, **Verify Checkout session creation**, ACTIVE / NOT ACTIVE banner, **Pay now** recovery; signing secret normalisation and per-field errors; branded invoice / receipt / refund note PDFs with Order and Project; **Set as default** workflow; clearer update prompt. No migration | `server/modules/{payments,cart,compliance,orders,jobs}`, `client/src/features/{payments,cart,compliance,orders}`, `client/src/app/PwaUpdatePrompt.tsx` |
+| Customer workspace (increment 28) | `orders.dashboardSummary` and `orders.list` `bucket` filter (`api` rate limit), `/tasks` action-needed links, redesigned customer dashboard and orders list, six-tab customer order workspace (`/orders/:orderId/:tab?`) with server-owned phase stepper, single lifted workspace query, Viewer read-only state and mobile shortcuts (draft PR #112; zero migrations) | `server/modules/orders`, `client/src/features/{dashboard,orders,engagement}` |
 | Documentation | 62 ADRs, threat model, security reviews, guides for customers / staff / admins, runbooks, requirements register | `docs/` |
 
 ## Verified in session 01 (integrator's own runs)
@@ -534,6 +535,25 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
 - **Owner server note:** the live server is still on an older release; upgrade commands pinned to `9a985f5e` remain
   current because the later merges (`60e4bf90`, `dbb51c36`, `dfa32b8f`, `5fcb284c`, `bd8178df`) changed only docs,
   comments, tests, and CI; 24 migrations (`0000`–`0023`).
+
+## Increment 28: customer workspace, dashboard and orders list (draft PR #112)
+
+Branch `feat/increment-28-customer-workspace`, draft PR #112. Contract: `docs/engineering/INCREMENT_28_CONTRACT.md`
+(Revision 6, updated in Slice 0 with `N-28u` and `N-28v`). Zero database migrations (schema remains 24 migrations,
+`0000`–`0023`).
+
+Scope implemented across Slices 0–5:
+
+- **Server (`server/modules/orders`):** `orders.dashboardSummary` (authorised-order counts, recent activity, up to 10
+  action-needed items), optional `bucket` enum (`all`, `active`, `needs_action`, `completed`) and `api` rate limit on
+  `orders.list`, and `/orders/:publicId/tasks` links on customer action-needed notices and e-mails.
+- **Client (`client/src/features/{dashboard,orders,engagement}`):** redesigned customer dashboard and orders list with
+  status bucket chips; six-tab customer order workspace (`Overview`, `Your tasks`, `Files`, `Messages`, `Invoices &
+  payments`, `History`) with server-owned `OrderPhaseStepper` progress, single lifted `orders.stages.workspace` query,
+  Viewer read-only state (`N-28w` / `N-28e`), mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`),
+  unique accessible names on `/messages` row actions, and legacy `#order-wizard-anchor` redirect.
+- **Pending before merge:** responsive browser pass by the tester at 320 px, 768 px and desktop in both themes, final
+  CI on the Slice 5 head, and merge authorisation from the lead.
 
 ## Increment 25: factory reset (merged 2026-12-24 as `9818d2ba`, PR #78)
 

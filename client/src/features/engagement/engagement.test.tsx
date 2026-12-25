@@ -304,6 +304,17 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
               lastAuthorRole: "staff",
               unreadCount: 2,
             },
+            {
+              orderPublicId: "01JORD00000000000000000002",
+              orderReference: "RP-2026-0002",
+              projectName: "Nevada Compliance Packet",
+              statusLabel: "Active",
+              locked: false,
+              lastMessageAt: FIXED_DATE,
+              lastMessagePreview: "All forms uploaded.",
+              lastAuthorRole: "customer",
+              unreadCount: 0,
+            },
           ],
           nextCursor: null,
         }),
@@ -311,6 +322,18 @@ describe("engagement feature UI — accessibility, plain-text XSS inertness, cus
       { path: "/messages" },
     );
     expect((await screen.findAllByText("RP-2026-0001")).length).toBeGreaterThan(0);
+    // D2: every row's Open action has a unique accessible name including the project name and reference.
+    expect(
+      screen.getAllByRole("link", {
+        name: "Open conversation for Delaware Formation Packet (RP-2026-0001)",
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole("link", {
+        name: "Open conversation for Nevada Compliance Packet (RP-2026-0002)",
+      }).length,
+    ).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: "Open" })).not.toBeInTheDocument();
     await expectNoAxeViolations(msgView.container);
     msgView.unmount();
 
