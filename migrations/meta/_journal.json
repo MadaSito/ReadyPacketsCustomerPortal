@@ -155,6 +155,20 @@
       "when": 1797953311525,
       "tag": "0021_increment_24",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "5",
+      "when": 1798038254843,
+      "tag": "0022_increment_26",
+      "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "5",
+      "when": 1798063568021,
+      "tag": "0023_increment_25_factory_reset",
+      "breakpoints": true
     }
   ]
 }

@@ -1,4 +1,4 @@
-/** Mounts every module raw-HTTP router under /api/<module>. Owner: integrator (/root). */
+/** Mounts every module raw-HTTP router under /api/<module>. Owner: integrator (the lead). */
 import { Router } from "express";
 import type { Services } from "../container.js";
 import { registerIdentityHttpRoutes } from "../modules/identity/http.js";

@@ -1,4 +1,4 @@
-/** Increment 07 QA: the console order list's Phase column (label, n of m, compact progress). Owner: orders_engineer. */
+/** Increment 07 QA: the console order list's Phase column (label, n of m, compact progress). Owner: orders maintainer. */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";

@@ -98,7 +98,7 @@ All of the following were run on 27 Nov 2026, one file per run.
 
 ### Not verified
 - The end-to-end flow with the coordinator's router (that is owned and tested by `server/modules/trash`).
-- The trash dialog internals and the Undo toast (owned by audit_engineer).
+- The trash dialog internals and the Undo toast (owned by audit maintainer).
 - A real database under load.
 
 ## Increment 04 package D — session centre, sign-in log, restrictions (local fakes only)

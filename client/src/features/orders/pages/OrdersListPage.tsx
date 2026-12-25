@@ -1,4 +1,4 @@
-/** Customer order list (/orders). Owner: orders_engineer. */
+/** Customer order list (/orders). Owner: orders maintainer. */
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Package, Plus } from "lucide-react";
 import { useState } from "react";

@@ -1,6 +1,6 @@
 /**
  * Administrator "Cart suggestions" management console (/admin/carts/suggestions, capability `carts.upsells.manage`).
- * Owner: recovery_ops_engineer (Increments 05 & 06, Decisions D2 & D3 / ADR 0043).
+ * Owner: recovery ops maintainer (Increments 05 & 06, Decisions D2 & D3 / ADR 0043).
  */
 import type { inferRouterOutputs } from "@trpc/server";
 import type { AppRouter } from "@server/trpc/root";
@@ -884,7 +884,7 @@ export function AdminCartUpsellsPage() {
           {form.triggerMode === "products" ? (
             <fieldset className="min-w-0 space-y-2 rounded-lg border border-line p-3">
               <legend className="px-1 text-sm font-medium text-ink">Trigger products</legend>
-              <div className="grid max-h-48 gap-2 overflow-y-auto pr-1">
+              <div className="grid max-h-48 gap-3 overflow-y-auto py-1 pr-1">
                 {catalogProducts
                   .filter((p) => p.active)
                   .map((p) => (

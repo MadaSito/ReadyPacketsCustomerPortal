@@ -1,6 +1,6 @@
 /**
  * Increment 07 (D2) — global order status catalogue Drizzle MySQL schema.
- * Owner: recovery_ops_engineer (Package C).
+ * Owner: recovery ops maintainer (Package C).
  *
  * Re-exported from `./schema.ts` so Drizzle kit includes `order_status_catalog` in `0007_increment_07.sql`.
  */

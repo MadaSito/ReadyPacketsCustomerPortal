@@ -8,10 +8,24 @@
  * Data only: no code, scripts, expressions or URLs.
  */
 import { z } from "zod";
-import { orderStatusColorSchema } from "../../../shared/orderStatusCatalog.js";
-import { deriveStages, MAX_STAGES, stageAutoAcceptIssues, stageCustomerSubmits, validateStages, workflowStagesSchema } from "../../../shared/workflowStages.js";
+import { validation } from "../../core/errors.js";
+import { fallbackStatusCatalogLookup, orderStatusColorSchema, type OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
+import {
+  deriveStages,
+  findDisabledGatedStages,
+  MAX_STAGES,
+  phaseIssueText,
+  stageAutoAcceptIssues,
+  stageCustomerSubmits,
+  validateDisabledStages,
+  validateStages,
+  WORKFLOW_MARKUP_MESSAGE,
+  WORKFLOW_MARKUP_RE,
+  workflowStagesSchema,
+} from "../../../shared/workflowStages.js";
 import { DEFAULT_ORDER_FILE_FOLDER_TEMPLATE, isOrderFileFolderTemplate } from "../../../shared/orderFileFolder.js";
 import { ORDER_FOLDER_SEGMENTS_MAX } from "../../../shared/orderFolderPlan.js";
+import { phaseName, stageIssueMessage } from "./stageIssueText.js";
 import {
   ACK_BODY_MAX,
   ACK_SOURCES,
@@ -152,8 +166,118 @@ function stateName(state: { key: string; label: string }, index: number): string
   return label ? `Status ${index + 1} (“${label}”)` : `Status ${index + 1}`;
 }
 
+export interface StageKeyLineageContext {
+  /** All stage keys ever published across any version of this workflow. */
+  historicalKeys: ReadonlySet<string>;
+  /**
+   * Stage keys still live in the lineage of this edit or import (e.g. `baseVersionKeys ∪ restoredFromVersionKeys`
+   * for drafts, or `latestPublishedKeys` for imports onto an existing workflow).
+   * A key in `historicalKeys` absent from `allowedLineageKeys` is retired and may not be reused.
+   */
+  allowedLineageKeys: ReadonlySet<string>;
+}
+
+/**
+ * Increment 27 (§6.1 / §6.2 / §11.2, STAGE_KEY_RETIRED_REUSE):
+ * Pure lineage checker: refuses reusing any stage key that appeared in an earlier published version of the
+ * same workflow and is absent from `allowedLineageKeys`.
+ */
+export function validateStageKeyLineage(
+  definition: Pick<WorkflowDraftDefinition, "stages">,
+  lineage: StageKeyLineageContext,
+): WorkflowIssue[] {
+  if (!definition.stages?.length || lineage.historicalKeys.size === 0) return [];
+  const issues: WorkflowIssue[] = [];
+  definition.stages.forEach((raw, index) => {
+    if (!raw || typeof raw !== "object" || typeof (raw as { key?: unknown }).key !== "string") return;
+    const key = (raw as { key: string }).key.trim();
+    if (!key) return;
+    if (lineage.historicalKeys.has(key) && !lineage.allowedLineageKeys.has(key)) {
+      issues.push({
+        severity: "error",
+        code: "STAGE_KEY_RETIRED_REUSE",
+        path: `stages.${index}.key`,
+        // LD-27-17 (lead's ruling): the server names the phase, same shape as the S27-2 sentences; key still named.
+        message: `${phaseName(index, raw)}: Phase key “${key}” was used in an earlier published version of this workflow and retired. Restore that version or choose a new key.`,
+      });
+    }
+  });
+  return issues;
+}
+
+/** Increment 27 (N-27an): maximum retired stage keys returned on `drafts.get` / `drafts.save` for client key generators. */
+export const MAX_RETIRED_STAGE_KEYS = 200;
+
+/**
+ * Increment 27 (N-27an): sorted, capped list of retired stage keys (historical minus allowed lineage)
+ * so Studio "Add phase" / "Clone phase" key generators avoid retired keys the admin never typed.
+ */
+export function retiredStageKeysFromLineage(
+  lineage?: StageKeyLineageContext,
+  cap = MAX_RETIRED_STAGE_KEYS,
+): string[] {
+  if (!lineage || lineage.historicalKeys.size === 0) return [];
+  const retired: string[] = [];
+  for (const key of lineage.historicalKeys) {
+    if (!lineage.allowedLineageKeys.has(key)) retired.push(key);
+  }
+  retired.sort();
+  return retired.length > cap ? retired.slice(0, cap) : retired;
+}
+
+/**
+ * Increment 27 (H-27a.3, N-27r): returns sorted, deduplicated keys of disabled phases that carry a payment
+ * trigger, policy acknowledgement, staff review gate, or definition-level `acceptanceGates` entry whose
+ * `point.stepKey` belongs to that disabled phase's `statusKeys`. Delegates directly to `shared/workflowStages.ts`'s
+ * `findDisabledGatedStages`. Lenient (returns `[]` on parse failure) for non-publish inspection callers.
+ */
+export function disabledGatedStageKeys(
+  definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
+): string[] {
+  if (!definition.stages?.length) return [];
+  const parsed = workflowStagesSchema.safeParse(definition.stages);
+  if (!parsed.success) return [];
+  const found = findDisabledGatedStages({
+    stages: parsed.data,
+    acceptanceGates: definition.acceptanceGates,
+  });
+  return [...new Set(found.map((info) => info.key))].sort();
+}
+
+/**
+ * Increment 27 (L-27ap): fail-closed variant for `publishDraft`. If `definition.stages` fails
+ * `workflowStagesSchema.safeParse`, throws a `VALIDATION` error instead of returning `[]` so a
+ * malformed stage definition can never bypass the disabled-gate acknowledgement check on publish.
+ */
+export function disabledGatedStageKeysForPublish(
+  definition: Pick<WorkflowDraftDefinition, "stages" | "acceptanceGates">,
+): string[] {
+  if (!definition.stages?.length) return [];
+  const parsed = workflowStagesSchema.safeParse(definition.stages);
+  if (!parsed.success) {
+    throw validation(
+      "WORKFLOW_DRAFT_INVALID",
+      "The workflow's phases could not be read. Fix the problems listed before publishing.",
+    );
+  }
+  const found = findDisabledGatedStages({
+    stages: parsed.data,
+    acceptanceGates: definition.acceptanceGates,
+  });
+  return [...new Set(found.map((info) => info.key))].sort();
+}
+
+export interface ValidateDraftOptions {
+  /** Optional status key -> category map from the live status catalogue so custom `done` / `canceled` statuses are caught too. */
+  statusCategories?: ReadonlyMap<string, OrderStatusCategory>;
+  /** Increment 27: optional stage-key lineage context for this workflow (retired keys cannot be reused). */
+  stageKeyLineage?: StageKeyLineageContext;
+  /** True when the production webhooks feature flag (`integrations.production`) is enabled. */
+  productionEnabled?: boolean;
+}
+
 /** Every issue, in a stable order (states, then transitions, then whole-workflow checks). Pure. */
-export function validateDraft(definition: WorkflowDraftDefinition): WorkflowIssue[] {
+export function validateDraft(definition: WorkflowDraftDefinition, options?: ValidateDraftOptions): WorkflowIssue[] {
   const issues: WorkflowIssue[] = [];
   const error = (code: string, path: string, message: string) => issues.push({ severity: "error", code, path, message });
   const warn = (code: string, path: string, message: string) => issues.push({ severity: "warning", code, path, message });
@@ -171,7 +295,9 @@ export function validateDraft(definition: WorkflowDraftDefinition): WorkflowIssu
       error("STATE_KEY_DUPLICATE", `states.${index}.key`, `${name}: the key “${key}” is already used by status ${firstIndexByKey.get(key)! + 1}.`);
     else firstIndexByKey.set(key, index);
     if (!state.label.trim()) error("STATE_LABEL_REQUIRED", `states.${index}.label`, `${name} needs a staff label.`);
+    else if (WORKFLOW_MARKUP_RE.test(state.label)) error("TEXT_MARKUP", `states.${index}.label`, `${name}: ${WORKFLOW_MARKUP_MESSAGE}`);
     if (!state.customerLabel.trim()) error("STATE_CUSTOMER_LABEL_REQUIRED", `states.${index}.customerLabel`, `${name} needs a label for customers.`);
+    else if (WORKFLOW_MARKUP_RE.test(state.customerLabel)) error("TEXT_MARKUP", `states.${index}.customerLabel`, `${name}: ${WORKFLOW_MARKUP_MESSAGE}`);
   });
 
   if (states.length < 2) error("TOO_FEW_STATES", "states", "Add at least two statuses: one where orders start and one where they finish.");
@@ -179,6 +305,25 @@ export function validateDraft(definition: WorkflowDraftDefinition): WorkflowIssu
   if (initial.length === 0) error("INITIAL_REQUIRED", "states", "Mark exactly one status as the starting status (kind “initial”).");
   if (initial.length > 1)
     error("INITIAL_MULTIPLE", "states", `Only one status can be the starting status; ${initial.map(({ state, index }) => stateName(state, index)).join(", ")} are all marked initial.`);
+  if (initial.length === 1) {
+    const startKey = initial[0]!.state.key.trim();
+    if (startKey) {
+      const startCategory = options?.statusCategories?.get(startKey) ?? fallbackStatusCatalogLookup(startKey).category;
+      if (startCategory === "canceled" || startKey.toLowerCase().includes("cancel")) {
+        error(
+          "INITIAL_CANCELED",
+          `states.${initial[0]!.index}`,
+          `${stateName(initial[0]!.state, initial[0]!.index)}: a cancelled status cannot be the starting status. Choose a non-final, non-cancelled status where new orders begin.`,
+        );
+      } else if (startCategory === "done") {
+        error(
+          "INITIAL_TERMINAL",
+          `states.${initial[0]!.index}`,
+          `${stateName(initial[0]!.state, initial[0]!.index)}: a completed (final) status cannot be the starting status. Choose a non-final, non-cancelled status where new orders begin.`,
+        );
+      }
+    }
+  }
   if (states.length >= 2 && !states.some((state) => state.kind === "terminal"))
     error("TERMINAL_REQUIRED", "states", "Mark at least one status as final (kind “terminal”) so orders can finish.");
 
@@ -202,6 +347,8 @@ export function validateDraft(definition: WorkflowDraftDefinition): WorkflowIssu
       error("TRANSITION_ACTOR_DUPLICATE", `transitions.${index}.allowedBy`, `${name}: each role can be listed only once.`);
     if (transition.actionLabel !== undefined && !transition.actionLabel.trim())
       error("TRANSITION_ACTION_LABEL_EMPTY", `transitions.${index}.actionLabel`, `${name}: the button label is empty; remove it or enter text.`);
+    else if (transition.actionLabel !== undefined && WORKFLOW_MARKUP_RE.test(transition.actionLabel))
+      error("TEXT_MARKUP", `transitions.${index}.actionLabel`, `${name}: ${WORKFLOW_MARKUP_MESSAGE}`);
     const pair = `${transition.from.trim()}>${transition.to.trim()}`;
     if (known(transition.from) && known(transition.to)) {
       if (pairs.has(pair)) error("TRANSITION_DUPLICATE", `transitions.${index}`, `${name} duplicates transition ${pairs.get(pair)! + 1}.`);
@@ -245,7 +392,12 @@ export function validateDraft(definition: WorkflowDraftDefinition): WorkflowIssu
       warn("NO_CUSTOMER_NOTICE", "transitions", "No transition notifies the customer. Customers will only see changes when they open the order.");
   }
   validateRules(definition, firstIndexByKey, error, warn);
-  validateDraftStages(definition, firstIndexByKey, error, warn);
+  validateDraftStages(definition, firstIndexByKey, error, warn, options?.productionEnabled === true);
+  if (options?.stageKeyLineage) {
+    for (const issue of validateStageKeyLineage(definition, options.stageKeyLineage)) {
+      issues.push(issue);
+    }
+  }
   return issues;
 }
 
@@ -264,6 +416,7 @@ function validateRules(definition: WorkflowDraftDefinition, stateIndex: Map<stri
     else if (phaseIndex.has(key)) error("PHASE_KEY_DUPLICATE", `phases.${index}.key`, `${name}: the key “${key}” is already used by phase ${phaseIndex.get(key)! + 1}.`);
     else phaseIndex.set(key, index);
     if (!phase.label.trim()) error("PHASE_LABEL_REQUIRED", `phases.${index}.label`, `${name} needs a label.`);
+    else if (WORKFLOW_MARKUP_RE.test(phase.label)) error("TEXT_MARKUP", `phases.${index}.label`, `${name}: ${WORKFLOW_MARKUP_MESSAGE}`);
   });
   const used = new Set<string>();
   definition.states.forEach((state, index) => {
@@ -285,6 +438,7 @@ function validateRules(definition: WorkflowDraftDefinition, stateIndex: Map<stri
       else if (slotKeys.has(key)) error("UPLOAD_KEY_DUPLICATE", `${path}.key`, `${slotName}: the key “${key}” is already used by upload ${slotKeys.get(key)! + 1}.`);
       else slotKeys.set(key, slotIndex);
       if (!slot.label.trim()) error("UPLOAD_LABEL_REQUIRED", `${path}.label`, `${slotName} needs a label.`);
+      else if (WORKFLOW_MARKUP_RE.test(slot.label)) error("TEXT_MARKUP", `${path}.label`, `${slotName}: ${WORKFLOW_MARKUP_MESSAGE}`);
       if (slot.maxCount < 1) error("UPLOAD_MAX_TOO_LOW", `${path}.maxCount`, `${slotName}: allow at least one file.`);
       if (slot.minCount > slot.maxCount) error("UPLOAD_MIN_ABOVE_MAX", `${path}.minCount`, `${slotName}: the minimum (${slot.minCount}) is more than the maximum (${slot.maxCount}).`);
       if (slot.uploadedBy.length === 0) error("UPLOAD_NOBODY", `${path}.uploadedBy`, `${slotName}: choose who may upload (customer, staff or administrator).`);
@@ -331,6 +485,7 @@ function validateRules(definition: WorkflowDraftDefinition, stateIndex: Map<stri
         taskKeys.add(documentReplySlotKey(key));
       }
       if (!doc.label.trim()) error("DOC_LABEL_REQUIRED", `${path}.label`, `${docName} needs a label.`);
+      else if (WORKFLOW_MARKUP_RE.test(doc.label)) error("TEXT_MARKUP", `${path}.label`, `${docName}: ${WORKFLOW_MARKUP_MESSAGE}`);
       if (doc.responseModes.length === 0)
         error("DOC_RESPONSE_REQUIRED", `${path}.responseModes`, `${docName}: choose how the customer responds (edit in the portal, upload a reply or acknowledge).`);
       if (new Set(doc.responseModes).size !== doc.responseModes.length) error("DOC_RESPONSE_DUPLICATE", `${path}.responseModes`, `${docName}: each response can be listed only once.`);
@@ -368,12 +523,12 @@ function validateRouteADepth(definition: WorkflowDraftDefinition, error: Report)
   const template = definition.storageFolder?.trim() || DEFAULT_ORDER_FILE_FOLDER_TEMPLATE;
   if (!template.includes("{phase}")) return;
   const base = template.split("/").length - 1;
-  for (const stage of parsed.data)
+  for (const [index, stage] of parsed.data.entries())
     for (const [kind, folder] of [["Document", stage.folders.documents], ["Audio", stage.folders.audio]] as const) {
       const parts = base + folder.split("/").length;
       if (parts > ORDER_FOLDER_SEGMENTS_MAX) {
-        const name = stage.staffLabel.trim() || stage.key;
-        error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: with the ${kind} folder of phase “${name}” in place of {phase}, the path has ${parts} parts; use at most ${ORDER_FOLDER_SEGMENTS_MAX}. Shorten the default storage folder or that phase folder.`);
+        // N-27ca: the phase is named like every other issue (checked, capped label), never the raw staff label.
+        error("WORKFLOW_FOLDER_INVALID", "storageFolder", `Default storage folder: with the ${kind} folder of ${phaseName(index, stage)} in place of {phase}, the path has ${parts} parts; use at most ${ORDER_FOLDER_SEGMENTS_MAX}. Shorten the default storage folder or that phase folder.`);
         return;
       }
     }
@@ -472,6 +627,7 @@ function validateDraftStages(
   statusIndex: Map<string, number>,
   error: (code: string, path: string, message: string) => void,
   warn: (code: string, path: string, message: string) => void,
+  productionEnabled = false,
 ) {
   const raw = definition.stages;
   if (raw === undefined) return;
@@ -486,7 +642,8 @@ function validateDraftStages(
     for (const issue of parsed.error.issues.slice(0, 50)) {
       // Increment 10 (D2.1): the acknowledgement refine names its rule (e.g. STAGE_ACK_POLICY_REQUIRED).
       const named = issue.code === "custom" ? (issue.params as { code?: unknown } | undefined)?.code : undefined;
-      error(typeof named === "string" ? named : "STAGE_FIELD_INVALID", ["stages", ...issue.path].join("."), issue.message);
+      // S27-2: a plain sentence naming the phase; never the library's own wording. Code and path unchanged.
+      error(typeof named === "string" ? named : "STAGE_FIELD_INVALID", ["stages", ...issue.path].join("."), stageIssueMessage(issue, raw));
     }
     return;
   }
@@ -495,11 +652,35 @@ function validateDraftStages(
   for (const issue of validateStages(parsed.data, new Set(statusIndex.keys()), terminal)) error(issue.code, issue.path.join("."), issue.message);
   const transitions = definition.transitions.map((t) => ({ from: t.from.trim(), to: t.to.trim(), allowedBy: t.allowedBy }));
   for (const issue of stageAutoAcceptIssues(parsed.data, transitions)) error(issue.code, issue.path.join("."), issue.message);
+  // Increment 27 (H-27a.1, H-27a.2): disabled phases must be absent from the published status graph.
+  const initialState = definition.states.find((state) => state.kind === "initial")?.key.trim() ?? null;
+  for (const issue of validateDisabledStages({
+    stages: parsed.data,
+    transitions: transitions.map(({ from, to }) => ({ from, to })),
+    initialState,
+    terminalKeys: terminal,
+  })) {
+    error(issue.code, issue.path.join("."), issue.message);
+  }
   // Review L-A: team acceptance only applies to phases the customer submits; elsewhere it has no effect.
   parsed.data.forEach((stage, index) => {
+    if (WORKFLOW_MARKUP_RE.test(stage.staffLabel))
+      error("TEXT_MARKUP", `stages.${index}.staffLabel`, phaseIssueText(index, stage, WORKFLOW_MARKUP_MESSAGE));
+    if (WORKFLOW_MARKUP_RE.test(stage.customerLabel))
+      error("TEXT_MARKUP", `stages.${index}.customerLabel`, phaseIssueText(index, stage, WORKFLOW_MARKUP_MESSAGE));
     if (stage.adminTasks.includes("review_submission") && !stageCustomerSubmits(stage))
-      warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, "Team acceptance only applies to phases the customer submits, so it has no effect on this phase.");
+      warn("STAGE_ACCEPTANCE_UNUSED", `stages.${index}.adminTasks`, phaseIssueText(index, stage, "team acceptance only applies to phases the customer submits, so it has no effect on this phase."));
   });
+  if (
+    productionEnabled &&
+    !parsed.data.some((stage) => stage.disabled !== true && (stage.key === "phase_1_intake" || stage.progression === "submit_lock"))
+  ) {
+    warn(
+      "STAGE_PRODUCTION_INTAKE_MISSING",
+      "stages",
+      "Production webhooks are enabled, but this workflow has no submit-and-lock intake phase: automatic Phase II (P201) webhooks will not queue, and manual Phase II (P201) dispatches will skip the intake-lock check.",
+    );
+  }
 }
 
 /** A published definition as an editable draft (deep copy; requiresNote made explicit). */

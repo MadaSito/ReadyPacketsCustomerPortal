@@ -1,5 +1,5 @@
 /**
- * Community forum — Drizzle MySQL tables. Owner: audit_engineer (package M).
+ * Community forum — Drizzle MySQL tables. Owner: audit maintainer (package M).
  * Cross-module references other than `users.id` avoid foreign keys so module tests run on schema subsets.
  * Bodies are stored as normalised constrained plain text (see text.ts); they are rendered, never interpreted as HTML.
  */

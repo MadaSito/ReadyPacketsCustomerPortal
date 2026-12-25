@@ -1,5 +1,5 @@
 /**
- * Current-session hook shared by the guard, shells and auth screens. Owner: UI foundation engineer.
+ * Current-session hook shared by the guard, shells and auth screens. Owner: UI foundation maintainer.
  * Backed by identity.me (sessionProcedure: throws UNAUTHENTICATED without a session).
  *   const { view, me, refresh } = useSession();
  *   const refresh = useRefreshSession();   // after any call that changes session state

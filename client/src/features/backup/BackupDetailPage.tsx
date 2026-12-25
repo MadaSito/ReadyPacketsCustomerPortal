@@ -1,4 +1,4 @@
-/** /admin/backups/:backupId — archive facts, verification ledger, restore drill records, holds, verify and download. Owner: audit engineer. */
+/** /admin/backups/:backupId — archive facts, verification ledger, restore drill records, holds, verify and download. Owner: audit maintainer. */
 import { useState } from "react";
 import { Link, useParams } from "wouter";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -12,7 +12,7 @@ import {
 } from "@/ui";
 import { ArchiveFacts, DrillReport, HoldDialog, useCan, VerificationsTable } from "./BackupParts";
 import { RemoteCopiesSection } from "./OffsiteParts";
-import { BASE, CONTINUITY_LABELS, RELEASE_REASONS, formatDuration, PUBLIC_ID, type Archive, type BackupDetail, type Hold, type RestoreDrill } from "./model";
+import { BASE, CONTINUITY_LABELS, KNOWLEDGE_WARNING, STORAGE_FINDINGS_RUNBOOK, KNOWLEDGE_WARNING_VERIFY_TEXT, RELEASE_REASONS, formatDuration, PUBLIC_ID, type Archive, type BackupDetail, type Hold, type RestoreDrill } from "./model";
 
 /** Archives above this size are better copied with the host CLI; the browser holds the whole file in memory. */
 const BROWSER_DOWNLOAD_LIMIT = 2 * 1024 * 1024 * 1024;
@@ -95,12 +95,14 @@ export default function BackupDetailPage() {
   if (detail.isPending) return (<><PageHeader title="Backup" breadcrumbs={crumbs} /><Skeleton lines={8} /></>);
   if (detail.error || !detail.data) return (<><PageHeader title="Backup" breadcrumbs={crumbs} /><ErrorState error={detail.error} onRetry={() => detail.refetch()} /></>);
 
-  const { archive, verifications, restores, holds, remoteCopies = [] } = detail.data;
+  const { archive, verifications, restores, holds, remoteCopies = [], storageFindings = null } = detail.data;
 
   const runVerify = async () => {
     try {
       const result = await stepUp.run(() => verify.mutateAsync({ backupPublicId: archive.publicId }), { reason: "Verifying a backup requires a fresh confirmation." });
-      toast.show(result.state === "completed"
+      toast.show(result.state === "completed" && result.reasonCode === KNOWLEDGE_WARNING
+        ? { title: "Backup verified, with a warning", description: KNOWLEDGE_WARNING_VERIFY_TEXT, tone: "warning" }
+        : result.state === "completed"
         ? { title: "Backup verified", description: "Every chunk, the database dump and every file checked out.", tone: "success" }
         : { title: "Verification did not pass", description: result.reasonCode ? `Reason: ${result.reasonCode}` : "See the verification history.", tone: "danger" });
     } catch (error) {
@@ -182,6 +184,7 @@ export default function BackupDetailPage() {
       <div className="space-y-8">
         {archive.purgedAt ? <Callout tone="info" title="Removed by retention">The encrypted file was removed <DateTime value={archive.purgedAt} format="date" />. Its record and verification history are kept.</Callout> : null}
         {archive.state === "unknown" ? <Callout tone="warning" title="Outcome unknown">The backup job stopped without a definite result. Do not rely on this backup; run a new one.</Callout> : null}
+        <StorageFindingsCallout archive={archive} findings={storageFindings} />
         {tooLarge ? <Callout tone="info" title="Copy with the host tools">This backup is too large to download in a browser. Copy the encrypted file from the server with the backup scripts in scripts/ops/backup.</Callout> : null}
         <Section title="Details"><ArchiveFacts archive={archive} /></Section>
         <RemoteCopiesSection archive={archive} copies={remoteCopies} offsiteConfig={offsite.data} />
@@ -209,3 +212,35 @@ export default function BackupDetailPage() {
     </>
   );
 }
+
+/**
+ * LD-P4a: a backup refused because files the database references are missing on disk or altered. Shows the tables
+ * and counts recorded with the refusal (never a storage key or file name) and points to the runbook.
+ */
+export function StorageFindingsCallout({ archive, findings }: { archive: Archive; findings: BackupDetail["storageFindings"] | null }) {
+  if (archive.state !== "failed" || (archive.reasonCode !== "MISSING_STORAGE_OBJECT" && archive.reasonCode !== "CORRUPTED_STORAGE_OBJECT")) return null;
+  const runbook = findings?.runbook ?? STORAGE_FINDINGS_RUNBOOK;
+  const total = findings ? findings.missing + findings.corrupted : null;
+  return (
+    <Callout tone="danger" title={archive.reasonCode === "MISSING_STORAGE_OBJECT" ? "Files missing on disk" : "Files altered on disk"}>
+      <p>
+        {total === null
+          ? "The backup was refused because files referenced by the database are missing on disk or do not match their record."
+          : `The backup was refused: ${String(total)} file(s) referenced by the database are missing on disk or do not match their record.`}
+      </p>
+      {findings && findings.tables.length > 0 ? (
+        <ul className="mt-2 list-disc pl-5" aria-label="Affected tables">
+          {findings.tables.map((t) => (
+            <li key={t.table}>
+              <code className="text-xs break-all">{t.table}</code>: {t.missing > 0 ? `${String(t.missing)} missing` : null}
+              {t.missing > 0 && t.corrupted > 0 ? ", " : null}
+              {t.corrupted > 0 ? `${String(t.corrupted)} altered` : null}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <p className="mt-2">See the runbook: <code className="text-xs break-all">{runbook}</code>.</p>
+    </Callout>
+  );
+}
+

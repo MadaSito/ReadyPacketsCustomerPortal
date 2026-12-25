@@ -1,6 +1,6 @@
 /**
- * Per-request state shared between the HTTP pipeline and module raw routes. Owner: integrator (/root) —
- * populated by the http_security pipeline (server/http/app.ts), consumed by module `http.ts` files.
+ * Per-request state shared between the HTTP pipeline and module raw routes. Owner: integrator (the lead) —
+ * populated by the HTTP security pipeline (server/http/app.ts), consumed by module `http.ts` files.
  *
  * Raw routes (uploads, downloads, exports) MUST obtain identity through these helpers and then re-check
  * capability + resource scope in their module service, exactly like tRPC procedures.

@@ -83,4 +83,4 @@ Evidence classes: **AT** = automated test (real MySQL where noted), **RV** = cod
 | History tab UI, filter, paging, focus kept on the last page, axe light/dark (customer and console) | `client/src/features/audit/orderHistory.test.tsx`, 11/11 |
 | T2 panel: hidden without `orders.automations.run`/on FORBIDDEN, confirmed idempotent run, engine-off fails closed, focus return, axe light/dark incl. dialog | `client/src/features/automations/orderStageActions.test.tsx`, 11/11 |
 
-Not verified here: a real browser at 320 px and visual contrast (jsdom + axe only); the orders/identity ports in the server activity tests are fakes (real-HTTP isolation is in assurance's `tests/integration/isolation.test.ts`); migration 0004 applied only by /root's migration test.
+Not verified here: a real browser at 320 px and visual contrast (jsdom + axe only); the orders/identity ports in the server activity tests are fakes (real-HTTP isolation is in assurance's `tests/integration/isolation.test.ts`); migration 0004 applied only by the lead's migration test.

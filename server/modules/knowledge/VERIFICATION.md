@@ -18,7 +18,7 @@
      - `/help/categories/getting-started` (category detail & breadcrumbs): light PASS, dark PASS.
      - `/help/articles/preparing-exhibits` (AST renderer, TOC, attachments, feedback form): light PASS, dark PASS.
    - Disabled feature empty state and zero-result suggestions + feedback comment flow verified.
-3. **Admin Knowledge Console UI & accessibility (`client/src/features/knowledge/admin/adminKnowledge.test.tsx`, co-built with `platform_engineer`)**:
+3. **Admin Knowledge Console UI & accessibility (`client/src/features/knowledge/admin/adminKnowledge.test.tsx`, co-built with platform maintainer)**:
    - `/admin/knowledge` and `/admin/knowledge/articles/:publicId` `pageA11y` light & dark PASS, keyboard reorder controls, version history restore, and step-up feature toggle verified.
 4. **Engagement regression (`server/modules/engagement/engagement.test.ts`)**: existing engagement test suite updated for Increment 04 `FileRecord` fields and passing.
 

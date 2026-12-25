@@ -806,7 +806,7 @@ describe("automations module (Package J)", () => {
     expect(staffNotif).toBeDefined();
     expect((await engagement.notifications.unreadCount(staffMember.principal)).unreadCount).toBe(1);
 
-    // 3) POST-DEMOTION SINGLE-STATEMENT ISOLATION (`http_security_engineer` gate):
+    // 3) POST-DEMOTION SINGLE-STATEMENT ISOLATION (HTTP security maintainer gate):
     await t.db.update(users).set({ role: "customer" }).where(eq(users.id, staffMember.id));
 
     expect((await engagement.notifications.list(staffMember.principal)).items).toHaveLength(0);

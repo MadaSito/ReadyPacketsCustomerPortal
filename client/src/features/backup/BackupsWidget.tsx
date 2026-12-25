@@ -1,4 +1,4 @@
-/** Console overview card: backup posture (backup.admin.list — read-only, no step-up). Owner: audit engineer. */
+/** Console overview card: backup posture (backup.admin.list — read-only, no step-up). Owner: audit maintainer. */
 import { Link } from "wouter";
 import { useQuery } from "@tanstack/react-query";
 import { useTRPC } from "@/lib/trpc";

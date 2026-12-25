@@ -1,6 +1,6 @@
 # Order Status Catalogue (Increment 07 D2; Increment 10 D1)
 
-Owner: `recovery_ops_engineer`
+Owner: recovery ops maintainer
 Paths:
 - `shared/orderStatusCatalog.ts`
 - `server/modules/orders/statusCatalogSchema.ts`

@@ -1,6 +1,6 @@
 /**
  * Increment 24 (contract C10.2, C10.3; review M1, M4, L8): owner import hooks for configuration import.
- * Owner: platform engineer (the port); each hook is owned and registered by its module.
+ * Owner: platform maintainer (the port); each hook is owned and registered by its module.
  *
  * An `ownerHook` setting or flag is never written by the generic store path. A configuration import hands the
  * incoming values of one owner to that owner's hook, which:

@@ -1,8 +1,8 @@
 # Automations Feature Client Contract (`client/src/features/automations`)
 
-Owner: `siem_engineer` (Increment 07 Package G — D5 client).
-Server contract: `server/modules/automations/API.md` (`engagement_engineer`).
-Shared stage schema: `shared/workflowStages.ts` (`orders_engineer`).
+Owner: SIEM maintainer (Increment 07 Package G — D5 client).
+Server contract: `server/modules/automations/API.md` (engagement maintainer).
+Shared stage schema: `shared/workflowStages.ts` (orders maintainer).
 
 User-facing copy always uses **"Phase"** (code uses `stage`). Designed and tested against WCAG 2.2 AA.
 
@@ -16,7 +16,7 @@ Peer features never import `client/src/features/automations/**` statically (`reg
 
 Default export consumed by:
 - `client/src/features/integrations/production/OrderProductionTab.tsx` on `/admin/orders/:orderId/automation` (`{ orderId }`)
-- `OrderPhaseConsolePanel` (`assurance_engineer`, D4 console phase workspace) (`{ orderId, stageKey }`)
+- `OrderPhaseConsolePanel` (assurance maintainer, D4 console phase workspace) (`{ orderId, stageKey }`)
 
 ```ts
 export interface OrderWorkflowStageActionsPanelProps {
@@ -48,7 +48,7 @@ export default function OrderWorkflowStageActionsPanel(
 
 ### 1.2 `PhaseActionsSlot` (`./phaseSlots.tsx`)
 
-Named export consumed by `client/src/app/slots.tsx` (`ui_foundation_engineer`, Package A shared phase editor form):
+Named export consumed by `client/src/app/slots.tsx` (UI foundation maintainer, Package A shared phase editor form):
 
 ```ts
 import type { StageActions } from "@shared/workflowStages";
@@ -66,7 +66,7 @@ export function PhaseActionsSlot(props: PhaseSlotProps<PhaseActionsSlotValue>): 
   2. `setStatusKey`: `"Do not change status"` or a status in `workflowStatusKeys` (labelled via status catalogue query with fallback to key).
   3. `completion`: `"Do not set completion"`, `"Fixed percentage"` (`0..100`), or `"Random range"` (`0 <= min <= max <= 100`), with timing `"Immediate"` (`delayMinutes: 0`) or `"Delayed"` (`1..43,200` minutes / up to 30 days).
   4. `dashboardAlert`: `"No dashboard alert"` or `{ severity: "warning" | "error" | "critical", text: string (1..280 plain text) }`.
-- Never renders or overwrites `webhookTargetKey` (owned by `integrations_engineer` Package K slot); `onChange` spreads incoming `value` so unknown sibling keys are preserved, and strips keys set to `"none"` / off.
+- Never renders or overwrites `webhookTargetKey` (owned by integrations maintainer Package K slot); `onChange` spreads incoming `value` so unknown sibling keys are preserved, and strips keys set to `"none"` / off.
 - Controlled only (performs no mutations); prefixes every control ID with `idPrefix` and binds `errors["emailTemplateKey"]`, `errors["setStatusKey"]`, `errors["completion"]`, and `errors["dashboardAlert"]` (plus nested subpaths if present).
 
 ### 1.3 `OnboardingStepActionsSlot` (`./onboardingSlots.tsx`, Increment 12 D4)

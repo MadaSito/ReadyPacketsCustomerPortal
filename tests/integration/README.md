@@ -9,7 +9,7 @@ These are journey tests that drive the REAL system the way a browser does:
 
 The only substitutions are a `FakeClock` (so TOTP codes, cooldowns and expiries are deterministic) and a storage directory under a temporary folder.
 
-Owner: identity_engineer.
+Owner: identity maintainer.
 
 ## Running
 

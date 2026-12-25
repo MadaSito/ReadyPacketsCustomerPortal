@@ -14,9 +14,9 @@ import { and, eq, inArray, isNull } from "drizzle-orm";
 import { computeProgress, type WorkflowStage } from "../../../shared/workflowStages.js";
 import { fallbackStatusCatalogLookup, type StatusCatalogLookup } from "../../../shared/orderStatusCatalog.js";
 import type { Services } from "../../container.js";
-import type { Clock, Db, DbOrTx, Tx } from "../../core/types.js";
-import { hasUnansweredStageQuestions } from "./questions.js";
-import { orders, orderStageProgress, type OrderAttention } from "./schema.js";
+import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Tx } from "../../core/types.js";
+import { applyPhaseTemplatesInTx, hasUnansweredStageQuestions } from "./questions.js";
+import { orders, orderStageProgress, orderStatusCatalog, type OrderAttention } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { customerChoicesFrom, stageHasCustomerWork, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
@@ -27,6 +27,8 @@ export interface StageRuntimeDeps {
   clock: Clock;
   services: Services;
   workflows: Pick<WorkflowService, "byVersionId">;
+  crypto: FieldCrypto;
+  audit: AuditEmitter;
 }
 
 export type StageProgressRow = typeof orderStageProgress.$inferSelect;
@@ -42,6 +44,47 @@ type StatusLookupPort = { getManyInTx?: (keys: readonly string[], tx?: DbOrTx) =
 
 export function isCanceledStatus(statusKey: string, lookup: Pick<StatusCatalogLookup, "category"> | undefined): boolean {
   return statusKey.includes("cancel") || lookup?.category === "canceled";
+}
+
+/** D2 catalogue (recovery ops maintainer's port on services.orders.statusCatalog), else the deterministic fallback. */
+export async function lookupStatusInTx(db: DbOrTx, services: Services, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
+  const port = (services as unknown as { orders?: { statusCatalog?: StatusLookupPort } }).orders?.statusCatalog;
+  if (port && typeof port.getManyInTx === "function") {
+    const found = (await port.getManyInTx([statusKey], db)).get(statusKey);
+    if (found) return found;
+  }
+  const state = findState(bound.definition, statusKey);
+  return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
+}
+
+/**
+ * Pure read-only status-catalogue lookup inside an existing transaction: queries `order_status_catalog`
+ * without triggering default-row seeding (safe during order creation and portable import), falling back to
+ * `fallbackStatusCatalogLookup` when no catalogue row exists yet.
+ */
+export async function readStatusLookupInTx(
+  db: DbOrTx,
+  bound: BoundWorkflow | null,
+  statusKey: string,
+): Promise<StatusCatalogLookup> {
+  const [row] = await db
+    .select({
+      key: orderStatusCatalog.key,
+      staffLabel: orderStatusCatalog.staffLabel,
+      customerLabel: orderStatusCatalog.customerLabel,
+      tone: orderStatusCatalog.tone,
+      category: orderStatusCatalog.category,
+      attention: orderStatusCatalog.attention,
+      retired: orderStatusCatalog.retired,
+    })
+    .from(orderStatusCatalog)
+    .where(eq(orderStatusCatalog.key, statusKey))
+    .limit(1);
+  if (row) {
+    return { ...row, color: null };
+  }
+  const state = bound ? findState(bound.definition, statusKey) : undefined;
+  return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
 }
 
 /**
@@ -61,15 +104,9 @@ export function completedStageKeys(model: StageModel, rows: readonly Pick<StageP
 }
 
 export function createStageRuntime(deps: StageRuntimeDeps) {
-  /** D2 catalogue (recovery_ops' port on services.orders.statusCatalog), else the deterministic fallback. */
+  /** D2 catalogue (recovery ops maintainer's port on services.orders.statusCatalog), else the deterministic fallback. */
   async function statusLookup(db: DbOrTx, bound: BoundWorkflow, statusKey: string): Promise<StatusCatalogLookup> {
-    const port = (deps.services as unknown as { orders?: { statusCatalog?: StatusLookupPort } }).orders?.statusCatalog;
-    if (port && typeof port.getManyInTx === "function") {
-      const found = (await port.getManyInTx([statusKey], db)).get(statusKey);
-      if (found) return found;
-    }
-    const state = findState(bound.definition, statusKey);
-    return fallbackStatusCatalogLookup(statusKey, state ? { staffLabel: state.label, customerLabel: state.customerLabel, kind: state.kind } : undefined);
+    return lookupStatusInTx(db, deps.services, bound, statusKey);
   }
 
   async function progressRows(db: DbOrTx, orderId: number, workflowVersionId: number, forUpdate = false): Promise<StageProgressRow[]> {
@@ -154,7 +191,7 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
     else if (options.allowLower || previous === null) percent = computed;
     else percent = Math.max(previous, computed);
     const attention = await attentionOf(tx, { orderId, workflowVersionId: order.workflowVersionId, statusKey: order.statusKey, model, rows, lookup, definition: bound.definition });
-    const patch: Partial<typeof orders.$inferInsert> = {};
+    const patch: Partial<Pick<typeof orders.$inferInsert, "progressPercent" | "attention" | "attentionSince">> = {};
     if (percent !== previous) patch.progressPercent = percent;
     if (attention !== order.attention) {
       patch.attention = attention;
@@ -188,7 +225,34 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
             if (row) await markAccepted(tx, row, "status");
           }
         }
-        if (toIndex >= 0) await openStage(tx, input.orderId, input.bound.versionId, model.stages[toIndex]!, rows);
+        if (toIndex >= 0) {
+          await openStage(tx, input.orderId, input.bound.versionId, model.stages[toIndex]!, rows);
+          // L-26k: order creation (fromStatus === null) already applied templates inside insertOrderRowInTx;
+          // transitions (fromStatus !== null) apply templates here with trigger: "transition".
+          if (input.fromStatus !== null) {
+            const [orderRow] = await tx
+              .select({ publicId: orders.publicId, lockState: orders.lockState })
+              .from(orders)
+              .where(eq(orders.id, input.orderId))
+              .limit(1);
+            if (orderRow) {
+              const lookup = await statusLookup(tx, input.bound, input.toStatus);
+              await applyPhaseTemplatesInTx(
+                tx,
+                { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+                {
+                  orderId: input.orderId,
+                  orderPublicId: orderRow.publicId,
+                  bound: input.bound,
+                  statusKey: input.toStatus,
+                  lockState: orderRow.lockState,
+                  trigger: "transition",
+                  canceled: isCanceledStatus(input.toStatus, lookup),
+                },
+              );
+            }
+          }
+        }
       }
       return { ...(await recalcInTx(tx, input.orderId)), passedWithoutSubmission };
     },

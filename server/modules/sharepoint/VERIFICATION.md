@@ -80,7 +80,7 @@ Not verified: the Copy log UI projection of these rows (owned by storage), and r
 - the target path keeps the drive's casing;
 - traversal is refused with no provider call.
 
-`sharepoint.test.ts` passes 23/23. A rename (updatedAt bump plus an `updated` event, as orders_engineer confirmed) updates the list row.
+`sharepoint.test.ts` passes 23/23. A rename (updatedAt bump plus an `updated` event, as orders maintainer confirmed) updates the list row.
 
 Not verified: real SharePoint or OneDrive behaviour, which may differ from the fake. This covers commit-time 409s on upload sessions, eventual consistency after a 409 on folder create, the exact limits counted by the service, and case folding of non-ASCII names.
 

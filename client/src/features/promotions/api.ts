@@ -1,5 +1,5 @@
 /**
- * Typed access to `trpc.promotions.admin.*` (server/modules/promotions, siem_engineer, C1). Owner: audit engineer.
+ * Typed access to `trpc.promotions.admin.*` (server/modules/promotions, SIEM maintainer, C1). Owner: audit maintainer.
  * Types come straight from the mounted AppRouter (no cast). Every call goes through the session transport
  * (POST for anything carrying a code); the server enforces capability, feature flag and step-up — hiding a
  * button here is never authorisation.

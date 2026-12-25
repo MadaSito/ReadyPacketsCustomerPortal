@@ -133,6 +133,7 @@ function buildTrashAwareOrders(ordersByPubId: Map<string, TestOrderRow>): Orders
       return {
         orderId: o.id,
         orderPublicId: o.publicId,
+        statusCanceled: false,
         workflowKey: "standard",
         workflowVersionId: 1,
         productPublicIds: [],

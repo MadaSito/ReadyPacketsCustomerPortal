@@ -1,5 +1,5 @@
 /**
- * Assurance module — public service surface and factory. Owner: assurance module engineer.
+ * Assurance module — public service surface and factory. Owner: assurance module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.assurance` at call time.
  */
 import type { ModuleDeps } from "../../container.js";
@@ -9,13 +9,14 @@ import { createLocalAdministratorPolicy } from "./breakGlass.js";
 import { pruneEmailCodes, invalidateEmailCodes } from "./emailCodes.js";
 import { createEntraAssurance } from "./entra.js";
 import { createFactorService } from "./factors.js";
+import { createStrongActor } from "./strongActor.js";
 import { clearFactors, getState, pruneChallenges, prunePendingTotp } from "./store.js";
 import { createAssuranceTrashParticipant } from "./trash.js";
 
 export type { SecondFactorInput } from "./input.js";
 export type AssuranceState = Awaited<ReturnType<typeof getState>>;
 export interface AssuranceModule extends ModuleLifecycle, ReturnType<typeof createFactorService>, ReturnType<typeof createCredentialAdmin>,
-  ReturnType<typeof createEntraAssurance>, ReturnType<typeof createLocalAdministratorPolicy> {
+  ReturnType<typeof createEntraAssurance>, ReturnType<typeof createLocalAdministratorPolicy>, ReturnType<typeof createStrongActor> {
   getAssuranceState(userId: number, tx?: DbOrTx): Promise<AssuranceState>;
   resetSecondFactors(userId: number, tx: Tx): Promise<void>;
 }
@@ -45,6 +46,7 @@ export function createAssuranceModule(deps: ModuleDeps): AssuranceModule {
     ...createCredentialAdmin(deps),
     ...createEntraAssurance(deps),
     ...localAdministratorPolicy,
+    ...createStrongActor(deps),
     init() {
       deps.services.trash.register(createAssuranceTrashParticipant(deps));
     },

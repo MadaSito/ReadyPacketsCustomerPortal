@@ -1,6 +1,6 @@
 # Workflow phases, requirements and console order actions
 
-Administrator guide chapter (increment 04, orders module). Owner: orders_engineer. Both features ship switched off.
+Administrator guide chapter (increment 04, orders module). Owner: orders maintainer. Both features ship switched off.
 
 ## Before you start
 

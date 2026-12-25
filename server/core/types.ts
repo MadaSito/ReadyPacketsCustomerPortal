@@ -1,7 +1,7 @@
 /**
  * CORE CONTRACTS — the explicit interfaces every module codes against (dependency injection).
  *
- * Owner: integrator (/root). Module owners may propose changes by message; do not edit unilaterally,
+ * Owner: integrator (the lead). Module owners may propose changes by message; do not edit unilaterally,
  * except to refine the doc-comments of an interface you implement.
  *
  * Implementations:

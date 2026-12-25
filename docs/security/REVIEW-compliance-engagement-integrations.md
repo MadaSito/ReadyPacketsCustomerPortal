@@ -39,7 +39,7 @@ The runtime review covered Compliance `e400060`, Integrations `3f99849` plus the
 - **COMP-06 (resolved in `b7a524a` and `5dca97e`)**: Revision answers are paginated and only the requested page is decrypted. `intakeService.ts:279–317` now joins on one latest non-null note per submission rather than returning every historical ciphertext, and `:398–414` limits detail to the requested questionnaire. Query execution under high historical volume was not measured.
 - **Targeted verification**: `scripts/dev/test.sh server/modules/compliance/compliance.test.ts` passed all eight tests, including the provider no-booking and policy/intake regression. This verifies the current disabled ledger behavior, not live Stripe settlement.
 
-## Integrations re-review (assurance_engineer)
+## Integrations re-review (assurance maintainer)
 
 2026-11-20. Independently re-reviewed `3f99849` and `896c74c` on repository HEAD. The targeted server file `server/modules/integrations/integrations.test.ts` passed 9/9; the jsdom consent file `client/src/features/integrations/consent.test.tsx` passed 4/4. No live provider or real-browser document navigation was exercised.
 

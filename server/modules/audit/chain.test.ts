@@ -167,4 +167,174 @@ describe("audit hash chain (real MySQL)", () => {
     expect(a.publicKeyB64).not.toBe(b.publicKeyB64);
     expect(a.publicKeyB64).not.toContain(h.config.auditChainKey);
   });
+
+  it("N-25cb: sealPending({ lockWaitTimeoutSec }) fails within the bound under a row lock and restores session timeout", async () => {
+    await emit(2);
+    await chain.sealPending();
+    await emit(1);
+    const [[beforeRow]] = (await t.pool.query("SELECT @@SESSION.innodb_lock_wait_timeout AS v")) as unknown as [[{ v: number }]];
+    const defaultTimeout = Number(beforeRow!.v);
+
+    const blocker = await t.pool.getConnection();
+    try {
+      await blocker.beginTransaction();
+      await blocker.query("SELECT * FROM audit_chain_head WHERE id = 1 FOR UPDATE");
+      const t0 = Date.now();
+      // Mutation caught: ignoring lockWaitTimeoutSec would block for the host default (~50s) instead of ~1s.
+      await expect(chain.sealPending({ lockWaitTimeoutSec: 1 })).rejects.toThrow();
+      const elapsedMs = Date.now() - t0;
+      expect(elapsedMs).toBeLessThan(8_000);
+    } finally {
+      await blocker.rollback().catch(() => {});
+      blocker.release();
+    }
+
+    // Session timeout on pool connections is restored and sealing succeeds once the lock is released.
+    const [[afterRow]] = (await t.pool.query("SELECT @@SESSION.innodb_lock_wait_timeout AS v")) as unknown as [[{ v: number }]];
+    expect(Number(afterRow!.v)).toBe(defaultTimeout);
+    expect((await chain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
+  });
+
+  it("N-25cp: rejects non-finite lockWaitTimeoutSec, issues no SET SESSION on default job path, and logs safe warn if restore fails", async () => {
+    // 1. Non-finite or <1 lockWaitTimeoutSec is rejected before building SQL.
+    // Mutation caught: passing NaN / Infinity into SET SESSION innodb_lock_wait_timeout.
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -3]) {
+      await expect(chain.sealPending({ lockWaitTimeoutSec: bad })).rejects.toThrow(RangeError);
+    }
+
+    // 2. Default scheduled audit.chain.seal job path (no lockWaitTimeoutSec) issues zero SET SESSION statements.
+    // Mutation caught: issuing SET SESSION unconditionally on every scheduled seal job tick.
+    const executedRaw: string[] = [];
+    const spyingDb = Object.create(t.db) as typeof t.db;
+    spyingDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      const origExecute = tx.execute.bind(tx);
+      const proxiedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return (query: Parameters<typeof tx.execute>[0]) => {
+              executedRaw.push(JSON.stringify(query));
+              return origExecute(query);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return fn(proxiedTx);
+    })) as typeof t.db.transaction;
+    const jobChain = createChainService({
+      db: spyingDb, clock: h.clock, logger: silentLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    const res = await jobChain.sealPending();
+    expect(res.sealed).toBe(1);
+    expect(executedRaw.some((q) => /SET\s+SESSION/iu.test(q))).toBe(false);
+
+    // 3. Failure to restore innodb_lock_wait_timeout in finally logs a safe warn (no silent swallow, no SQL/message leak).
+    // Mutation caught: swallowing restore failure silently with .catch(() => {}).
+    const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
+    const childLogger: typeof silentLogger = {
+      ...silentLogger,
+      warn: (msg: string, fields?: Record<string, unknown>) => { warns.push({ msg, fields }); },
+      child: () => childLogger,
+    };
+    let setCalls = 0;
+    const failingRestoreDb = Object.create(t.db) as typeof t.db;
+    failingRestoreDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      const origExecute = tx.execute.bind(tx);
+      const proxiedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return (query: Parameters<typeof tx.execute>[0]) => {
+              const s = JSON.stringify(query);
+              if (/SET\s+SESSION/iu.test(s)) {
+                setCalls += 1;
+                if (setCalls === 2) {
+                  // Restore call fails after the real connection is still restored underneath so the pool stays clean.
+                  return origExecute(query).then(() => {
+                    const err = Object.assign(new Error("SENSITIVE SQL TEXT DO NOT LOG"), { errno: 2013, name: "ConnectionLostError" });
+                    throw err;
+                  });
+                }
+              }
+              return origExecute(query);
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return fn(proxiedTx);
+    })) as typeof t.db.transaction;
+    const warnChain = createChainService({
+      db: failingRestoreDb, clock: h.clock, logger: childLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    expect((await warnChain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
+    expect(warns).toHaveLength(1);
+    expect(warns[0]!.fields).toEqual({
+      reason_code: "AUDIT_CHAIN_LOCK_TIMEOUT_RESTORE_FAILED",
+      errno: 2013,
+      errorName: "ConnectionLostError",
+    });
+    expect(JSON.stringify(warns)).not.toContain("SENSITIVE SQL TEXT");
+  });
+
+  it("N-25cu: bounded seal resets innodb_lock_wait_timeout to @@GLOBAL default and heals a pre-shortened session", async () => {
+    // (a) After a bounded seal, session timeout equals @@GLOBAL.innodb_lock_wait_timeout.
+    // (b) A connection pre-set to a short session value (2s) is healed back to @@GLOBAL after one bounded seal.
+    // Mutation caught: reading previous @@SESSION value and restoring to it would leave the connection stuck at 2s.
+    let sessionAfter = -1;
+    let globalVal = -1;
+    const healingDb = Object.create(t.db) as typeof t.db;
+    healingDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      await tx.execute(sql`SET SESSION innodb_lock_wait_timeout = 2`);
+      const out = await fn(tx);
+      const [rows] = (await tx.execute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS s, @@GLOBAL.innodb_lock_wait_timeout AS g`)) as unknown as [{ s: unknown; g: unknown }[]];
+      sessionAfter = Number(rows?.[0]?.s);
+      globalVal = Number(rows?.[0]?.g);
+      return out;
+    })) as typeof t.db.transaction;
+    const healChain = createChainService({
+      db: healingDb, clock: h.clock, logger: silentLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    expect((await healChain.sealPending({ lockWaitTimeoutSec: 5 })).sealed).toBe(1);
+    expect(globalVal).toBeGreaterThan(2);
+    expect(sessionAfter).toBe(globalVal);
+  });
+
+  it("N-25cz: clamps lockWaitTimeoutSec above 300 to 300 s", async () => {
+    // Mutation caught: dropping or raising Math.min(300, ...) would pass 1000 instead of 300 to SET SESSION.
+    let observedDuringSeal = -1;
+    let observedSetQuery = "";
+    const cappedDb = Object.create(t.db) as typeof t.db;
+    cappedDb.transaction = (async <R>(fn: (tx: Parameters<Parameters<typeof t.db.transaction>[0]>[0]) => Promise<R>) => t.db.transaction(async (tx) => {
+      const origExecute = tx.execute.bind(tx);
+      const proxiedTx = new Proxy(tx, {
+        get(target, prop, receiver) {
+          if (prop === "execute") {
+            return async (query: Parameters<typeof tx.execute>[0]) => {
+              const serialized = JSON.stringify(query);
+              const res = await origExecute(query);
+              if (/SET\s+SESSION\s+innodb_lock_wait_timeout\s*=/iu.test(serialized) && !/DEFAULT/iu.test(serialized)) {
+                observedSetQuery = serialized;
+                const [rows] = (await origExecute(sql`SELECT @@SESSION.innodb_lock_wait_timeout AS v`)) as unknown as [{ v: unknown }[]];
+                observedDuringSeal = Number(rows?.[0]?.v);
+              }
+              return res;
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return fn(proxiedTx);
+    })) as typeof t.db.transaction;
+    const cappedChain = createChainService({
+      db: cappedDb, clock: h.clock, logger: silentLogger, auditChainKey: h.config.auditChainKey, installationId: h.config.installationId,
+    });
+    await emit(1);
+    expect((await cappedChain.sealPending({ lockWaitTimeoutSec: 1000 })).sealed).toBe(1);
+    expect(observedDuringSeal).toBe(300);
+    expect(observedSetQuery).toContain("300");
+    expect(observedSetQuery).not.toContain("1000");
+  });
 });

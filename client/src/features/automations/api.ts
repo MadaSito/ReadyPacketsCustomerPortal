@@ -1,6 +1,6 @@
 /**
  * Typed tRPC bridge for `trpc.automations.*` (server/modules/automations/API.md §3).
- * Owner: siem_engineer (Increment 07 Package G client).
+ * Owner: SIEM maintainer (Increment 07 Package G client).
  * The types come from the published contract so the client type-checks before and after the router is mounted.
  * Every call goes through the normal session transport; the server enforces capabilities and step-up.
  */

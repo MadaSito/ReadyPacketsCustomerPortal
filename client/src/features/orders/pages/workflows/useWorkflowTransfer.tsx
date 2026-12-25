@@ -104,7 +104,7 @@ export function useWorkflowTransfer(workflows: readonly WorkflowListRow[], draft
         else if (next.size < maxWorkflows) next.add(key);
         return next;
       })} /> : null,
-    exportAction: (key: string, name: string) => canExport && eligible.has(key) ? <Button size="sm" variant="secondary"
+    exportAction: (key: string, name: string) => canExport && eligible.has(key) ? <Button size="sm" variant="secondary" className="min-h-11 min-w-11"
       aria-label={`Export ${name}`} loading={typeof exporting === "object" && exporting?.key === key} disabled={exporting !== null && !(typeof exporting === "object" && exporting.key === key)}
       onClick={() => void doExport({ key })}>Export</Button> : null,
     dialog: importOpen ? <WorkflowImportDialog close={() => setImporting(false)}

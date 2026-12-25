@@ -1,5 +1,5 @@
 /**
- * Order history (increment 04 part B, S2): the order-scoped audit port. Owner: audit engineer.
+ * Order history (increment 04 part B, S2): the order-scoped audit port. Owner: audit maintainer.
  *
  * Returns only audit events whose subject is ONE order — `audit_events.order_public_id` (new rows), or the order
  * as resource (rows written before that column existed). Two projections:

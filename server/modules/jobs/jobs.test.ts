@@ -35,10 +35,11 @@ import {
 import { jobsRouter } from "./router.js";
 import { customerMaintenance, jobAttempts, jobMaintenance, jobRuns, mailAttempts, mailAuditVerification, mailManualResends, mailOutbox, mailTransportAttempts } from "./schema.js";
 import { startWorker } from "./worker.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
 
 let t: TestDb;
 beforeAll(async () => {
-  t = await createTestDb({ schema: { jobRuns, jobAttempts, jobMaintenance, customerMaintenance, mailOutbox, mailAttempts, mailTransportAttempts, mailManualResends, mailAuditVerification, auditEvents, users, orders, orderReferences } });
+  t = await createTestDb({ schema: { factoryResetRuns, jobRuns, jobAttempts, jobMaintenance, customerMaintenance, mailOutbox, mailAttempts, mailTransportAttempts, mailManualResends, mailAuditVerification, auditEvents, users, orders, orderReferences } });
 });
 afterAll(async () => t?.cleanup());
 beforeEach(async () => {
@@ -669,6 +670,7 @@ describe("MySQL durable job leases", () => {
     f.h.services.jobAdmin = {
       ...f.admin, startWorker: async () => { throw new Error("unexpected worker start"); },
       registerMailTransport: () => {}, registerMailTemplateStore: () => {},
+      hasSecurityMailRoute: async () => false, sendSecurityNoticeNow: async () => "not_configured",
       getBuiltinMailTemplates: () => [], getMailSenderIdentity: async () => null, getMailReadiness: async () => ({ ready: false }),
       getEmailCodeMailReadiness: async () => ({ ready: false }),
       enqueueEmailCode: async () => { throw new Error("unexpected e-mail code enqueue"); },
@@ -684,7 +686,7 @@ describe("MySQL durable job leases", () => {
       .rejects.toMatchObject({ code: "BAD_REQUEST" });
     await f.admin.setMaintenance(f.operator, { active: true, expectedActive: false });
     expect(await caller({ ...publicContext, session: null }).maintenanceBanner()).toEqual({
-      active: true, message: "Maintenance is in progress. Some operations are temporarily unavailable.",
+      active: true, message: "Maintenance is in progress. Some operations are temporarily unavailable.", factoryReset: null,
     });
     const anonymous = caller({ ...publicContext, session: null });
     const operator = caller({ ...publicContext, session: f.operator });

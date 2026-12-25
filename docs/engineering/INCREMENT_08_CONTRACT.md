@@ -24,29 +24,29 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 ## 0. Working rules
 
 - Branch `feat/increment-08` is checked out in the shared tree. Nobody switches branches, pushes, builds or
-  starts servers (only `/root`).
+  starts servers (only the lead).
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>`.
 - Verify with the FULL type check (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0`, and
   your tests one file at a time (`source scripts/dev/env.sh; NO_COLOR=1 pnpm exec vitest run <file>`). Add or
   update tests for everything you change. The host has 2 vCPUs: never run the full suite.
-- `/root` generates `migrations/0008_increment_08.sql` once. **Additive only**: new tables, new nullable
+- The lead generates `migrations/0008_increment_08.sql` once. **Additive only**: new tables, new nullable
   columns or columns with defaults, new indexes, enum widening, `varchar` widening. Declare them in your
-  module's `schema.ts` and report **"schema final"** to `/root` as early as you can (before the rest of your
+  module's `schema.ts` and report **"schema final"** to the lead as early as you can (before the rest of your
   work is finished). Do not run `drizzle-kit`. Backfill runs in idempotent start-up code or lazily, never in SQL.
 - New capabilities, module mounts (`server/trpc/root.ts`, `server/container.ts`, `client/src/app/registry.ts`),
-  service ports on the container and raw HTTP routes are added by `/root`. Ask with exact names and signatures.
+  service ports on the container and raw HTTP routes are added by the lead. Ask with exact names and signatures.
 - Never put real names, e-mail addresses, customer IDs, keys or signing secrets in code, tests or documents.
   Synthetic examples only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`). A test fixture that looks
-  like a key needs a reviewed line in `.gitleaksignore`; tell `/root`.
+  like a key needs a reviewed line in `.gitleaksignore`; tell the lead.
 - CodeQL blocks security severity ≥ 7 (for example single-pass tag stripping by regular expression). Fix, never
   baseline.
 - Existing data keeps working: existing orders keep their references, existing users keep signing in, existing
   active Stripe configurations stay active, API v1 responses stay backward compatible (new fields may be added).
-- Report to `/root` in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
+- Report to the lead in 150 words or fewer: commits, what was verified and how, what is not verified, open risks.
 
-## 1. Decisions (settled; do not reopen without `/root`)
+## 1. Decisions (settled; do not reopen without the lead)
 
-### D1 Names (identity_engineer)
+### D1 Names (identity maintainer)
 
 - `users` gains nullable encrypted `first_name_enc`, `last_name_enc`, `preferred_name_enc`. The existing
   encrypted display name stays and is always `"<First> <Last>"`, so every existing consumer keeps working.
@@ -59,11 +59,11 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
   saved. Entra OIDC/SAML: use `given_name` / `family_name` (SAML givenname/surname) when present.
 - Greeting ("Welcome back, …", mail salutations) uses preferred name, else first name. Legal/billing/invoice
   contexts keep the full name.
-- Port for other modules (added to the identity service surface; `/root` wires nothing new if it already hangs
+- Port for other modules (added to the identity service surface; the lead wires nothing new if it already hangs
   off `services.identity`):
   `identity.users.namePartsInTx(tx, userId) → { firstName: string; lastName: string; preferredName: string | null; customerRef: string | null }`.
 
-### D2 Order numbers (orders_engineer)
+### D2 Order numbers (orders maintainer)
 
 - New generated references: `RP-<C4>-<F3><L3>-<P6>-<NNN>`, upper case.
   - `<prefix>` stays the configurable order reference prefix setting (default `RP`).
@@ -83,7 +83,7 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 - Check every place that assumes the old shape (search, sorting, P101/P201 payloads, SharePoint folder names,
   mail samples, invoice/receipt "Order" line, API v1 docs). Nothing may validate `RP-\d{4}-\d{6}`.
 
-### D3 Add to an earlier order (orders_engineer server + order page; recovery_ops_engineer cart)
+### D3 Add to an earlier order (orders maintainer server + order page; recovery ops maintainer cart)
 
 - An addition is a **new linked order** in the same **order group**: own line items, own invoice, own payment,
   own workflow instance. `orders.group_root_order_id` (nullable; `NULL` = the order is its own root).
@@ -104,9 +104,9 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
   "Adding to project <name> (<root reference>)".
 - Admin/staff console: the order page shows the related orders of the group with links.
 
-### D4 Billing profile (compliance_engineer module + settings page; recovery_ops_engineer checkout; identity_engineer registration)
+### D4 Billing profile (compliance maintainer module + settings page; recovery ops maintainer checkout; identity maintainer registration)
 
-- One saved billing profile per account, validated by `shared/billingDetails.ts` (created by `/root`; cart
+- One saved billing profile per account, validated by `shared/billingDetails.ts` (created by the lead; cart
   `types.ts` re-exports it instead of its private copy).
 - New module `server/modules/billingProfile` (table `customer_billing_profiles`: `user_id` unique, encrypted
   JSON with AAD bound to the user's public id, `country`, `region`, `version`, timestamps). tRPC
@@ -117,16 +117,16 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
   `billing name`, `billing street-address` …, error wiring) and a "Billing information" page in account settings.
 - Registration: optional, collapsed section "Billing information (optional — you can add it later)". When
   filled it must be complete and valid; it is stored only when a NEW account is created (never for an existing
-  e-mail address; the response stays indistinguishable). `/root` passes the port to identity.
+  e-mail address; the response stays indistinguishable). The lead passes the port to identity.
 - Checkout: when a profile exists, radio group "Use my saved billing information" (summary shown, default) /
   "Enter different billing information"; with new details a checkbox "Save as my billing information"
   (checked when no profile exists). No profile → today's form plus the checkbox.
 - The profile is personal data. It is covered by portable export/import and backup
-  (portable_contract_engineer). The customer can clear it at any time (`billingProfile.clear`). The portal has
+  (portable contract maintainer). The customer can clear it at any time (`billingProfile.clear`). The portal has
   no self-service account data export or account erasure feature today (only deactivation); none is added in
   08 — documented as a known gap, privacy requests are handled by an administrator.
 
-### D5 Payment confirmation (integrations_engineer)
+### D5 Payment confirmation (integrations maintainer)
 
 Root cause on the owner's server is not known from here (most likely: endpoint not registered in that Stripe
 mode, events not selected, or a signing secret from another endpoint — the built-in self-test signs with the
@@ -158,7 +158,7 @@ without a signed webhook") is therefore replaced:
 - Square keeps its current behaviour unless the same function serves it for free.
 - No client-side trust anywhere: the browser never tells the server that something was paid.
 
-### D6 Customer order wizard (audit_engineer; assurance_engineer reviews accessibility)
+### D6 Customer order wizard (audit maintainer; assurance maintainer reviews accessibility)
 
 - Opening a purchased order lands on **the wizard**, not on an overview. The former tabs live behind a
   secondary "Order details" control (same page, deep links keep working).
@@ -178,12 +178,12 @@ without a signed webhook") is therefore replaced:
 - Workflows in the older derived format (no configured phase actions — what the owner's screenshots show):
   the wizard offers the steps the server already allows for that order — intake questions when the order has an
   intake form, document upload, audio where permitted — then "Finish". If none is permitted it shows the
-  waiting screen. Ask orders_engineer / files_engineer for any read-model field you need; no new permissions.
+  waiting screen. Ask orders maintainer / files maintainer for any read-model field you need; no new permissions.
 - After payment the return page continues straight into the wizard.
 - WCAG 2.2 AA: stepper is an ordered list with `aria-current="step"`, no colour-only state, targets ≥ 24 px,
   works at 240 px and at 400 % zoom, reduced motion respected.
 
-### D7 Workflow Publish and tier expansion (ui_foundation_engineer)
+### D7 Workflow Publish and tier expansion (UI foundation maintainer)
 
 - Workflow designer: a persistent **Publish** button in the designer header on every step (disabled with a
   listed reason while the draft has validation errors; opens the existing publish dialog — change note, "make
@@ -194,7 +194,7 @@ without a signed webhook") is therefore replaced:
   manual toggling still works; "Not included" collapses all; the expanded state is announced
   (`aria-expanded`), focus stays on the radio.
 
-### D8 Go-live checklist and documents (assurance_engineer checklist; platform_engineer the rest)
+### D8 Go-live checklist and documents (assurance maintainer checklist; platform maintainer the rest)
 
 - `docs/operations/GO_LIVE_CHECKLIST.md`: numbered test cases with ID, steps, expected result, pass/fail,
   evidence, tester/date; sections: server and TLS, accounts and MFA, registration and names, catalogue and
@@ -204,32 +204,32 @@ without a signed webhook") is therefore replaced:
   headers and rate limits, accessibility (keyboard, screen reader, zoom), responsive devices, SEO, analytics,
   final sign-off with go/no-go rule. Honest wording: a checklist to run on the owner's server; no claim that it
   has been run there.
-- platform_engineer: session log for prompts 33–34, `STATUS`, `CHANGELOG`, `APPLICATION_CONTEXT`, upgrade notes
+- Platform maintainer: session log for prompts 33–34, `STATUS`, `CHANGELOG`, `APPLICATION_CONTEXT`, upgrade notes
   (this increment HAS a database migration), admin/customer guides for every decision above.
 
 ## 2. Owners
 
 | Package | Owner | Paths |
 |---|---|---|
-| Names | identity_engineer | `server/modules/identity/**`, `client/src/features/auth/**`, `client/src/features/identity/**` |
-| Order numbers, add-on orders (server, order pages) | orders_engineer | `server/modules/orders/**`, `client/src/features/orders/pages/**` except `pages/workflows/**` and the wizard hand-off in `OrderDetailView.tsx` (agree with audit_engineer) |
-| Cart target, checkout billing choice | recovery_ops_engineer | `server/modules/cart/**`, `client/src/features/cart/**` |
-| Billing profile | compliance_engineer | `server/modules/billingProfile/**`, `client/src/features/billingProfile/**` |
-| Payment confirmation | integrations_engineer | `server/modules/payments/**`, `client/src/features/payments/**` |
-| Customer wizard | audit_engineer | `client/src/features/orders/stages/**`, wizard-first layout of `OrderDetailView.tsx` |
-| Publish button, tier expansion | ui_foundation_engineer | `client/src/features/orders/pages/workflows/**`, `client/src/features/orders/customer/packets/**` |
-| Checklist, accessibility review | assurance_engineer | `docs/operations/GO_LIVE_CHECKLIST.md` |
-| Documents, session log | platform_engineer | `docs/**` except the checklist |
-| Export / import / backup / erasure coverage | portable_contract_engineer | portable modules |
-| Mail samples, salutations, ops alert plumbing | jobs_engineer | `server/modules/jobs/**`, `server/modules/mailTemplates/**`, `server/modules/opsAlerts/**` |
-| Security review of the increment | http_security_engineer | findings to owners and `/root` |
-| QA sweep routes | portable_ops_engineer | `scripts/qa/**` |
+| Names | identity maintainer | `server/modules/identity/**`, `client/src/features/auth/**`, `client/src/features/identity/**` |
+| Order numbers, add-on orders (server, order pages) | orders maintainer | `server/modules/orders/**`, `client/src/features/orders/pages/**` except `pages/workflows/**` and the wizard hand-off in `OrderDetailView.tsx` (agree with audit maintainer) |
+| Cart target, checkout billing choice | recovery ops maintainer | `server/modules/cart/**`, `client/src/features/cart/**` |
+| Billing profile | compliance maintainer | `server/modules/billingProfile/**`, `client/src/features/billingProfile/**` |
+| Payment confirmation | integrations maintainer | `server/modules/payments/**`, `client/src/features/payments/**` |
+| Customer wizard | audit maintainer | `client/src/features/orders/stages/**`, wizard-first layout of `OrderDetailView.tsx` |
+| Publish button, tier expansion | UI foundation maintainer | `client/src/features/orders/pages/workflows/**`, `client/src/features/orders/customer/packets/**` |
+| Checklist, accessibility review | assurance maintainer | `docs/operations/GO_LIVE_CHECKLIST.md` |
+| Documents, session log | platform maintainer | `docs/**` except the checklist |
+| Export / import / backup / erasure coverage | portable contract maintainer | portable modules |
+| Mail samples, salutations, ops alert plumbing | jobs maintainer | `server/modules/jobs/**`, `server/modules/mailTemplates/**`, `server/modules/opsAlerts/**` |
+| Security review of the increment | HTTP security maintainer | findings to owners and the lead |
+| QA sweep routes | portable ops maintainer | `scripts/qa/**` |
 
 ## 3. Definition of done
 
 Type check, eslint and the touched test files pass; every new write is owner-checked, audited and idempotent;
 no new personal data in logs; both themes; no overflow 240–1440 px; axe WCAG 2.2 AA tags clean on changed
-routes; documents updated; `/root` has verified the behaviour on the QA server.
+routes; documents updated; the lead has verified the behaviour on the QA server.
 
 The result, the verification and the accepted risks and known gaps for this increment are recorded in
 [STATUS.md](../application-context/STATUS.md#verification-for-increment-08) and

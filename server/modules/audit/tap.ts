@@ -1,5 +1,5 @@
 /**
- * In-transaction audit tap (increment 03, package J). Owner: audit engineer.
+ * In-transaction audit tap (increment 03, package J). Owner: audit maintainer.
  *
  * After a DURABLE audit row has been inserted, the emitter offers the event to at most one registered tap
  * (the automations module). Rules:

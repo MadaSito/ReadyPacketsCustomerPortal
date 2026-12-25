@@ -1,4 +1,4 @@
-/** Root tRPC router. Owner: integrator (/root). Each module mounts exactly one router. */
+/** Root tRPC router. Owner: integrator (the lead). Each module mounts exactly one router. */
 import { router } from "./trpc.js";
 import { identityRouter } from "../modules/identity/router.js";
 import { assuranceRouter } from "../modules/assurance/router.js";
@@ -31,6 +31,7 @@ import { opsAlertsRouter } from "../modules/opsAlerts/router.js";
 import { trashRouter } from "../modules/trash/router.js";
 import { fileArchivesRouter } from "../modules/files/archivesRouter.js";
 import { onboardingRouter } from "../modules/onboarding/router.js";
+import { factoryResetRouter } from "../modules/factoryReset/router.js";
 
 export const appRouter = router({
   identity: identityRouter,
@@ -64,6 +65,7 @@ export const appRouter = router({
   trash: trashRouter,
   fileArchives: fileArchivesRouter,
   onboarding: onboardingRouter,
+  factoryReset: factoryResetRouter,
 });
 
 export type AppRouter = typeof appRouter;

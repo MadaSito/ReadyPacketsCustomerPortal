@@ -1,5 +1,5 @@
 /**
- * Discount code carried by a promotion link (D3). Owner: audit engineer.
+ * Discount code carried by a promotion link (D3). Owner: audit maintainer.
  *
  * A link is `/<path>#promo=<CODE>`: the code sits in the URL fragment, so it never reaches server access logs,
  * referrers or analytics (analytics also refuse any URL with a fragment). Opening the link stores the code in

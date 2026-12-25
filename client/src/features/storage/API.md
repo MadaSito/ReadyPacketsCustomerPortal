@@ -1,13 +1,13 @@
 # Storage Connections & SharePoint Order Sync Client Feature (`client/src/features/storage`)
 
-Owner: `siem_engineer` (Increment 03, Package E)
+Owner: SIEM maintainer (Increment 03, Package E)
 
 ## Routes & Console Navigation
 - **Storage connections**: `/admin/storage` (`group: "Integrations"`, `order: 63`, `access: "admin"`, `capability: "storage.manage"`).
 - **Add / Edit connection wizard**: `/admin/storage/new` and `/admin/storage/:publicId/edit` (`capability: "storage.manage"`).
 - **SharePoint order sync**: `/admin/sharepoint-sync` (`group: "Integrations"`, `order: 64`, `access: "admin"`, `capability: "storage.manage"`). Uses sibling path `/admin/sharepoint-sync` (not `/admin/storage/sharepoint`) so `ConsoleShell` prefix active state highlights each entry independently.
-- **Copy log**: `/admin/storage/copies` (`group: "Integrations"`, `order: 64.5`, `access: "admin"`, `capability: "storage.copies.read"`), supporting `?orderPublicId=<orderId>` scoping (`portable_ops_engineer`).
-- **Console order file sync tab (`OrderFileSyncTab`)**: `orderTabs` contribution at `key: "sync"`, `order: 60`, `access: "staff"` (`recovery_ops_engineer`, Increment 04 Part B Package W / Decision B7). Dynamic `labelComponent` (`OrderFileSyncTabLabel`) renders `"SharePoint sync (n)"` when a SharePoint/OneDrive connection is assigned to `order_files` and `"File sync (n)"` otherwise; customers never see this tab.
+- **Copy log**: `/admin/storage/copies` (`group: "Integrations"`, `order: 64.5`, `access: "admin"`, `capability: "storage.copies.read"`), supporting `?orderPublicId=<orderId>` scoping (portable ops maintainer).
+- **Console order file sync tab (`OrderFileSyncTab`)**: `orderTabs` contribution at `key: "sync"`, `order: 60`, `access: "staff"` (recovery ops maintainer, Increment 04 Part B Package W / Decision B7). Dynamic `labelComponent` (`OrderFileSyncTabLabel`) renders `"SharePoint sync (n)"` when a SharePoint/OneDrive connection is assigned to `order_files` and `"File sync (n)"` otherwise; customers never see this tab.
 
 ## Consumed Server Procedures & Endpoints
 - `trpc.storage.connections.{list,get,create,update,test}` (`server/modules/storage/router.ts`)
@@ -29,7 +29,7 @@ Owner: `siem_engineer` (Increment 03, Package E)
 
 ## Folders in Microsoft 365 on the order page (`OrderFoldersSection.tsx`)
 
-Owner: ui_foundation_engineer. Increment 11 D4/D5, extended in increment 13 D5 with amendments A2 and A3.
+Owner: UI foundation maintainer. Increment 11 D4/D5, extended in increment 13 D5 with amendments A2 and A3.
 
 - `OrderFoldersSection({ orderId, canManage, pollWindowMs? })` is the connected section. It reads `storage.orderFolders.forOrder` and runs `storage.orderFolders.ensureNow`. `OrderFoldersPanel` is presentational.
 - Each destination row shows:

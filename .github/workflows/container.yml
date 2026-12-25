@@ -55,6 +55,8 @@ jobs:
               if [ -e "/opt/readypackets/$path" ]; then echo "unexpected path: $path"; exit 1; fi
             done
             test -f /opt/readypackets/healthcheck.mjs
+            # N-25ac: the image itself reports a Docker installation, without compose.yaml.
+            if [ "${RP_INSTALL_KIND:-unset}" != docker ]; then echo "unexpected RP_INSTALL_KIND: ${RP_INSTALL_KIND:-unset}"; exit 1; fi
             # Nothing in the program directory is writable by group or others.
             loose=$(find /opt/readypackets -perm /022 ! -type l | head -5)
             if [ -n "$loose" ]; then echo "group/other-writable files:"; echo "$loose"; exit 1; fi

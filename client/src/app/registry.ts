@@ -1,4 +1,4 @@
-/** Feature registry. Owner: integrator (/root). One line per feature; features never import each other. */
+/** Feature registry. Owner: integrator (the lead). One line per feature; features never import each other. */
 import { createElement, type ComponentType } from "react";
 import type { FeatureRoutes, RouteDef, RouteWrapper } from "@/lib/routes";
 import { authFeature } from "@/features/auth/routes";
@@ -35,6 +35,7 @@ import { doceditFeature } from "@/features/docedit/routes";
 import { opsAlertsFeature } from "@/features/opsAlerts/routes";
 import { trashFeature } from "@/features/trash/routes";
 import { onboardingFeature } from "@/features/onboarding/routes";
+import { factoryResetFeature } from "@/features/factoryReset/routes";
 
 export const FEATURES: readonly FeatureRoutes[] = [
   authFeature,
@@ -71,6 +72,7 @@ export const FEATURES: readonly FeatureRoutes[] = [
   opsAlertsFeature,
   trashFeature,
   onboardingFeature,
+  factoryResetFeature,
 ];
 
 export const ROUTE_WRAPPERS: readonly RouteWrapper[] = FEATURES.flatMap((feature) => feature.routeWrappers ?? []).sort((a, b) => a.order - b.order);

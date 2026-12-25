@@ -1,4 +1,4 @@
-/** Invoice draft editor (create or update). Amounts entered in major units, sent as integer minor units. Owner: orders_engineer (compliance admin UI). */
+/** Invoice draft editor (create or update). Amounts entered in major units, sent as integer minor units. Owner: orders maintainer (compliance admin UI). */
 import { useMutation } from "@tanstack/react-query";
 import { Plus, Trash2 } from "lucide-react";
 import { useState, type FormEvent } from "react";

@@ -26,7 +26,7 @@ The owner's requests are restated below in our own words. No request text is cop
 
 Owners supplied these facts from their own areas. Line numbers are approximate (±3).
 
-### 1.1 Workflows and phases (assurance_builder)
+### 1.1 Workflows and phases (assurance maintainer)
 
 - F1. `shared/workflowStages.ts:33`: `STAGE_COMPLETES_ON = ["manual","payment"]`. `STAGE_PROGRESSIONS = ["next","submit_lock"]`. `STAGE_ADMIN_TASKS` includes `"review_submission"`. Run states are open, submitted, in_review, accepted and reopened. Schema defaults (153-186): `completesOn` "manual", `progression` "next".
 - F2. `server/modules/orders/stageModel.ts:76-78` `customerMayNext`: true when progression is "next", `completesOn` is not "payment", and any customer action is enabled. A "manual" phase with an enabled customer action can therefore already be moved on by the customer. The label "When the team moves it on" does not say this.
@@ -42,9 +42,9 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - `createDraft` (300-375) supports `from: "copy"` with `copyVersionId`. It does not check that the copied version belongs to `input.workflowId`. There is one draft per workflow (`WORKFLOW_DRAFT_EXISTS`).
   - The stored draft `source` enum is frozen (`WORKFLOW_DRAFT_SOURCES = ["standard","copy","blank"]`, schema.ts:179, migration 0007). The draft row has no "restored from" field.
   - `publishDraft` (584-656) requires designer plus step-up, refuses `WORKFLOW_CHANGED_SINCE_DRAFT`, inserts the version, can make it the default, and audits `workflow.changed` (publish). `setDefault` is at 666 and `listVersions` at 715 (router.ts:176).
-- F6. Shipped workflows: the only built-in workflows are `DEFAULT_WORKFLOW` (`workflowTypes.ts:279`) and `STANDARD_V3_DEFINITION` (`stageModel.ts:~110-170`). Their action labels include "Return to review", "Mark as completed", "Reopen work", "Confirm payment", "Submit intake", "Approve", "Request changes", "Deliver" and "Close order". The fallback (`workflowTypes.ts:309`) is "Cancel order" / "Move to <state>". No shipped label contains "Finish" or "Start phase". No migration or demo seed adds a workflow (delivery_builder).
+- F6. Shipped workflows: the only built-in workflows are `DEFAULT_WORKFLOW` (`workflowTypes.ts:279`) and `STANDARD_V3_DEFINITION` (`stageModel.ts:~110-170`). Their action labels include "Return to review", "Mark as completed", "Reopen work", "Confirm payment", "Submit intake", "Approve", "Request changes", "Deliver" and "Close order". The fallback (`workflowTypes.ts:309`) is "Cancel order" / "Move to <state>". No shipped label contains "Finish" or "Start phase". No migration or demo seed adds a workflow (delivery maintainer).
 
-### 1.2 Customer order UI (client_builder)
+### 1.2 Customer order UI (client maintainer)
 
 - F7. "Finish order" is generated only by `client/src/features/orders/stages/wizardModel.ts`:
   - `finalPhaseAction` (400-407): when `next === null`, the label is "Finish order". Mid-order it is "Continue to the next phase", or "Submit phase N" plus a review hint. It is used at `PhaseWizard.tsx:838-840`.
@@ -65,7 +65,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - The "Review customer submission" task label is at 69.
   - `WorkflowVersionsPage.tsx` and `WorkflowVersionPage.tsx` are read-only, with no restore.
 
-### 1.3 Files (identity_builder)
+### 1.3 Files (identity maintainer)
 
 - F14. `order_files.visibility` is `customer_visible | staff_only` (files/schema.ts:5,31). The HTTP upload defaults to `customer_visible` (http.ts:21). Customers cannot upload `staff_only` files (index.ts:1231, 1453).
 - F15. Changing visibility after upload ALREADY exists:
@@ -89,7 +89,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - j. SharePoint/OneDrive links and copies: staff only. Copies do not restart after a visibility change (storage/orderCopies.ts:49, 128).
   - k. No mail attaches order files.
 
-### 1.4 Policies (identity_builder)
+### 1.4 Policies (identity maintainer)
 
 - F18. Storage:
   - `policy_documents` (compliance/schema.ts:75): slug, title, audience, kind, `requiresAcceptance`, `requiresTypedSignature`, current published version.
@@ -111,7 +111,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - Its "Changes and contact" section (69-74) says the date at the top changes when the terms are updated. Item 3 needs this changed.
 - F27. Times are stored in UTC. The client formats them in the browser's zone (`client/src/ui/Data.tsx:80-104`). Staff acceptance pages add a UTC line.
 
-### 1.5 Navigation, launcher, settings and audit (client_builder, observability_builder)
+### 1.5 Navigation, launcher, settings and audit (client maintainer, observability maintainer)
 
 - F28. The customer navigation is client-only:
   - Items come from `FEATURES` → `ALL_NAV` (`client/src/app/registry.ts:90`) and are filtered by role and feature switch (`common.tsx:30-49`).
@@ -157,7 +157,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
     - `forward: boolean`;
     - `forwardWording: "complete" | "submit" | "continue" | null`: "complete" when the target is a terminal non-cancel state, "submit" when the target phase has no customer work (`stageHasCustomerWork`), "continue" otherwise, and null when the transition is not forward.
 
-    The client never recomputes it (owner: assurance_builder).
+    The client never recomputes it (owner: assurance maintainer).
   - R4b. On the customer's phase submit step (R3), when the set of non-cancel customer transitions from the current status has EXACTLY ONE member and it is forward, its button shows system wording instead of the admin label:
     - S2 "Submit phase N" plus the hint S2a under it (linked with `aria-describedby`) when the target is terminal (`complete`, lead ruling);
     - S2 "Submit phase N" when the target phase has no customer work (`submit`);
@@ -220,7 +220,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   Code review Lows at db450e3d (lead: fix all three in this increment):
   - L-B: a TERMINAL target is never "inside the phase": while the team reviews, a terminal status in the same stage is refused with `STAGE_REVIEW_PENDING` (guard, not a validation rule, so pinned versions are covered). Test: T4 (review L-B).
   - L-C: `restoreVersion` refuses a stored version the draft shape cannot hold with `WORKFLOW_DRAFT_INVALID` "This version cannot be opened as a draft." (no draft is created). Test: T5 (review L-C).
-  - L-A: draft validation WARNING `STAGE_ACCEPTANCE_UNUSED` (path `stages.N.adminTasks`) "Team acceptance only applies to phases the customer submits, so it has no effect on this phase." when `review_submission` sits on a phase that is neither `submit_lock` nor `completesOn: "customer"`. Publish is not blocked. R14 (client_builder) shows "Acceptance" only for submit phases.
+  - L-A: draft validation WARNING `STAGE_ACCEPTANCE_UNUSED` (path `stages.N.adminTasks`) "Team acceptance only applies to phases the customer submits, so it has no effect on this phase." when `review_submission` sits on a phase that is neither `submit_lock` nor `completesOn: "customer"`. Publish is not blocked. R14 (client maintainer) shows "Acceptance" only for submit phases.
 
   Build note: the implementation is `customerExitBlocked(db, orderId, versionId, bound, fromStatus, toStatus)` over the pure `customerExitBlockReason` in stageModel.ts; the transition list filters per transition.
 
@@ -238,7 +238,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - stageModel.ts:76 `customerMayNext`: unchanged for `manual`.
 - R12c. Automatic acceptance must not stall (review L2). Workflow validation refuses a non-final `completesOn: "customer"` phase without `review_submission` unless a customer-allowed transition exists from the phase's last status to the next phase's statuses (`STAGE_AUTO_ACCEPT_NO_TRANSITION` "Automatic acceptance needs a status change the customer may make into the next phase."). On the final phase, the status waits for staff, as today ("otherwise the status waits for staff", stages.ts:565). Build note: the check runs from the phase's LAST status (the shared `stageAutoAcceptIssues` in shared/workflowStages.ts, used by both the published schema and the draft validation). As built: after an automatic accept the order moves by itself only when the customer has exactly one non-cancel choice that leaves the phase and it leads into the next phase (moves between the phase's own statuses do not count). With one terminal choice, or two or more choices, the phase stays accepted and the customer picks. With none, the status waits for staff. The final phase never moves by itself and progress stays at most 99 % until the status is terminal. `STAGE_AUTO_ACCEPT_NO_TRANSITION` is unchanged; no new publish rule.
   - After a team accept: one forward customer choice → a system move (status history actor `system`, reason `STAGE_REVIEW_ACCEPTED_CUSTOMER_STEP`; `order.stage.reviewed` names the staff member, `moved_by` `system`); two or more customer choices, or one terminal → the customer decides (`customer_decides` true); no customer choice → the first staff transition into the next phase (`STAGE_REVIEW_ACCEPTED`), else the status waits for staff. The server comments that named "Finish order" (stages.ts:108, 281) are reworded.
-- R12d. As built (assurance_builder, after the click-through pass):
+- R12d. As built (assurance maintainer, after the click-through pass):
   - An accept always stands. If a gate or requirement refuses the automatic move after a submit or team accept, the status stays, the audit records `moved_by` `none` with `move_refused` (the code), and the customer is offered the forward choice (`waitingOn` `status_action`). Only `ORDER_ACCEPTANCE_REQUIRED`, `AGREEMENT_REQUIRED`, `ORDER_GATES_UNAVAILABLE` and `REQUIREMENTS_UNMET` are absorbed; any other error fails the whole submit or review, which can be retried.
   - Request changes on a phase without a lock reopens it for the customer in one action; they see the note, change it and submit again. Request changes never unlocks a locked phase: an administrator reopens it (step-up and a reason). Until then the order is in the staff review queue marked "Administrator reopen needed", and the customer is told the team will reopen it. Phases set up with Submit and lock before this increment behave on Request changes exactly as before.
   - Attention is "Waiting on customer" when the customer has to act after an accept or a request for changes.
@@ -246,7 +246,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
 - R13. Audit:
   - `order.stage.submitted` and `order.stage.advanced` gain `completes_on` (enum manual|payment|customer) and `acceptance` (enum automatic|team).
   - The team's acceptance stays on the existing `review()` event.
-  - observability_builder adds the keys and vocabularies (F31).
+  - Observability maintainer adds the keys and vocabularies (F31).
 - R14. Editor:
   - The "Phase completes" select gains "When the customer submits".
   - When it is chosen, or progression is "submit_lock", the radio group "Acceptance" appears. It replaces the "Review customer submission" checkbox for that phase so there are never two controls for one setting.
@@ -334,7 +334,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - A file whose slug matches an existing document is reported in the preview and skipped unless the admin chooses "Add as a new draft version" for it, so a re-run is idempotent.
   - No zip, docx or pdf parsing on the server (Q3, L7). The browser converter's existing limits apply.
 - R25. Stamping (lead ruling LA2). A new per-document flag `policy_documents.stamp_accepted_copy` (boolean, default false).
-  - A copy is written when the flag is on OR when the document is the policy selected in `orders.agreement_gate` at acceptance time. The owner never has to find a switch for the MNDA. identity_builder may instead choose "default-on when selected, plus a one-time set for the current selection"; they state the choice in their commit and test it.
+  - A copy is written when the flag is on OR when the document is the policy selected in `orders.agreement_gate` at acceptance time. The owner never has to find a switch for the MNDA. Identity maintainer may instead choose "default-on when selected, plus a one-time set for the current selection"; they state the choice in their commit and test it.
   - The agreement-gate card shows "Stamped copies are on for this agreement." (S28).
   - The flag's hint (S29) says plainly which acceptances get copies (LA4).
   - Placeholders are NOT used. The stamp is never spliced into the policy text.
@@ -342,7 +342,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - `acceptPolicyInTx` (insert at policiesService.ts:703);
   - `acceptOnboardingInTx` (insert at 1321, the welcome wizard, which can also accept the MNDA, 1282).
 
-  The portable import (portableService.ts:698) is excluded. Both inserts are no-op upserts on (user, version, origin), so a copy is written only when a NEW acceptance row is created. A replay never makes a copy (see R27 for signing events and sequence numbers). If the copy cannot be written, the acceptance fails. The MNDA gate records account-level acceptances (identity_builder), so `order_policy_acceptances` is out of scope (L11).
+  The portable import (portableService.ts:698) is excluded. Both inserts are no-op upserts on (user, version, origin), so a copy is written only when a NEW acceptance row is created. A replay never makes a copy (see R27 for signing events and sequence numbers). If the copy cannot be written, the acceptance fails. The MNDA gate records account-level acceptances (identity maintainer), so `order_policy_acceptances` is out of scope (L11).
 
   The copy is canonical JSON with these fields:
   - `bodyText`, `contentFormat`, `title`, `versionLabel`;
@@ -367,7 +367,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - Both return the decrypted copy plus a SHA-256 computed at read time from the decrypted canonical JSON (shown as "Copy fingerprint"), are sent with `Cache-Control: no-store`, and are audited as `policy.accepted_copy.viewed` (`viewer_role`: customer|staff). The copy never goes into logs.
   - The client renders `bodyText` with `SafePolicyText` and the signature block (S21) at the end, as plain React text on separate labelled lines. Before acceptance, the same place shows S21a. "Print or save as PDF" calls `window.print()` with a print stylesheet; there is no server PDF. The block is which escapes it automatically. A name such as `**x**` or `[a](javascript:alert(1))` renders literally.
   - Acceptances from before increment 21 show the existing evidence only (S23).
-- R29. A new admin setting "Business time zone", `platform.business_time_zone`, registered by observability_builder (platform). identity_builder reads it when writing a copy.
+- R29. A new admin setting "Business time zone", `platform.business_time_zone`, registered by observability maintainer (platform). Identity maintainer reads it when writing a copy.
   - The value is an IANA name validated with `Intl`, default `UTC`.
   - Changing it needs step-up and is audited by the settings store.
   - The zone is snapshotted into each copy, so a later change never alters old copies.
@@ -392,7 +392,7 @@ Owners supplied these facts from their own areas. Line numbers are approximate (
   - `account_settings`, `billing`, `security`, `referrals`, `privacy`
 
   Each client `NavItem` with `area: "customer"` carries its key, and a test fails if a customer item has no key or a key has no item. `/notifications` stays hidden as today.
-- R34. A new setting `platform.presentation.customer_nav_hidden`, owned by observability_builder:
+- R34. A new setting `platform.presentation.customer_nav_hidden`, owned by observability maintainer:
   - Its value is an array of keys (Zod enum, unique), default `[]`, sensitivity public, exposed through `platform.bootstrap`, and written with `platform.settings.manage`.
   - The schema refuses the locked keys `orders`, `security` and `account_settings` (`NAV_ITEM_LOCKED`).
   - Sign-out (avatar menu) and policy prompts awaiting acceptance (blocking dialog and banner) are not menu items and are never affected.
@@ -465,14 +465,14 @@ Error messages (server, `DomainError`): `STAGE_CUSTOMER_COMPLETION_UNREACHABLE` 
 
 | Area | Owner |
 |---|---|
-| Contract; workflow/order server: R1 (server comments), R7 (`orders.start`, `customerOrderAction` derivation), R9–R13, R15–R17 | assurance_builder |
-| Files server R20–R23; policy server R24 (server), R25–R31 server | identity_builder |
-| All client UI: R1–R6, R8, R14, R18, R19, R22 UI, R24 UI, R28 UI, R31 (`/terms` rendering and fallback), R33 (client keys), R36 | client_builder |
-| `shared/customerNav.ts` and setting R33–R34, `platform.business_time_zone` registration R29, all audit/SIEM keys and catalogue entries (R7, R13, R15, R16, R23, R24, R28), live QA | observability_builder |
-| Draft PR, integration journeys, docs (F12 docs, ADMIN/CUSTOMER/STAFF guides), CI | delivery_builder |
-| Design review and code review | mfa_security_reviewer |
+| Contract; workflow/order server: R1 (server comments), R7 (`orders.start`, `customerOrderAction` derivation), R9–R13, R15–R17 | assurance maintainer |
+| Files server R20–R23; policy server R24 (server), R25–R31 server | identity maintainer |
+| All client UI: R1–R6, R8, R14, R18, R19, R22 UI, R24 UI, R28 UI, R31 (`/terms` rendering and fallback), R33 (client keys), R36 | client maintainer |
+| `shared/customerNav.ts` and setting R33–R34, `platform.business_time_zone` registration R29, all audit/SIEM keys and catalogue entries (R7, R13, R15, R16, R23, R24, R28), live QA | observability maintainer |
+| Draft PR, integration journeys, docs (F12 docs, ADMIN/CUSTOMER/STAFF guides), CI | delivery maintainer |
+| Design review and code review | security reviewer |
 
-Migrations: `0017_increment_21.sql`, plus `0018_increment_21_alert_source.sql` (lead, 3:53: the `compliance` ops alert source) and `0019_increment_21_copy_sequence.sql` (lead, 4:05 and 4:12: copy `sequence` and `method`, unique index swap). Originally ONE file was planned. Owners commit only their `schema.ts` edits. delivery_builder runs `pnpm db:generate --name increment_21` once both are pushed and checks it is additive only, and both owners review the SQL. Changes:
+Migrations: `0017_increment_21.sql`, plus `0018_increment_21_alert_source.sql` (lead, 3:53: the `compliance` ops alert source) and `0019_increment_21_copy_sequence.sql` (lead, 4:05 and 4:12: copy `sequence` and `method`, unique index swap). Originally ONE file was planned. Owners commit only their `schema.ts` edits. Delivery maintainer runs `pnpm db:generate --name increment_21` once both are pushed and checks it is additive only, and both owners review the SQL. Changes:
 - `orders.customer_started_at` (assurance)
 - `order_workflow_drafts.restored_from_version_id` (assurance)
 - `order_file_customer_versions`, `policy_accepted_copies`, `policy_documents.stamp_accepted_copy` (identity)
@@ -528,7 +528,7 @@ The workflow JSON needs no migration; it uses the enum value only.
 - T8: a repository test fails on "The ReadyPackets group" (any case) and on "Finish order" in shipped client strings.
 - T9: nav key coverage. The setting refuses locked and unknown keys. Hidden items vanish from sidebar, account menu and phone bar while their routes still render. Audit is present.
 - T10 (SIEM): `rfc5424.test.ts` and `formats.test.ts` pass with the new keys. No new key matches the PII patterns.
-- Integration journeys (delivery_builder):
+- Integration journeys (delivery maintainer):
   - Start order → submit the last phase with automatic acceptance → progress 100 where configured.
   - Restore and publish a workflow version.
   - Replace a document keeping the original visible.
@@ -547,9 +547,9 @@ The workflow JSON needs no migration; it uses the enum value only.
 - L9. Older acceptances have no stamped copy (R27).
 - L10. Only policies with `stamp_accepted_copy` on get a copy.
 - L12. Slot and task files cannot keep the original visible (R22).
-- L11. Per-order acknowledgements (`order_policy_acceptances`) get no stamped copy (LA4), because the MNDA gate records account-level acceptances. identity_builder confirms this with file:line before coding; if the gate can record only per order, the lead is told first. The flag hint S29 says so.
+- L11. Per-order acknowledgements (`order_policy_acceptances`) get no stamped copy (LA4), because the MNDA gate records account-level acceptances. Identity maintainer confirms this with file:line before coding; if the gate can record only per order, the lead is told first. The flag hint S29 says so.
 
-## 6a. Upgrade note (delivery_builder puts this at the top of the upgrade notes)
+## 6a. Upgrade note (delivery maintainer puts this at the top of the upgrade notes)
 
 - R12a changes behaviour for orders already in progress: a customer can no longer leave a phase with team review before the team accepts it. Cancel stays available.
 - R4b changes the button text for a single forward action on pinned versions too.

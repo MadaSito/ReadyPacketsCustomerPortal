@@ -23,6 +23,7 @@ import type { SsoConfigInput } from "./service.js";
 import { inflateRawSync } from "node:zlib";
 import { spUrls } from "./saml.js";
 import { buildSignedResponse, TEST_IDP } from "./samlTesting.js";
+import { factoryResetRuns } from "../../factoryReset/schema.js";
 
 const PW = "copper lantern drifts beyond quiet harbor";
 const TENANT = "11111111-2222-4333-8444-555555555555";
@@ -134,7 +135,7 @@ describe("Entra ID single sign-on (MySQL, fake IdP)", () => {
     db.db.select().from(userSessions).where(and(eq(userSessions.userId, userId), eq(userSessions.authMethod, "entra"), isNull(userSessions.revokedAt)));
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoConfiguration, ssoIdentities, ssoAuthRequests, ssoSamlCertificates, ssoRoleMappings } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoConfiguration, ssoIdentities, ssoAuthRequests, ssoSamlCertificates, ssoRoleMappings } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(async () => build());
@@ -304,6 +305,29 @@ describe("Entra ID single sign-on (MySQL, fake IdP)", () => {
       expect(await db.db.select().from(userSessions).where(eq(userSessions.userId, customer.id))).toHaveLength(before.length);
       const done = await (await signIn({ oid: sid })).finish();
       expect(done.purpose).toBe("sign_in");
+    });
+
+    it("Increment 25 (D10.3, L-K): refuses a staff Entra sign-in while a factory reset holds the gate, recorded as SSO_MAINTENANCE", async () => {
+      await configure();
+      const staff = await makeUser({ role: "staff", mfa: true });
+      const sid = oid();
+      await bind(staff.publicId, sid);
+      const t = new Date();
+      await db.db.insert(factoryResetRuns).values({
+        publicId: "01JZZZZZZZZZZZZZZZZZZZZZZQ", state: "running", activeSlot: 1, optionsJson: "{}", fingerprint: "0".repeat(64),
+        previewTokenHash: "0".repeat(64), actorUserId: staff.id, actorSessionId: "01JZZZZZZZZZZZZZZZZZZZZZZP", acknowledgementsJson: "{}",
+        confirmedAt: t, windowEndsAt: t, startDeadline: t, countsJson: "{}", notRemovedJson: "[]", evidenceState: "sent", evidenceJson: "{}",
+        manifestVersion: "0".repeat(32),
+      });
+      try {
+        const before = await db.db.select().from(userSessions).where(eq(userSessions.userId, staff.id));
+        await rejects((await signIn({ oid: sid })).finish(), "SSO_MAINTENANCE");
+        expect(await db.db.select().from(userSessions).where(eq(userSessions.userId, staff.id))).toHaveLength(before.length);
+        const [logged] = await db.pool.query("SELECT COUNT(*) AS n FROM identity_sign_in_events WHERE reason_code = 'FACTORY_RESET_IN_PROGRESS'");
+        expect(Number((logged as { n: number }[])[0]!.n)).toBe(1);
+      } finally {
+        await db.db.delete(factoryResetRuns);
+      }
     });
 
     it("refuses unlinked identities, deactivated accounts and pending local remediation", async () => {

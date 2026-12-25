@@ -500,7 +500,7 @@ See [Webhooks administration](../integrations/WEBHOOKS_ADMIN_GUIDE.md) and [Prod
 
 ## Alerts
 
-<!-- platform_engineer: from jobs_engineer's D6 handoff; acknowledge and resolve checked in the lead's QA of 2026-11-25. -->
+<!-- From jobs maintainer's D6 handoff; acknowledge and resolve checked in the lead's QA of 2026-11-25. -->
 
 Operational alerts collect failures that need a person ([ADR 0058](../adr/0058-outbound-webhooks-and-operational-alerts.md)). They come from:
 
@@ -522,7 +522,7 @@ Each failure raises one alert, not one per retry.
 
 ## Microsoft 365 file sync
 
-<!-- platform_engineer: from portable_ops_engineer's D12 handoff. Lead QA 2026-11-25: covered by peer-reported tests against mocked Graph only; no real SharePoint site. -->
+<!-- From portable ops maintainer's D12 handoff. Lead QA 2026-11-25: covered by peer-reported tests against mocked Graph only; no real SharePoint site. -->
 
 File sync copies order files from the portal to SharePoint, one way, phase by phase ([ADR 0061](../adr/0061-microsoft-365-file-sync.md)). The portal stays authoritative: nothing done in SharePoint changes the portal. Remote deletes and moves are never made, and files from before you switch sync on are not copied (no historical backfill).
 
@@ -555,7 +555,7 @@ From increment 18, files for new orders land under `customers/<customer ID>/orde
 
 ## Increment 18: order flow, decision message and customer-ID folders
 
-<!-- delivery_builder (increment 18). Checked against the code at 438cd069 (files 083356eb, daba7a3b, 5aa2372f; orders ea82a514, 71eecfd5; client 711e9d48, 407d17e8, 7914dfa0, 6a2f8cac). Folder details are in "Customer-ID folders (increment 18)" above (storage, 321fd4fa). -->
+<!-- delivery maintainer (increment 18). Checked against the code at 438cd069 (files 083356eb, daba7a3b, 5aa2372f; orders ea82a514, 71eecfd5; client 711e9d48, 407d17e8, 7914dfa0, 6a2f8cac). Folder details are in "Customer-ID folders (increment 18)" above (storage, 321fd4fa). -->
 
 ### Customers removing their own files
 
@@ -655,7 +655,7 @@ edge cases: [UPGRADE.md, Increment 19](../operations/UPGRADE.md#increment-19-no-
 
 ## Increment 21: order button, phase completion, restore, file versions and policies
 
-<!-- delivery_builder: strings checked against feat/increment-21-policies-order-flow (client/src/ui/phases/PhaseForm.tsx,
+<!-- Strings checked against feat/increment-21-policies-order-flow (client/src/ui/phases/PhaseForm.tsx,
 orders/pages/workflows/{fields,RestoreVersionButton}.tsx, files/FileUploadPanel.tsx, compliance/admin/*.tsx,
 server/modules/platform/settings.ts, shared/workflowStages.ts). Upgrade notes: ../operations/UPGRADE.md. -->
 
@@ -713,8 +713,8 @@ it on** and **When payment is confirmed**.
   Anything the customer still has to do first, such as accepting an acknowledgement on the status, is listed on
   their **Your decision is needed** screen under **Complete these items before continuing**; items only your team can
   finish show "Our team is finishing something before you can continue."
-- **Automatic acceptance needs a way on.** Publishing is refused with "Automatic acceptance needs a status change the
-  customer may make into the next phase." unless the customer may change the status from the phase's last status into
+- **Automatic acceptance needs a way on.** Publishing is refused with "Phase 2 (Review): Automatic acceptance needs a
+  status change the customer may make into the next phase." (with that phase's number and label) unless the customer may change the status from the phase's last status into
   the next phase.
 - **Last phase.** The final phase never moves on by itself. The order waits for your team to close it, unless the
   customer may complete it themselves; then they see **Your decision is needed** with that choice and "This completes
@@ -843,6 +843,115 @@ choose **Save customer menu** to show it again. The dashboard keeps its **Messag
 (**Open messages**) either way. To turn a feature off
 for real, use its feature switch.
 
+## Increment 26: workflow clean-up, cloning, phase questions and folder switches
+
+<!-- Strings checked against feat/increment-26-workflow-cleanup at ea765c73
+(client/src/features/orders/pages/workflows/{WorkflowDesignerPage,RemoveStatusDialog,CloneWorkflowDialog,
+RestoreVersionButton,WorkflowVersionsPage}.tsx, AdminWorkflowsPage.tsx, client/src/ui/phases/{PhaseForm,
+PhaseQuestionsSection}.tsx, client/src/features/storage/phaseSlots.tsx, client/src/features/orders/stages/
+{PhaseWizard,PhaseConsoleWork}.tsx; server/modules/orders/{workflows,questions,statusCatalog,workflowTransfer}.ts)
+and docs/engineering/INCREMENT_26_CONTRACT.md (r2.5). Upgrade notes: ../operations/UPGRADE.md. -->
+
+What changes on upgrade is in
+[UPGRADE.md, Increment 26](../operations/UPGRADE.md#increment-26-migration-0022).
+
+### Removing a status from a draft
+
+You can remove a status from an open draft in one step. Published versions and existing orders are never changed.
+Three places open the same confirmation, **Remove status "…"?**:
+
+- the remove button on the status in the **Statuses** step;
+- **Remove status** in the canvas properties panel, or the Delete key on a selected status;
+- **Remove from workflow** in the **Statuses not used in any phase** card on the **Phases** tab (shown only when a
+  status belongs to no phase).
+
+The dialog lists every place the status is used: transitions, phases it belongs to, phase completion actions and
+policy acceptance gates (named with their policy). When it is used, choose one:
+
+- **Remap references to another status**: moves those references to the status you pick. Only statuses that keep the
+  draft valid are offered. If the removed status was the Start status, the one you pick becomes the Start status; a
+  final or canceled status cannot become the Start status.
+- **Remove all references**: deletes those transitions and gates and takes the status out of its phase. This choice is
+  not offered when the status is the only Start status or the only status of a phase.
+
+A status that is not used anywhere is removed after a plain confirmation. The draft is then saved as usual, and any
+problem the server finds is shown as it reports it.
+
+On **Order statuses**, when **Retire** is blocked by open drafts, the names of up to 20 of those drafts now link
+to them. You see the links only with the `workflows.manage` capability; other roles keep the count.
+
+### Larger acceptance controls
+
+In the phase editor, the acknowledgement message box is taller (6 lines, and you can drag it taller). The
+**Acceptance** choice spans the full width, and each option (**A team member accepts it**, **Accepted automatically
+when submitted**) is a whole-row target with a short description. Every checkbox and choice in the phase editor is
+at least 44 px tall.
+
+### Cloning workflows, drafts and versions
+
+**Clone** makes a new, separate workflow as an unpublished draft. It is never set as the default and never
+published by itself.
+
+- **Workflows** list: **Clone** on each published workflow (pick the version when it has more than one) and on each
+  open draft.
+- **Versions** list and version page: **Clone as new workflow** on every version, including the current one.
+
+The dialog suggests the source name followed by "(copy)", for example "Standard onboarding (copy)", and a matching
+workflow key; you can change both. On success the new draft opens.
+
+**Restore this version** is different: it makes a new draft of the same workflow, copied from that version, and
+publishes nothing. It is not offered on the current version.
+
+### Phase questions
+
+In the phase editor, **Questions for this phase** holds up to 20 questions that are added to each order when the
+phase becomes current. Example: "Which date suits you for the walk-through?".
+
+- **Add question** adds a row and turns on **Answer questions** for the phase. While questions remain, the server
+  refuses to save the phase with **Answer questions** off.
+- Each question has a prompt in plain text (1 to 2,000 characters, with a counter; markup is refused), **Require an answer**, move up, move
+  down and remove buttons. Its key is made for you, never changes when you edit the prompt, and is shown under
+  **Advanced**.
+- **Require an answer** stops the customer from submitting the phase until they answer. Staff can still move the
+  order on.
+
+How the questions reach orders:
+
+- They are added once, when the phase becomes current on an order (on creation, import, a transition, a review that
+  asks for changes, or a reopen), and only while the phase is open. Completed, canceled and locked phases receive
+  nothing.
+- Each question is added only once per order and phase. A question your team withdrew is not added again on reopen.
+- Adding them sends no e-mail or notification of its own; the customer gets only the usual transition notice, if any.
+- Orders keep the workflow version they started on, so editing the questions affects only orders on later versions.
+- Your team can still ask up to 40 questions of its own on each phase, so a phase can show up to 60.
+- Staff see **Workflow** next to questions the workflow added. Customers never see who asked.
+
+Prompts are stored as written in the workflow. On an order they are stored encrypted, like other questions.
+
+### Customer "Upload a response" button
+
+When a phase lets the customer upload documents, **Your decision is needed** and **Changes requested** (on an open
+or reopened phase) show **Upload a response**. It opens the phase's own upload panel, with the same file rules and
+policy checks, and the file appears in the phase's file list straight away. The server decides when the button is
+shown: the customer has write access, the order is not canceled, and the phase is the current one, open and not
+locked. Your team keeps using the upload panel in the order console.
+
+### Folder switches on a phase
+
+On the phase's file settings, next to **Document folder** and **Audio folder**, are the switches **Create the
+Document folder for each order** and **Create the Audio folder for each order**. Both are on by default.
+
+- When a switch is off, that folder is not created when the order is saved. It is created the first time a file goes
+  there.
+- Turning a switch off never deletes folders on existing orders.
+- The order's root folder is always created, and the **Default folders** in Storage still apply to the customer and
+  order root folders.
+
+### Workflow files (format 6)
+
+A workflow that uses phase questions, or turns a folder switch off, exports as format version 6; others keep their
+earlier version. See [Workflow export and import](WORKFLOW_TRANSFER.md#limits).
+
 ## Increment 07.1: ordering for customers and the portal switch
 
 These changes are mostly in the web app. Server permissions are unchanged. Background is in the [session log of 2026-11-25](../session-logs/2026-11-25-session-01.md).
@@ -921,7 +1030,7 @@ On builds before 07.1, reloading or bookmarking a template editor whose key has 
 
 ## E-mail branding
 
-<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. Page labels from recovery_ops_engineer (27d2390, 8938525, 1f67536, ae295f3, b275b3e, bf6d054, 43df9c2, 51aa767), read against EmailBrandingPage.tsx; layout from ui_foundation_engineer (fa99049); audit from audit_engineer (ae39969). -->
+<!-- From INCREMENT_14_CONTRACT.md with A1–A7; code frozen at 51aa767. Page labels from recovery ops maintainer (27d2390, 8938525, 1f67536, ae295f3, b275b3e, bf6d054, 43df9c2, 51aa767), read against EmailBrandingPage.tsx; layout from UI foundation maintainer (fa99049); audit from audit maintainer (ae39969). -->
 
 Every e-mail the portal sends uses the same company-branded layout: the ReadyPackets logo in a header band, the message in a white card, buttons in the accent colour, and a footer with the company name. This covers every message: sign-up and password e-mails, order and invoice notices, receipts, policy notices, automation e-mails, template tests and the connection tests on **E-mail delivery**. You do not have to edit any template, and subjects do not change.
 
@@ -1015,7 +1124,7 @@ Check your messages after setting up branding with the go-live rows `EML-01` onw
 
 ## Welcome wizard
 
-<!-- platform_engineer, increment 12. Labels confirmed by compliance (2649b64, cc94238), identity (1f2e539), ui_foundation (d6b8058, eb80049), recovery_ops (a954756), engagement (7db6081, 8c67be0, d3aec7f), integrations (7f5eb3f, 2acbdc1). -->
+<!-- platform maintainer, increment 12. -->
 
 The welcome wizard is a short series of screens that customers go through the first time they sign in, before they reach the portal. You build it yourself, starting from a blank canvas. It can show information slides, set up two-step verification (MFA), ask customers to accept your policies, such as the terms of service or refund policy, or an acceptance you write yourself, and run actions from the automation centre in the background. You can also choose to end the customer's session if they decline a policy.
 
@@ -1194,7 +1303,7 @@ A customer who closes the browser without choosing stays held at the wizard. The
 
 ## Default order folders
 
-<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
+<!-- From INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
 
 You can choose a set of folders, with subfolders, that ReadyPackets creates in SharePoint or OneDrive for every order. For example, you can give each order a `Stage One` folder with `Notes`, `Drafts`, `Final` and `Review` inside it. These default folders are created alongside the folders your workflows already create for each phase.
 
@@ -1319,7 +1428,7 @@ This feature was tested against a local stand-in for Microsoft Graph only. It ha
 
 ## Order folders in Microsoft 365
 
-<!-- platform_engineer, increment 11. Job, audit, alert and reason codes from portable_ops_engineer (744eb1c, bcfd4ec); screen labels from ui_foundation_engineer (0a434d5, fb2a689); orders rules from orders_engineer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
+<!-- platform maintainer, increment 11. Job, audit, alert and reason codes from portable ops maintainer (744eb1c, bcfd4ec); screen labels from UI foundation maintainer (0a434d5, fb2a689); orders rules from orders maintainer (9bd24b0, 36c24ef). Tested against a local fake Microsoft Graph only; not verified against a real Microsoft 365 tenant. -->
 
 When an order is synced to SharePoint or OneDrive, ReadyPackets now creates that order's folders ahead of its files. The folders are the ones set in the order's workflow, and any that are missing are created. Before increment 11, a folder appeared only when the first file was copied into it. So an order could show a single sub-folder, `unphased`, and nothing for its phases.
 
@@ -1461,7 +1570,7 @@ audit event is listed for SIEM rules in the same place.
 - **Lasting errors** set the state to failed or blocked with a reason code, and raise one alert on `/admin/alerts` (source `file_sync`): "Microsoft 365 order folders could not be created". The alert clears when the folders are created.
 - **Audit centre.** Each attempt is recorded under the category **integration** as `storage.order_folders.attempted`, `completed` or `failed`. A request from the button is recorded as `storage.order_folders.requested`. These entries hold only IDs, counts and reason codes.
 
-<!-- Reason codes and states confirmed by portable_ops_engineer. -->
+<!-- Reason codes and states confirmed by portable ops maintainer. -->
 
 `PROVIDER_RETRY` is shown while the state is still pending. `PROVIDER_FAILED` means failed. The other four codes mean blocked: something in the portal has to change first.
 
@@ -1479,7 +1588,7 @@ This feature was tested against a local stand-in for Microsoft Graph only. It ha
 
 ## Increment 10: status colours and policy acknowledgement on a phase (draft)
 
-<!-- DRAFT by platform_engineer. Labels confirmed by recovery_ops (e6e376f, 2edbe16), ui_foundation (10c29e8, 3d5e4f3), engagement (4496e6a), identity (4530aba), audit (c4259c7, 86b0939, 2619e21, 9453719). compliance (c6b6bca); orders labels read from the landed source. -->
+<!-- DRAFT by platform maintainer. -->
 
 ### Status colours
 
@@ -1574,7 +1683,7 @@ If the policy were updated to version 4 before Zeus submitted, his submission wo
 
 ## Increment 09: Trash centre (draft)
 
-<!-- DRAFT by platform_engineer from INCREMENT_09_CONTRACT.md D2. Settings, states and job name confirmed by recovery_ops_engineer; storage copies by files_engineer. PENDING-OWNER audit_engineer, orders_engineer, identity_engineer: screen labels. -->
+<!-- DRAFT by platform maintainer from INCREMENT_09_CONTRACT.md D2. Settings, states and job name confirmed by recovery ops maintainer; storage copies by files maintainer. PENDING-OWNER audit maintainer, orders maintainer, identity maintainer: screen labels. -->
 
 The Trash centre is at **Administration → Trash** (`/admin/trash`). It has an **Orders** tab and a **Customers** tab. Only administrators can use it:
 
@@ -1943,7 +2052,7 @@ Open **Storage → Copy log** (`/admin/storage/copies`) as an administrator. The
 
 ## Where to switch things on
 
-<!-- platform_engineer: paths checked against the client route definitions on feat/increment-07. -->
+<!-- Paths checked against the client route definitions on feat/increment-07. -->
 
 Each feature's switch is on the page where you use it and in **Platform → Settings** (`/admin/settings`). Every switch needs step-up and is audited. Turning a feature off breaks nothing; existing records stay.
 
@@ -2033,7 +2142,7 @@ short-lived and checked again when the action is applied. If you cancel, nothing
 
 ### Customer IDs (increment 16)
 
-<!-- platform_engineer: Labels from 9349c52 (ui_foundation_engineer); rules from 7f0c9f9 and e708de4 (identity_engineer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
+<!-- Labels from 9349c52 (UI foundation maintainer); rules from 7f0c9f9 and e708de4 (identity maintainer). PENDING: storage, invoice, webhook, API, log-masking and deletion details until those owners' commits exist. -->
 
 **The standard format.** A new customer gets a customer ID built like this:
 
@@ -2095,7 +2204,7 @@ What is converted and what is not:
 This applies to **Change customer ID** and to **Convert all customers at once**. Nothing is moved or renamed outside the portal.
 
 - **Existing orders keep the old ID for their files.** An order keeps using the customer ID it recorded (see the next point). A new upload, **Copy now**, a retried copy and live files for that order all go to the order's existing SharePoint or OneDrive folder, named with the old ID. Orders created after the change use the new ID.
-<!-- platform_engineer: anchor from d3c587f, a790b7e, 31a7a28; storage and files resolve through it from d9180f8 (not yet reviewed). -->
+<!-- Anchor from d3c587f, a790b7e, 31a7a28; storage and files resolve through it from d9180f8 (not yet reviewed). -->
 - **Each order remembers its customer ID.** From increment 16, an order records which customer ID applied when it was created, or when it was moved to another customer with **Reassign customer**; a moved order then uses the new customer's ID as it was at the move. Folder names, uploads, **Copy now**, retries and live files all use that recorded ID. Orders created before this release follow the date rule: the customer ID the customer had at the moment the order was created. An addition to an existing project uses the same customer ID as the project's first order. In the rare case where an older order's history is ambiguous, adding packets to it is refused with "Packets can no longer be added to this project." (`ADD_ON_TARGET_UNAVAILABLE`), rather than risk a second folder. If an order's record of its customer ID cannot be confirmed, or its customer is missing or permanently deleted, the portal builds no folder path for it: its folder list is empty, live files show as unavailable, and **Copy now** and **Retry** are refused. The order's pages and lists still open. One error is logged with the order's public ID and the correlation ID, and no name (`ORDER_REF_ANCHOR_INVALID`).
 - **Order numbers don't change.** Issued order numbers keep the 4 characters they were built from. New orders use the last 4 characters of the new ID.
 - **Issued invoices and receipts keep the old ID.** They show the customer ID they were issued with. Draft invoices, the policy acceptance log and its CSV show the current ID.
@@ -2158,7 +2267,7 @@ All of these are audited. You never see a user's existing password or codes.
 
 ## Sign-in verification
 
-<!-- delivery_builder (increment 17): written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity settings (MFA_DEFAULT_METHOD_CUSTOMER), jobs/mail.ts readiness, mailTemplates lockedTemplate and the client pages on feat/increment-17-email-mfa. -->
+<!-- delivery maintainer (increment 17): written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity settings (MFA_DEFAULT_METHOD_CUSTOMER), jobs/mail.ts readiness, mailTemplates lockedTemplate and the client pages on feat/increment-17-email-mfa. -->
 
 **Available from increment 17.** Every account still needs a second step after the password. Each account has one of
 three **verification methods**:
@@ -2204,7 +2313,7 @@ To give that person administrator rights, create a new account for them.
 
 ### Default for new customers and customer self-service
 
-<!-- delivery_builder (increment 23): labels from client/src/features/platform/pages/SignInVerificationPage.tsx, client/src/lib/mfaMethod.ts, client/src/features/assurance/components/SignInVerificationCard.tsx, client/src/features/auth/pages/MfaChoicePage.tsx and CredentialsTab.tsx; rules from server/modules/identity/mfaMethod.ts, server/modules/assurance/factors.ts and methodChange.ts on feat/increment-23-mfa-self-choice, and docs/engineering/INCREMENT_23_CONTRACT.md. -->
+<!-- delivery maintainer (increment 23): labels from client/src/features/platform/pages/SignInVerificationPage.tsx, client/src/lib/mfaMethod.ts, client/src/features/assurance/components/SignInVerificationCard.tsx, client/src/features/auth/pages/MfaChoicePage.tsx and CredentialsTab.tsx; rules from server/modules/identity/mfaMethod.ts, server/modules/assurance/factors.ts and methodChange.ts on feat/increment-23-mfa-self-choice, and docs/engineering/INCREMENT_23_CONTRACT.md. -->
 
 **Settings** → **Sign-in verification** (`/admin/settings/sign-in-verification`). Administrators only. Saving needs a
 fresh strong step-up (authenticator app or passkey). Each changed setting writes its own audit event. These settings are not in
@@ -2824,6 +2933,37 @@ Payment receipts, policy update notices and policy enforcement warnings are edit
 
 - **Sent** means the mail provider accepted the message. It does not mean the message was delivered or that the policy was accepted.
 - **Failed** includes messages whose outcome was not confirmed or is unknown. A failure never triggers an automatic resend.
+
+## Factory reset: notices and mail afterwards
+
+A factory reset ends by queueing a "finished" notice for every administrator. Notices stay in the mail queue for
+72 hours.
+
+- Notices are sent only once worker maintenance is off and mail is set up. Set up mail first, then turn maintenance
+  off. If maintenance goes off before mail works, the notice is tried, ends "held" (`MAIL_NOT_CONFIGURED`) and is not
+  retried by itself. Resend it from the mail log within the 72 hours.
+- The "reset configuration" option also clears the mail settings (SMTP, Microsoft Graph, sender and routing). After
+  such a reset, completion notices cannot be sent until mail is set up again. The preview says so before you confirm.
+- Expired reset notices. If a confirmed reset passes its start deadline while worker maintenance is on, the portal
+  expires it automatically and sends the expiry notice e-mail directly to administrators. Sealing and the SIEM copy of
+  the expired audit row (`platform.factory_reset.expired`) go through the job queue and follow when worker maintenance
+  ends; if the direct e-mail also fails, the expiry is recorded only on this server until then.
+- Backups. Without the "delete local backup archives" option, the backup archives on this server are kept and still
+  contain the erased customers and orders. Restoring one, or running a restore drill from one, brings that data back:
+  into a scratch database for a drill, into the live database for a real restore. With the option, the archive files of
+  every backup the portal lists on this server are deleted, for every trigger, including pre-upgrade backups. Their rows
+  stay in the backup list, marked purged, and backup history, legal holds, restore-drill and verification records and
+  the records of off-server copies are kept. The option is refused while any backup legal hold is in force.
+  Restore-drill scratch databases are dropped when each drill ends, not by the reset. In both cases off-server copies (remote backup copies and any copies you made yourself) are
+  never touched by the reset. You, the owner, must deal with them separately. The preview says this next to the option
+  before you confirm, and the report records which choice was made.
+- A backup that starts while a reset is being confirmed is refused and its record is marked failed in the same step,
+  so it never blocks a later confirm as "running".
+- If confirm is blocked by "A backup is being written" and no backup is really running (for example a record left
+  "running" by a crash, or by a refused backup from before this release), the block clears itself; you do not need
+  the host script. A record whose backup job has stopped, or whose job lease has lapsed, stops counting at once. A
+  record with no job (a backup started directly) stops counting 6 hours after it was last updated. The readiness
+  check names such records as abandoned, and confirm marks them as unknown.
 
 ## Installing as an app (PWA)
 

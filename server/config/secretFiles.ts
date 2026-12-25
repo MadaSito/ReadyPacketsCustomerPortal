@@ -1,5 +1,5 @@
 /**
- * Secret-file loading for `<NAME>_FILE` variables. Owner: platform engineer.
+ * Secret-file loading for `<NAME>_FILE` variables. Owner: platform maintainer.
  *
  * Secret files are DATA: read as UTF-8 text, trimmed, never sourced or executed. A file is accepted only if
  * it is a regular file (after resolving symlinks), at most 64 KiB, owned by the service user or root, not

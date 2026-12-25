@@ -54,7 +54,7 @@ async function anchorOf(publicId: string) {
   return row!;
 }
 
-/** The customer ID storage will use for this order (the resolver integrations_engineer wires into storage). */
+/** The customer ID storage will use for this order (the resolver integrations maintainer wires into storage). */
 async function folderRef(publicId: string) {
   const ref = await mod.getOrderRefByPublicId(publicId);
   return identity.customerRefForOrder(ref!.ownerUserId, { refHistoryId: ref!.ownerRefHistoryId ?? null, createdAt: ref!.createdAt });

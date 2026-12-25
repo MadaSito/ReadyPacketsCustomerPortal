@@ -1,6 +1,6 @@
 # Referrals Module — Public Contract (`server/modules/referrals`)
 
-Owner: `siem_engineer` (Increment 04, Package G)
+Owner: SIEM maintainer (Increment 04, Package G)
 
 ## 1. Purpose & Default State
 
@@ -15,7 +15,7 @@ Implements Decision 8 (Customer Referrals):
 
 ---
 
-## 2. Container & Router Mount Exports (for `/root`)
+## 2. Container & Router Mount Exports (for the lead)
 
 - **Server module (`server/modules/referrals/index.ts`)**:
   - `export interface ReferralsModule extends ModuleLifecycle { ... }`

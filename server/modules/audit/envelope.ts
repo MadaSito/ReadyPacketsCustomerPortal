@@ -1,6 +1,6 @@
 /**
  * Canonical versioned audit event envelope (architecture §8.2) + strict input validation.
- * Owner: audit engineer.
+ * Owner: audit maintainer.
  *
  * The envelope is the ONE shape stored, queried, chained, exported and projected for SIEM.
  * Field names are snake_case and aligned with the OpenTelemetry Logs Data Model where applicable.
@@ -18,6 +18,7 @@ import {
   type SafeAttributeValue,
   type Severity,
 } from "../../core/types.js";
+import { BACKUPS_OUTCOMES } from "../../../shared/factoryResetOutcomes.js";
 import { isSensitiveCodeValue, SENSITIVE_KEY, scanValue } from "../../observability/redact.js";
 import { OTEL_SEVERITY_NUMBER } from "../../observability/logger.js";
 
@@ -164,8 +165,9 @@ export function sanitiseAttribute(key: string, value: unknown): SafeAttributeVal
     // secret material; any other value type — including a digest of personal data (`email_hash`) — is dropped.
     return typeof value === "boolean" ? value : undefined;
   }
-  // Evidence digests: SHA-256 hex under `*_sha256` or `*_hash` keys (`content_hash`, `schema_hash`). 64 hex chars would
-  // otherwise trip the long-token scan below; anything else under such a key goes through the normal string rules.
+  // Evidence digests: SHA-256 hex under `digest`, `*_sha256` or `*_hash` keys (`content_hash`, `schema_hash`).
+  // 64 hex chars would otherwise trip the long-token scan below; `digest` accepts only 64-char lowercase hex.
+  if (key === "digest") return typeof value === "string" && SHA256_HEX.test(value) ? value : undefined;
   if (typeof value === "string" && DIGEST_KEY.test(key) && SHA256_HEX.test(value)) return value;
   if (value === null || typeof value === "boolean") return value;
   if (typeof value === "number") {
@@ -399,8 +401,8 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "to_state", "to_status", "event_type", "derived_invoice_status", "port", "version", "version_number",
   "revision_number", "workflow_version", "keep_last_count", "max_age_days", "tolerance_seconds", "setting_key", "flag",
   "kind", "template", "bucket", "dimension", "mode_from", "mode_to",
-  // Integrity custody: checkpoint position and head link, export digest (hashes, not secrets).
-  "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256",
+  // Integrity custody: checkpoint position and head link, export/package digest (hashes, not secrets).
+  "checkpoint_seq", "checkpoint_reason", "head_link_hmac_sha256", "export_sha256", "digest",
   // Increment 17: per-user MFA verification method & factor transitions (fixed enums and counts only; never codes).
   "factor", "previous_method", "from_method", "to_method", "sessions_revoked",
   // Increment 18: customer file removal (fixed enums & phase key only; never file names, paths or addresses).
@@ -410,11 +412,17 @@ export const EXTERNAL_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   // Increment 20: interrupted housekeeping jobs & schedule attention (closed enums + numeric counters; R10/R10a/R12).
   "job_type", "schedule_key", "original_reason", "slot_epoch_s", "attempt", "superseded_count", "streak_length",
   // Increment 21: order start format, phase completion/acceptance rules, workflow restore, customer file version, accepted policy copy view, stamped copy toggle.
-  "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "existing_workflow", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
+  "workflow_format", "completes_on", "acceptance", "restored_from_version_number", "acknowledged_disabled_gates", "acknowledged_disabled_gates_truncated", "existing_workflow", "source_version_public_id", "source_draft_public_id", "workflow_version_number", "from_version", "to_version", "viewer_role", "copy_sequence", "stamp_accepted_copy",
   // Increment 23: customer MFA method self-choice and admin customer-method policy settings (closed enums & booleans only; never codes or addresses).
   "source", "from_methods", "to_methods", "from_enabled", "to_enabled",
   // Increment 24: portable selection/export and configuration transfer v2 (closed enums, sorted token lists & booleans only; never query text, id lists, file names or secret values).
   "query_kind", "filter_keys", "selection_kind", "exceeded_limit", "format_version", "categories", "within_limits", "access_critical_confirmed",
+  // Increment 25: factory reset stages, options, and evidence channels (closed enums & booleans only; run_public_id withheld).
+  "stage", "evidence_channel", "evidence_independent", "option_staff", "option_backups", "option_configuration", "reason_code",
+  // Increment 25 (D12): the effective backups outcome on completion (closed enum; never the stored request alone).
+  "backups_outcome",
+  // Increment 25 (LD-25-14 / L-25bx): multi-part safe_counts markers and preview/confirm inventory SHA-256 digest.
+  "part_index", "part_total", "inventory_sha256",
 ]);
 
 export interface TokenListVocabulary {
@@ -495,6 +503,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "protection.signin_bans.cleanup",
     "orders.increment07.startup",
     "backup.remote_copy.sweep",
+    "platform.factory_reset.expiry_sweep",
   ]),
   schedule_key: new Set([
     "audit.chain.seal",
@@ -507,6 +516,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "protection.signin_bans.cleanup",
     "orders.increment07.startup",
     "backup.scheduled.remote_sweep",
+    "factory_reset.expiry.sweep",
   ]),
   original_reason: new Set([
     "JOB_WORKER_STOPPED",
@@ -523,6 +533,7 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
   to_methods: MFA_METHOD_SET_VOCAB,
   query_kind: new Set(["none", "email", "reference", "name"]),
   selection_kind: new Set(["all", "customers", "orders", "records"]),
+  intake_gate: new Set(["no_intake_phase"]),
   exceeded_limit: new Set([
     "roots_customers",
     "roots_orders",
@@ -532,6 +543,29 @@ export const EXTERNAL_ENUM_VOCABULARIES: Readonly<Record<string, ReadonlySet<str
     "total_bytes",
   ]),
   format_version: new Set(["1", "2"]),
+  // Increment 25: factory reset closed vocabularies (D7 / Frozen API).
+  stage: new Set([
+    "revoke_sessions",
+    "external_records_report",
+    "orders",
+    "files",
+    "messages",
+    "billing_and_policies",
+    "commerce_and_community",
+    "portable_and_trash",
+    "customer_ids",
+    "accounts",
+    "jobs_and_mail",
+    "backups",
+    "configuration",
+    "objects_sweep",
+    "verify",
+    "report",
+  ]),
+  evidence_channel: new Set(["mail", "siem"]),
+  // Increment 25 (D12): factoryReset/runner.ts BACKUPS_OUTCOMES.
+  // Increment 25 (L-25af): the one closed set of shared/factoryResetOutcomes.ts.
+  backups_outcome: new Set<string>(BACKUPS_OUTCOMES),
 };
 
 export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent {
@@ -546,6 +580,12 @@ export function projectForExternal(envelope: AuditEnvelope): ExternalAuditEvent 
       else withheld += 1;
     } else if (tokenListVocab) {
       if (typeof value === "string" && isValidSortedTokenList(value, tokenListVocab)) attributes[key] = value;
+      else withheld += 1;
+    } else if (key === "digest" || key === "inventory_sha256") {
+      if (typeof value === "string" && SHA256_HEX.test(value)) attributes[key] = value;
+      else withheld += 1;
+    } else if (key === "part_index" || key === "part_total") {
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) attributes[key] = value;
       else withheld += 1;
     } else if (typeof value === "boolean" || value === null || EXTERNAL_ATTRIBUTE_KEYS.has(key)) {
       attributes[key] = value;

@@ -1,6 +1,6 @@
 # `client/src/features/mail` — Public Contract & Routes
 
-Owners: `siem_engineer` (Increment 03, Package E) and `recovery_ops_engineer` (Increment 14, D6 `/admin/email-branding`).
+Owners: SIEM maintainer (Increment 03, Package E) and recovery ops maintainer (Increment 14, D6 `/admin/email-branding`).
 
 ## Exported Feature Surface (`client/src/features/mail/routes.tsx`)
 

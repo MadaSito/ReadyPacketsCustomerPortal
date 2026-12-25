@@ -1,7 +1,7 @@
 /**
  * Payments module — Increment 04, Package K (`server/modules/payments`).
- * Owner: compliance_engineer (core service, Stripe adapter, raw HTTP, router, schema);
- *        files_engineer (Square adapter & `/admin/payments` UI).
+ * Owner: compliance maintainer (core service, Stripe adapter, raw HTTP, router, schema);
+ *        files maintainer (Square adapter & `/admin/payments` UI).
  */
 import "./settings.js";
 import type { ModuleDeps } from "../../container.js";

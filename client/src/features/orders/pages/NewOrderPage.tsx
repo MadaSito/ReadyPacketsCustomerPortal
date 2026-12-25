@@ -1,5 +1,5 @@
 /**
- * Customer order wizard (/orders/new): choose items → details → review. Owner: orders_engineer.
+ * Customer order wizard (/orders/new): choose items → details → review. Owner: orders maintainer.
  * Packet catalogs (increment 02) use the packet picker from ./customer/packets; any other groups keep the
  * quantity list. Every amount shown comes from the server quote (`orders.quote`); the client never prices.
  * Increment 08 (D3): `/orders/new?addTo=<orderPublicId>` adds packets to that order's project. The project name is
@@ -13,7 +13,7 @@ import { AgreementDialog, parseAgreementRequiredDetails, type AgreementRequiredD
 import { useFeatureEnabled } from "@/lib/features";
 import { errorMessage, safeError, useTRPC, useTRPCClient } from "@/lib/trpc";
 import { StaffOrderHandoff, useIsStaffViewer } from "@/app/portal";
-// Increment 05 (C3): shared discount code field, imported here by /root's direction (audit_engineer owns it).
+// Increment 05 (C3): shared discount code field, imported here by the lead's direction (audit maintainer owns it).
 import { PromoCodeField } from "@/features/promotions/PromoCodeField";
 import { Breadcrumbs, Button, Callout, Card, EmptyState, ErrorState, Field, Input, KeyValueList, Money, PageHeader, Skeleton, Textarea, useToast } from "@/ui";
 import { isPacketCatalog, nonPacketGroups, PacketPicker, packetItems, PacketSummary, useOrderQuote } from "../customer/packets";

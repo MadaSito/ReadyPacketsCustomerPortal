@@ -1,5 +1,5 @@
 /**
- * Integrations module — Drizzle MySQL tables. Owner: integrations module engineer.
+ * Integrations module — Drizzle MySQL tables. Owner: integrations module maintainer.
  *
  * Tables:
  *  - `integration_egress_allowlist`       : Explicit admin-approved egress destinations (step-up + audited).

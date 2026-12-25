@@ -1,4 +1,4 @@
-/** tRPC context factory used by the HTTP pipeline. Owner: integrator (/root). */
+/** tRPC context factory used by the HTTP pipeline. Owner: integrator (the lead). */
 import type { Request } from "express";
 import type { Services } from "../container.js";
 import { getHttpState } from "../http/requestState.js";

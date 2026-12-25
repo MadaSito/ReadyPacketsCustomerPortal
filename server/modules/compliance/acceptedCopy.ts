@@ -1,6 +1,6 @@
 /**
  * Increment 21 (R25-R28): stamped accepted policy copies.
- * Owner: identity_builder.
+ * Owner: identity maintainer.
  *
  * - R25: a copy is written when the document has `stampAcceptedCopy` on OR the document is the policy selected in
  *   `orders.agreement_gate` (enabled) at acceptance time. The stamp is never spliced into the policy text.

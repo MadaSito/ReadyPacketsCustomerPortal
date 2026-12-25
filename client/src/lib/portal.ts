@@ -1,5 +1,5 @@
 /**
- * Portal choice for staff and administrators (increment 07.1, D1/D2). Owner: UI foundation engineer.
+ * Portal choice for staff and administrators (increment 07.1, D1/D2). Owner: UI foundation maintainer.
  *
  * Staff and admins may open customer routes, but they do not own orders or carts (the server refuses with
  * CUSTOMER_ROLE_REQUIRED). A signed-in staff/admin who opens "/" is sent to /admin, unless they chose the
@@ -14,7 +14,7 @@ let memory = false;
 
 function storage(): Storage | null {
   try {
-    // eslint-disable-next-line no-restricted-properties -- approved by /root (increment 07.1 D2): one tab-scoped flag "customer portal chosen"; no identifiers, profile data or credentials. Cleared on switch back and on sign-out.
+    // eslint-disable-next-line no-restricted-properties -- approved by the lead (increment 07.1 D2): one tab-scoped flag "customer portal chosen"; no identifiers, profile data or credentials. Cleared on switch back and on sign-out.
     return typeof window === "undefined" ? null : window.sessionStorage;
   } catch {
     return null;

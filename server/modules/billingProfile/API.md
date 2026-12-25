@@ -1,6 +1,6 @@
 # Billing Profile Module (`server/modules/billingProfile`)
 
-Owner: `compliance_engineer` (Increment 08, Decision D4).
+Owner: compliance maintainer (Increment 08, Decision D4).
 
 ## Purpose
 Stores at most one saved billing contact and address per account (`customer_billing_profiles`), validated strictly with `shared/billingDetails.ts` (`billingDetailsSchema`) so a saved profile is always valid at cart checkout.

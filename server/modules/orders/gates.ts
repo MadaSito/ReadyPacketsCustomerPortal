@@ -1,7 +1,7 @@
 /**
  * Part B (B6) — `orders.gates`: the one server check other modules call before a customer-side mutation on an
  * order (upload, recording, intake answer, phase submit). Gates live in the order's PINNED workflow version;
- * evidence lives with the acceptance provider (identity_engineer, server/modules/compliance/acceptance*), which
+ * evidence lives with the acceptance provider (identity maintainer, server/modules/compliance/acceptance*), which
  * registers itself here at wiring time. Orders never imports it.
  *
  * Rules (fail closed):

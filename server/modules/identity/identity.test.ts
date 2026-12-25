@@ -20,8 +20,15 @@ import { identityRouter } from "./router.js";
 import { CUSTOMER_REF_PATTERN, deriveNameParts } from "./normalize.js";
 import { customerRefErasureToken } from "./users.js";
 import { createIdentityModule, type IdentityModule } from "./index.js";
+import { factoryResetTombstoneColumns } from "./trash.js";
+import { isErasedUserRow, SYSTEM_STATUS_REASON_CODES } from "./live.js";
+import { erasedSql } from "./admin.js";
+import { ZodError } from "zod";
 import { createPasswordHasher } from "./password/hasher.js";
 import { customerRefHistory, customerRefReservations, identityTokens, sessionRestrictions, signInEvents, ssoIdentities, users, userSessions } from "./schema.js";
+import { factoryResetRuns } from "../factoryReset/schema.js";
+import { MANIFEST_VERSION } from "../factoryReset/manifest.js";
+import { ulid } from "../../core/ids.js";
 
 /** D1: tests written with one display name use the same lazy split as legacy accounts. */
 const partsOf = (name: string) => deriveNameParts(name);
@@ -113,7 +120,7 @@ describe("identity module (MySQL)", () => {
   const userRow = async (id: number) => (await db.db.select().from(users).where(eq(users.id, id)).limit(1))[0]!;
 
   beforeAll(async () => {
-    db = await createTestDb({ schema: { users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities } });
+    db = await createTestDb({ schema: { factoryResetRuns, users, userSessions, identityTokens, customerRefReservations, customerRefHistory, signInEvents, sessionRestrictions, ssoIdentities } });
   });
   afterAll(async () => db?.cleanup());
   beforeEach(() => build());
@@ -1211,6 +1218,69 @@ describe("identity module (MySQL)", () => {
         expect((await identity.admin.standardiseReferencesPreview(principal)).toConvert).toBe(0);
       });
 
+      it("LD-25-12: the SQL erased test (erasedSql) and isErasedUserRow agree on every timestamp/label combination", async () => {
+        const now = h.clock.now();
+        const combos: Array<{ purgedAt: Date | null; purgeStartedAt: Date | null; statusReasonCode: string | null }> = [];
+        for (const purgedAt of [null, now]) for (const purgeStartedAt of [null, now]) for (const statusReasonCode of [null, "PURGED"]) combos.push({ purgedAt, purgeStartedAt, statusReasonCode });
+        const made: Array<{ id: number; expected: boolean }> = [];
+        for (const combo of combos) {
+          const u = await makeUser();
+          await db.db.update(users).set(combo).where(eq(users.id, u.id));
+          const row = await userRow(u.id);
+          made.push({ id: u.id, expected: isErasedUserRow(row) });
+          // Structural only: a PURGED label without purge timestamps is live.
+          expect(isErasedUserRow(row)).toBe(combo.purgedAt !== null || combo.purgeStartedAt !== null);
+        }
+        for (const { id, expected } of made) {
+          const [r] = await db.db.select({ erased: erasedSql }).from(users).where(eq(users.id, id));
+          expect(Number(r!.erased)).toBe(expected ? 1 : 0);
+        }
+        // Leave the DB clean for later drains: every row made here becomes a tombstone.
+        for (const { id } of made) await db.db.update(users).set({ purgedAt: now }).where(eq(users.id, id));
+      });
+
+      it("erased means purge timestamps, not a reason label: purged and reset tombstones are skipped, a live customer labelled PURGED converts; the order display agrees (L-25i)", async () => {
+        const admin = await makeUser({ role: "admin" });
+        const { principal } = await session(admin.email, { stepUp: true });
+        await drain(principal);
+        const purged = await makeUser();
+        const reset = await makeUser();
+        const mislabelled = await makeUser();
+        const old: Record<number, string> = {};
+        for (const u of [purged, reset, mislabelled]) old[u.id] = await setLegacy(principal, u.id, u.publicId);
+        const now = h.clock.now();
+        // An ordinary purged account (as tombstoneColumns writes it), a factory-reset tombstone (the shared runner
+        // function) and a live customer whose reason code was set to PURGED directly (no purge timestamps).
+        await db.db.update(users).set({ purgedAt: now, statusReasonCode: "PURGED" }).where(eq(users.id, purged.id));
+        await db.db.update(users).set(factoryResetTombstoneColumns(h.deps.crypto, reset.publicId, now)).where(eq(users.id, reset.id));
+        await db.db.update(users).set({ status: "suspended", statusReasonCode: "PURGED" }).where(eq(users.id, mislabelled.id));
+        const purgedBefore = await userRow(purged.id);
+        const resetBefore = await userRow(reset.id);
+
+        const preview = await identity.admin.standardiseReferencesPreview(principal);
+        expect(preview.toConvert).toBe(1);
+        expect(await drain(principal)).toEqual({ converted: 1, failed: 0, remaining: 0 });
+
+        // Skipped exactly as before: no reference change, no history row, no version bump.
+        for (const [u, before] of [[purged, purgedBefore], [reset, resetBefore]] as const) {
+          expect(await userRow(u.id)).toMatchObject({ customerRef: before.customerRef, version: before.version });
+          const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, u.id));
+          expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toEqual([]);
+        }
+        // Converted: the mislabelled live customer is not erased.
+        const converted = (await userRow(mislabelled.id)).customerRef!;
+        expect(converted).toMatch(/^RPCUS-SYNPERS-[0-9A-Z]{8}$/);
+        const hist = await db.db.select().from(customerRefHistory).where(eq(customerRefHistory.userId, mislabelled.id));
+        expect(hist.filter((r) => r.reasonCode === "FORMAT_STANDARDISED")).toEqual([expect.objectContaining({ previousReference: old[mislabelled.id], newReference: converted })]);
+
+        // The erased-orders display (orderRef isErased) agrees: erased label for both tombstones, plain ID for the live one.
+        const at = h.clock.now();
+        expect(await identity.customerRefForOrder(purged.id, { createdAt: at })).toMatch(/^erased:/);
+        expect(await identity.customerRefForOrder(reset.id, { createdAt: at })).toMatch(/^erased:/);
+        expect(await identity.customerRefForOrder(mislabelled.id, { createdAt: at })).toBe(converted);
+        await db.db.update(users).set({ purgedAt: now }).where(eq(users.id, mislabelled.id)); // leave the DB clean for later drains
+      });
+
       it("a failing customer is counted, the others convert, and the cursor moves past it", async () => {
         const admin = await makeUser({ role: "admin" });
         const { principal } = await session(admin.email, { stepUp: true });
@@ -1443,6 +1513,53 @@ describe("identity module (MySQL)", () => {
       expect(JSON.stringify(h.audit.events)).not.toContain(email);
       const signed = await identity.auth.signIn({ email, password: PW }, {});
       expect(signed.nextStep).toBe("enroll_mfa");
+    });
+
+    /** Increment 25: an open factory reset run (state `running` holds the gate whatever the clock says, B6.1). */
+    const openRun = async () => {
+      const at = new Date("2026-12-22T10:00:00.000Z");
+      await db.db.insert(factoryResetRuns).values({
+        publicId: ulid(), state: "running", optionsJson: JSON.stringify({ staff: false, backups: false, configuration: false }),
+        fingerprint: "0".repeat(64), previewTokenHash: ulid().padEnd(64, "0"), actorUserId: 1, actorSessionId: ulid(),
+        acknowledgementsJson: "[]", confirmedAt: at, windowEndsAt: at, startDeadline: at, countsJson: "{}",
+        notRemovedJson: "{}", evidenceState: "pending", evidenceJson: "{}", manifestVersion: MANIFEST_VERSION, activeSlot: 1,
+      });
+    };
+    const countUsers = async () => (await db.db.select({ id: users.id }).from(users)).length;
+
+    it("create-admin refuses FACTORY_RESET_IN_PROGRESS while a factory reset run is open, even with no active administrator; nothing is written (A3, A5.5)", async () => {
+      await db.db.update(users).set({ status: "deactivated" }).where(eq(users.role, "admin"));
+      await openRun();
+      try {
+        const before = await countUsers();
+        h.audit.events.length = 0;
+        await rejects(provision("admin", "bootstrap_admin"), "FACTORY_RESET_IN_PROGRESS");
+        build({ deploymentProfile: "preview" });
+        await rejects(provision("customer", "demo_seed"), "FACTORY_RESET_IN_PROGRESS");
+        expect(await countUsers()).toBe(before);
+        expect(h.audit.named("identity.account.provisioned")).toEqual([]);
+      } finally {
+        await db.pool.query("DELETE FROM `factory_reset_runs`");
+      }
+      // Released (no open run): the same bootstrap now succeeds.
+      const created = await provision("admin", "bootstrap_admin");
+      expect((await userRow(created.userId)).role).toBe("admin");
+    });
+
+    it("create-admin fails closed when the factory reset run state cannot be read (A3)", async () => {
+      await db.db.update(users).set({ status: "deactivated" }).where(eq(users.role, "admin"));
+      const before = await countUsers();
+      await db.pool.query("RENAME TABLE `factory_reset_runs` TO `factory_reset_runs_unreadable`");
+      try {
+        const error = await provision("admin", "bootstrap_admin").then(() => null, (e: unknown) => e);
+        expect(error).not.toBeNull();
+        // N-25l: the refusal is the unreadable run state itself, not some later check (ADMIN_EXISTS or any other domain refusal).
+        expect(error instanceof DomainError ? error.reasonCode : "NOT_A_DOMAIN_ERROR").toBe("NOT_A_DOMAIN_ERROR");
+        expect(String((error as Error).message) + String((error as { cause?: unknown }).cause ?? "")).toMatch(/factory_reset_runs/);
+        expect(await countUsers()).toBe(before);
+      } finally {
+        await db.pool.query("RENAME TABLE `factory_reset_runs_unreadable` TO `factory_reset_runs`");
+      }
     });
 
     it("bootstrap refuses when an active administrator exists (ADMIN_EXISTS)", async () => {
@@ -2104,6 +2221,112 @@ describe("identity module (MySQL)", () => {
       expect(row.version).toBe(before + 2);
       expect(result.version).toBe(row.version);
       expect(h.audit.named("admin.staff.role_changed")[0]?.attributes).toMatchObject({ mfa_method_reset: true });
+    });
+  });
+
+  describe("increment 25 (B1 condition 2): a customer erased in place by a factory reset", () => {
+    /** The runner's write, from the function the runner itself uses (factoryResetTombstoneColumns), so the two cannot drift. */
+    async function resetTombstone(user: { id: number; publicId: string }) {
+      await db.db.update(users).set(factoryResetTombstoneColumns(h.deps.crypto, user.publicId, h.clock.now())).where(eq(users.id, user.id));
+    }
+    const codeOf = (promise: Promise<unknown>) => promise.then(() => "RESOLVED", (error: unknown) => (error instanceof DomainError ? error.reasonCode : "THREW"));
+
+    it("appears in no list, search, lookup, trash view or portable export read, cannot sign in and cannot be reactivated", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const before = await userRow(customer.id);
+      const reference = before.customerRef!;
+      await resetTombstone(customer);
+      const { principal } = await session(admin.email, { stepUp: true });
+
+      // Lists and search (customer list, search by e-mail, reference, name and status).
+      for (const query of [undefined, customer.email, reference, "Synthetic"]) {
+        const page = await identity.admin.searchCustomers(principal, { ...(query ? { query } : {}) });
+        expect(page.items.map((item: { publicId: string }) => item.publicId), String(query)).not.toContain(customer.publicId);
+      }
+      const deactivated = await identity.admin.searchCustomers(principal, { status: "deactivated" });
+      expect(deactivated.items.map((item: { publicId: string }) => item.publicId)).not.toContain(customer.publicId);
+      expect(await identity.searchCustomers(principal, { status: "deactivated" }).then((page: { items: { publicId: string }[] }) => page.items.map((item) => item.publicId))).not.toContain(customer.publicId);
+      // Pickers and lookups other modules use.
+      expect(await identity.findCustomerIds(customer.email)).toEqual([]);
+      expect(await identity.findCustomerIds(reference)).toEqual([]);
+      expect(await identity.findCustomerIds("deleted", { status: "deactivated" })).not.toContain(customer.id);
+      expect((await identity.getUsersByIds([customer.id])).has(customer.id)).toBe(false);
+      expect(await identity.getUser(customer.id)).toBeNull();
+      expect(await identity.getUserByPublicId(customer.publicId)).toBeNull();
+      expect(await identity.findUserIdByEmail(customer.email)).toBeNull();
+      expect(await identity.findUserIdByEmail(customer.email, { includeTrashed: true })).toBeNull();
+      // Detail, trash view ("include trashed").
+      expect(await codeOf(identity.admin.getCustomer(principal, customer.publicId))).toBe("USER_NOT_FOUND");
+      // No trash read: the trash list (unfiltered, by reference prefix, by a window around the reset) and the trash
+      // metadata other modules read (no trash timestamp, no batch, so nothing to restore).
+      const now = h.clock.now();
+      for (const query of [{}, { q: reference.slice(0, 4) }, { from: new Date(now.getTime() - 60_000), to: new Date(now.getTime() + 60_000) }, { limit: 100 }]) {
+        const trashed = await identity.trash.listTrashedCustomers(query);
+        expect(trashed.items.map((item: { publicId: string }) => item.publicId), JSON.stringify(query)).not.toContain(customer.publicId);
+      }
+      expect((await identity.trash.getCustomerTrashMetaByIds([customer.id])).get(customer.id)).toMatchObject({ trashedAt: null, trashBatchId: null, customerRef: null });
+      // Portable export reads, live and with trash state.
+      for (const opts of [{}, { includeTrashed: true }]) {
+        // Scoped to this customer by public id: the shared test table holds rows other tests wrote under other keys.
+        const rows = await db.db.transaction((tx) => identity.portableCustomers(tx as Tx, null, 500, [customer.publicId], opts));
+        expect(rows.map((row) => row.publicId), JSON.stringify(opts)).not.toContain(customer.publicId);
+      }
+      // Sign-in and reactivation.
+      expect(await codeOf(identity.auth.signIn({ email: customer.email, password: PW }, {}))).toBe("BAD_CREDENTIALS");
+      expect(await codeOf(identity.admin.setCustomerStatus(principal, customer.publicId, "active", "REVIEW_CLEARED"))).toBe("USER_NOT_FOUND");
+      const after = await userRow(customer.id);
+      expect(after).toMatchObject({ status: "deactivated", statusReasonCode: "FACTORY_RESET", passwordHash: null, customerRef: null, trashBatchId: null });
+      expect(after.trashedAt).toBeNull(); // T-1 withdrawn (B13.7): never in the trash
+      expect(after.purgedAt?.getTime()).toBe(after.purgeStartedAt?.getTime());
+      expect(after.purgedAt).not.toBeNull();
+      expect(h.audit.named("admin.customer.status_changed")).toEqual([]);
+    });
+
+    it("a status change never stores a system reason code, through the router or the service, for customers or staff (L-25i)", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const staff = await makeUser({ role: "staff" });
+      const { principal } = await session(admin.email, { stepUp: true });
+      const caller = createCallerFactory(identityRouter)({ services: h.services, session: principal, request: newRequestContext("test"), transport: { issue() {}, clear() {} } } as never);
+      const before = await userRow(customer.id);
+      const staffBefore = await userRow(staff.id);
+      expect(SYSTEM_STATUS_REASON_CODES).toEqual(expect.arrayContaining(["FACTORY_RESET", "PURGED", "IMPORTED_IN_TRASH", "ACTIVATED", "RESTORE_QUARANTINE", "RESTORE_MISSING_IN_LIVE"]));
+      for (const code of SYSTEM_STATUS_REASON_CODES) {
+        for (const status of ["suspended", "deactivated", "active"] as const) {
+          // The router refuses at input validation (ZodError → INVALID_INPUT), before the service is reached.
+          await expect(caller.admin.customers.setStatus({ customerId: customer.publicId, status, reasonCode: code }), `${code} ${status}`).rejects.toMatchObject({ code: "BAD_REQUEST", cause: expect.any(ZodError) });
+          await expect(caller.admin.staff.setStatus({ userId: staff.publicId, status, reasonCode: code }), `staff ${code} ${status}`).rejects.toMatchObject({ code: "BAD_REQUEST", cause: expect.any(ZodError) });
+          await rejects(identity.admin.setCustomerStatus(principal, customer.publicId, status, code), "INVALID_INPUT");
+          await rejects(identity.admin.setStaffStatus(principal, staff.publicId, status, code), "INVALID_INPUT");
+        }
+      }
+      expect(await userRow(customer.id)).toMatchObject({ status: before.status, statusReasonCode: before.statusReasonCode, version: before.version });
+      expect(await userRow(staff.id)).toMatchObject({ status: staffBefore.status, statusReasonCode: staffBefore.statusReasonCode, version: staffBefore.version });
+      expect(h.audit.named("admin.customer.status_changed")).toEqual([]);
+      expect(h.audit.named("admin.staff.status_changed")).toEqual([]);
+      // An ordinary administrator reason still works through the router.
+      await expect(caller.admin.customers.setStatus({ customerId: customer.publicId, status: "suspended", reasonCode: "POLICY_REVIEW" })).resolves.toMatchObject({ status: "suspended" });
+    });
+
+    it("a live customer whose reason code was set to FACTORY_RESET or PURGED directly still travels in a portable export, appears in searches and keeps a plain customer ID on orders (L-25i)", async () => {
+      const admin = await makeUser({ role: "admin" });
+      const customer = await makeUser();
+      const reference = (await userRow(customer.id)).customerRef!;
+      const { principal } = await session(admin.email, { stepUp: true });
+      for (const code of ["FACTORY_RESET", "PURGED"]) {
+        await db.db.update(users).set({ status: "suspended", statusReasonCode: code }).where(eq(users.id, customer.id));
+        for (const opts of [{}, { includeTrashed: true }]) {
+          const rows = await db.db.transaction((tx) => identity.portableCustomers(tx as Tx, null, 500, [customer.publicId], opts));
+          expect(rows.map((row) => row.publicId), `${code} ${JSON.stringify(opts)}`).toEqual([customer.publicId]);
+        }
+        for (const query of [customer.email, reference]) {
+          const page = await identity.admin.searchCustomers(principal, { query });
+          expect(page.items.map((item: { publicId: string }) => item.publicId), `${code} ${query}`).toContain(customer.publicId);
+        }
+        expect(await identity.findCustomerIds(reference)).toContain(customer.id);
+        expect(await identity.customerRefForOrder(customer.id, { createdAt: h.clock.now() }), code).toBe(reference);
+      }
     });
   });
 });

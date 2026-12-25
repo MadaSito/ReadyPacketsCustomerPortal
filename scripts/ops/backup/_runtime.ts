@@ -1,6 +1,6 @@
 /**
  * Shared minimal runtime harness for offline/CLI backup & disaster-recovery scripts.
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Security rules:
  *  - Secrets and connection strings come strictly from environment / `*_FILE` (never `argv`).
@@ -164,6 +164,9 @@ export function handleCliError(operation: string, error: unknown): number {
         errorCode: error.code,
         reasonCode: error.reasonCode,
         message: error.message,
+        // LD-P4a: the safe sentence and details (e.g. the tables and counts of MISSING_STORAGE_OBJECT, the runbook).
+        safeMessage: error.safeMessage,
+        ...(error.details ? { details: error.details } : {}),
       }),
     );
     return error.code === "NOT_CONFIGURED" ? 78 : 1;

@@ -1,7 +1,7 @@
 /**
  * Increment 12 (D1, D4, D5, D6, D8) — Admin builder service (`services.onboarding.admin`).
  *
- * Owner: integrations_engineer (`server/modules/onboarding/admin.ts`).
+ * Owner: integrations maintainer (`server/modules/onboarding/admin.ts`).
  *
  * Enforces:
  *  - In-transaction actor session & capability verification (`onboarding.manage`).

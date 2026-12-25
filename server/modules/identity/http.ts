@@ -1,5 +1,5 @@
 /**
- * Identity module — raw HTTP routes. Owner: identity module engineer.
+ * Identity module — raw HTTP routes. Owner: identity module maintainer.
  * Routes mount under /api/identity/… AFTER session resolution and CSRF/origin enforcement (unsafe methods),
  * with the `auth_high_risk` rate-limit category for every path here.
  *

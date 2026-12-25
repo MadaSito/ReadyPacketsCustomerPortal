@@ -1,6 +1,6 @@
 # Help: Suggestions in your cart
 
-<!-- Adapted by platform_engineer from server/modules/cart/CUSTOMER_HELP.md (recovery_ops_engineer).
+<!-- Adapted by platform maintainer from server/modules/cart/CUSTOMER_HELP.md (recovery ops maintainer).
 Suggestions appear only when the portal administrator has switched them on. -->
 
 Your **Cart** (`/cart`) may show a **Recommended for your cart** section with up to three optional suggestions:

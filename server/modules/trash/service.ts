@@ -1,5 +1,5 @@
 /**
- * Trash coordinator service (Increment 09, Decision D2 & D2.8). Owner: recovery_ops_engineer.
+ * Trash coordinator service (Increment 09, Decision D2 & D2.8). Owner: recovery ops maintainer.
  *
  * Security & durability invariants enforced (D2.8 + lead rulings):
  *  - Every procedure re-validates actor role, capability, session freshness, and MFA step-up inside `tx`
@@ -28,6 +28,7 @@
  *  - Row-fenced single-active retention sweep (`trash_cleanup_sweeps.active_slot = 1`) with persistent per-target
  *    progression (`trash_retention_deferrals`, 24 h backoff cap, single operational alert per deferral generation).
  */
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, like, lte, ne, or, sql } from "drizzle-orm";
 import { STEP_UP_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import type { ModuleDeps, Services } from "../../container.js";
@@ -2911,6 +2912,8 @@ export function createTrashCoordinator(
             const meta: PersistedRunMeta = { expectedModules };
             const counts: PersistedCounts = { deleted: {}, kept: {} };
 
+            // Increment 25 (D10.4): no purge starts while a factory reset holds the gate.
+            await assertFactoryResetNotHeld(tx, new Date(nowMs));
             const [ins] = await tx.insert(trashPurgeRuns).values({
               publicId: runId,
               trigger: actor.kind === "user" ? "manual" : "retention",
@@ -3254,6 +3257,8 @@ export function createTrashCoordinator(
           const meta: PersistedRunMeta = { expectedModules };
           const counts: PersistedCounts = { deleted: {}, kept: {} };
 
+          // Increment 25 (D10.4): no purge starts while a factory reset holds the gate.
+          await assertFactoryResetNotHeld(tx, new Date(nowMs));
           const [ins] = await tx.insert(trashPurgeRuns).values({
             publicId: runId,
             trigger: actor.kind === "user" ? "manual" : "retention",
@@ -4791,6 +4796,8 @@ export function createTrashCoordinator(
     },
 
     async purge(principal, input): Promise<TrashPurgeOutput> {
+      // Increment 25 (D10.4): refuse before any reservation while a factory reset holds the gate.
+      await assertFactoryResetNotHeld(deps.db, deps.clock.now());
       assertUniqueMutationItems(input.items);
       const single = input.items.length === 1;
       const trimmedConfirmation = input.confirmation.trim();

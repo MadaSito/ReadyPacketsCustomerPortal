@@ -1,5 +1,5 @@
 /**
- * Assembled-system harness for the integration journeys (owner: identity_engineer).
+ * Assembled-system harness for the integration journeys (owner: identity maintainer).
  *
  * Real composition root (createContainer), real MySQL test database, real createApp driven by Supertest,
  * cookie transport + CSRF exactly as a browser sends them. The only substitutions are a FakeClock (TOTP

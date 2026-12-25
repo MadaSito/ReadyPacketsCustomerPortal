@@ -1,7 +1,7 @@
 /**
  * Community post body: parse the stored constrained plain text into a small tree and render React elements.
  * Never uses innerHTML. Only `https:` URLs without credentials become links, always with
- * rel="noopener noreferrer nofollow ugc". Owner: audit_engineer (package M).
+ * rel="noopener noreferrer nofollow ugc". Owner: audit maintainer (package M).
  */
 import { Fragment, useEffect, type ReactNode } from "react";
 

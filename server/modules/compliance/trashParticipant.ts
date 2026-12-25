@@ -1,6 +1,6 @@
 /**
  * Compliance TrashParticipant (Increment 09, Decisions D2.5, D2.6, D2.8).
- * Owner: compliance_engineer.
+ * Owner: compliance maintainer.
  *
  * Rules enforced:
  *  - Order move to trash (`onTrashedInTx`): freezes buyer, order reference, and issuer snapshots on issued invoices.

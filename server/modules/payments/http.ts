@@ -1,7 +1,7 @@
 /**
  * Payments isolated raw HTTP routers (Increment 04, Package K).
- * Owner: compliance_engineer.
- * Mounted by `http_security_engineer` in `server/http`:
+ * Owner: compliance maintainer.
+ * Mounted by HTTP security maintainer in `server/http`:
  *  - `createPaymentWebhooksHttpRouter` at `/api/payments/webhooks` (POST raw JSON, <= 256 KiB, no cookie auth/CSRF).
  *  - `createPaymentReturnHttpRouter` at `/api/payments/return` (GET only, no body, no cookie auth/CSRF, zero DB writes/reads).
  */

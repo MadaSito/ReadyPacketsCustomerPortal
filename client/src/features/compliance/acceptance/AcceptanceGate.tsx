@@ -1,5 +1,5 @@
 /**
- * Customer order acceptance gate (package V, ADR 0039). Owner: identity_engineer.
+ * Customer order acceptance gate (package V, ADR 0039). Owner: identity maintainer.
  * Full-width panel on the customer order page while a policy gate for this order is unmet. The user can still
  * read the order; uploads, recordings, intake and phase submits are refused by the SERVER until accepted —
  * this panel is a convenience, never the control. Each person with access accepts for themselves.

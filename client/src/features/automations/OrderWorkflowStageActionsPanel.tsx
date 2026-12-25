@@ -3,8 +3,8 @@
  * Mounted on `/admin/orders/:orderId/automation` (full order view) and optionally inside a single phase panel
  * (`stageKey` prop, D4 `OrderPhaseConsolePanel`).
  *
- * Owner: siem_engineer (Increment 07 Package G client).
- * Server: `trpc.automations.orderStageActions.*` (engagement_engineer).
+ * Owner: SIEM maintainer (Increment 07 Package G client).
+ * Server: `trpc.automations.orderStageActions.*` (engagement maintainer).
  */
 import { useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

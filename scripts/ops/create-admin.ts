@@ -8,7 +8,8 @@
  *   - an interactive hidden prompt when run on a terminal.
  * The account is active and must enrol an authenticator app (TOTP) at first sign-in; it must also choose a
  * new password at first sign-in. The command refuses when an active administrator already exists — further
- * administrators are created in the portal (Administration → Staff), which requires step-up.
+ * administrators are created in the portal (Administration → Staff), which requires step-up. It also refuses while
+ * a factory reset is open (increment 25, A3); recover-admin stays available for a locked-out administrator.
  *
  * Exit codes: 0 created · 1 failed · 64 usage · 73 an administrator already exists · 78 configuration.
  */
@@ -107,6 +108,11 @@ async function main(): Promise<number> {
     return 0;
   } catch (error) {
     if (error instanceof DomainError) {
+      if (error.reasonCode === "FACTORY_RESET_IN_PROGRESS") {
+        // Increment 25 (A3): refused inside the provisioning transaction (identity.provisionLocalAccount).
+        console.error("A factory reset is in progress; use recover-admin (dist/ops/recover-admin.js) to recover an administrator. To abandon the run instead, use dist/ops/factory-reset-release.js.");
+        return 1;
+      }
       if (error.reasonCode === "ADMIN_EXISTS") {
         console.error("An active administrator already exists. Create further administrators in the portal (Administration → Staff).");
         return 73;

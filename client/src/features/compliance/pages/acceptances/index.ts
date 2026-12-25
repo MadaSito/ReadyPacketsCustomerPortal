@@ -1,5 +1,5 @@
 /**
- * Package D2 — Policy Acceptance Log Centre & Customer Policies Tab (owner: engagement_engineer).
+ * Package D2 — Policy Acceptance Log Centre & Customer Policies Tab (owner: engagement maintainer).
  * Auto-discovered by `client/src/features/compliance/routes.tsx`.
  */
 import { FileCheck2 } from "lucide-react";

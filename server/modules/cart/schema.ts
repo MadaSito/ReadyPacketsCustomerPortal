@@ -1,6 +1,6 @@
 /**
  * Cart, checkout, upsell offers, and applied discount-code database schema (Increments 04 & 05, Packages L & B).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Invariants:
  *  - At most ONE open cart per customer (`active_owner_slot` = `owner_user_id` iff `status = 'open'`, else NULL).

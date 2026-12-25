@@ -645,7 +645,7 @@ export function StorageConnectionsPage() {
               {eligibleOrderFiles.length === 0 ? (
                 <p className="text-sm text-muted">Enable at least one connection to assign order file destinations.</p>
               ) : (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-3">
                   {eligibleOrderFiles.map((conn) => {
                     const checked = selectedOrderFiles.includes(conn.publicId);
                     return (
@@ -688,7 +688,7 @@ export function StorageConnectionsPage() {
                   backup copies.
                 </p>
               ) : (
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-3">
                   {eligibleBackups.map((conn) => {
                     const checked = selectedBackups.includes(conn.publicId);
                     return (

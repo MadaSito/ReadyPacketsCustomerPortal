@@ -1,6 +1,6 @@
 /**
  * The narrow Graph transport the drive adapter and the SharePoint order sync need. It is satisfied by the
- * Graph client of package C (server/modules/integrations/graph, integrations_engineer). graphDriveGraph.ts
+ * Graph client of package C (server/modules/integrations/graph, integrations maintainer). graphDriveGraph.ts
  * binds it; tests use the local protocol fake in graphDriveFake.ts.
  *
  * Rules the implementation must keep (security review gates §4.1 G/H):

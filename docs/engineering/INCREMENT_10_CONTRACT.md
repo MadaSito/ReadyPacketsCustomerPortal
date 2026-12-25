@@ -16,26 +16,26 @@ across the wire, no secrets or personal data in logs, WCAG 2.2 AA in both themes
 ## 0. Working rules
 
 - Branch `feat/increment-10` is checked out in the shared tree. Nobody switches branches, pushes, builds,
-  stashes or starts servers (only `/root`).
+  stashes or starts servers (only the lead).
 - Commit only your own paths with `scripts/dev/commit.sh "<message>" <paths>` (it adds the trailer; never add
   a second one).
 - Verify with the FULL type check (`scripts/dev/tc.sh`), `pnpm exec eslint <your paths> --max-warnings 0` and
   your tests one file at a time (`source scripts/dev/env.sh; NO_COLOR=1 pnpm exec vitest run <file>`), eslint
   and vitest under `flock /tmp/rp-light.lock`. Add or update tests for everything you change. 2 vCPUs: never
   run the full suite.
-- `jobs_engineer` assembles `migrations/0010_increment_10.sql` once. **Additive only**: new nullable columns
+- Jobs maintainer assembles `migrations/0010_increment_10.sql` once. **Additive only**: new nullable columns
   or columns with defaults, new indexes, enum widening. Declare columns in your module's `schema.ts`, send the
-  exact DDL to `jobs_engineer`, and report **"schema final"** to `/root` early. No `drizzle-kit`. No backfill.
-- New capabilities, module mounts, container ports and raw HTTP routes are added by `/root`. Ask with exact
+  exact DDL to jobs maintainer, and report **"schema final"** to the lead early. No `drizzle-kit`. No backfill.
+- New capabilities, module mounts, container ports and raw HTTP routes are added by the lead. Ask with exact
   names and signatures. None are expected in this increment.
 - Synthetic examples only (`Zeus Greene`, `RPCUS-A1B2CJJG5`, project `Ice Queen`). No real names, addresses,
   keys or secrets anywhere.
 - CodeQL blocks security severity ≥ 7 (also in tests: no first-match `.replace("x", …)` sanitisers).
 - Existing data, published workflow versions, older export files and API v1 responses keep working. Every new
   field is optional and additive; absent means today's behaviour.
-- Report to `/root` in 150 words or fewer: commits, what was verified and how, what is not verified, risks.
+- Report to the lead in 150 words or fewer: commits, what was verified and how, what is not verified, risks.
 
-## 1. Decisions (settled; do not reopen without `/root`)
+## 1. Decisions (settled; do not reopen without the lead)
 
 ### D1 — Order statuses and colour coding
 
@@ -47,7 +47,7 @@ found broken. The gaps are: only five colours; a colour set in the catalogue doe
 format 1 and 2 (they keep their own snapshot, and the owner's `Standard` workflow is one of them); and the
 status page is one small header link away from where the owner looks.
 
-**D1.1 Colour palette.** `shared/orderStatusCatalog.ts` (recovery_ops_engineer) adds:
+**D1.1 Colour palette.** `shared/orderStatusCatalog.ts` (recovery ops maintainer) adds:
 
 ```ts
 export const ORDER_STATUS_COLORS = ["slate","blue","indigo","purple","pink","red","orange","amber","lime","green","teal","brown"] as const;
@@ -63,18 +63,18 @@ export function resolveStatusColor(stateColor: OrderStatusColor | null | undefin
 - `tone` stays as it is and keeps its meaning (icon, semantics, fallbacks, e-mail, API v1 `tone`). Colour is
   presentation only and never drives logic, filters, attention or categories.
 - Storage: `order_status_catalog.color varchar(16) NULL` (catalogue), and optional `color` on a workflow
-  status in the definition (`server/modules/orders/workflowTypes.ts` state schema, orders_engineer).
+  status in the definition (`server/modules/orders/workflowTypes.ts` state schema, orders maintainer).
   `StatusCatalogLookup`, `StatusCatalogItem` and `fallbackStatusCatalogLookup` gain `color: OrderStatusColor | null`.
 - **Resolution, every workflow format:** the status's own `color` in the pinned version when set, else the
   catalogue colour for that key (live), else `null`. Labels and tone keep today's rules. So setting a colour on
   the status page shows at once on orders of every workflow that has not set its own colour for that status.
 - Every DTO that carries a status `tone` also carries `color` (customer and console order lists and details,
   status history, pipeline widget, workflow list chips, designer, version pages, status selects, reports that
-  show a badge, phase "set status" pickers). orders_engineer owns the server DTOs; files_engineer sweeps the
-  client consumers. API v1 adds `color` beside `tone` where `tone` is returned (integrations_engineer; additive).
+  show a badge, phase "set status" pickers). Orders maintainer owns the server DTOs; files maintainer sweeps the
+  client consumers. API v1 adds `color` beside `tone` where `tone` is returned (integrations maintainer; additive).
 - Audit: `order.status_catalog.created` / `.updated` attributes gain `color` (`none` when null).
 
-**D1.2 Rendering (ui_foundation_engineer).** Tokens `--status-<color>-bg`, `-fg`, `-border` for light and dark
+**D1.2 Rendering (UI foundation maintainer).** Tokens `--status-<color>-bg`, `-fg`, `-border` for light and dark
 themes; text on background ≥ 4.5:1, border against the page surface ≥ 3:1, checked by a unit test that reads
 the token values. `OrderStatusBadge` gains `color?: string | null`; an unknown value falls back to the tone.
 The tone icon and the text label always stay (colour is never the only cue). Forced-colours mode: system
@@ -82,18 +82,18 @@ colours, visible border. A shared `StatusColorPicker` (radio group, 13 options i
 with a visible name, roving focus, 44 px targets on touch, wraps at 240 px) with the live badge preview.
 
 **D1.3 Where it is set.** Status page Add and Edit dialogs: "Badge colour" under "Badge tone"
-(recovery_ops_engineer). Designer status form: the same picker with the hint "Leave on Automatic to follow
-the colour set on the Order statuses page", plus a "Manage shared statuses" link (orders_engineer).
+(recovery ops maintainer). Designer status form: the same picker with the hint "Leave on Automatic to follow
+the colour set on the Order statuses page", plus a "Manage shared statuses" link (orders maintainer).
 `/admin/workflows`: the header action becomes "Statuses and colours" and the page intro names it
-(orders_engineer). Status page intro is rewritten in plain words (no "format-3"): what changes at once
+(orders maintainer). Status page intro is rewritten in plain words (no "format-3"): what changes at once
 (colour everywhere; labels on workflows with phases) and what needs a new workflow version (labels of older
 workflows).
 
-**D1.4 Transfer.** Workflow export/import and portable transfer carry `color` (portable_contract_engineer,
-portable_ops_engineer). Files without it import as before; an unknown colour value in a file is refused with a
+**D1.4 Transfer.** Workflow export/import and portable transfer carry `color` (portable contract maintainer,
+portable ops maintainer). Files without it import as before; an unknown colour value in a file is refused with a
 field-level message, never stored.
 
-**D1.5 Regression proof (assurance_engineer, and `/root` live).** One integration test and one live pass:
+**D1.5 Regression proof (assurance maintainer, and the lead live).** One integration test and one live pass:
 create a status with a colour; rename it; recolour it; reorder; add it to a draft with transitions; publish;
 move an order into it from the console; the customer and the console both show label and colour; filter the
 console list by it; retire it (refused while a draft uses it, allowed after) and restore it; export and
@@ -105,7 +105,7 @@ re-import the workflow with the colour intact; an order on a format-1 workflow p
 (today's "Acknowledgement message"), a policy pulled from the policy centre, or both. Acceptance of the policy
 is recorded as policy acceptance evidence and shows in the policy acceptance log.
 
-**D2.1 Definition (`shared/workflowStages.ts`, orders_engineer).** `stageAcknowledgementSchema` gains optional
+**D2.1 Definition (`shared/workflowStages.ts`, orders maintainer).** `stageAcknowledgementSchema` gains optional
 fields; absent = today's behaviour:
 
 ```ts
@@ -122,7 +122,7 @@ Rules (schema refine + designer issues): `source` other than `message` needs `po
 version). As today, the acknowledgement is asked on "Submit and lock" phases; the editor says so when the
 phase uses "Next".
 
-**D2.2 Evidence (identity_engineer, `server/modules/compliance/acceptance*`).** Reuse
+**D2.2 Evidence (identity maintainer, `server/modules/compliance/acceptance*`).** Reuse
 `order_policy_acceptances` (append-only). A phase acceptance is a row whose `gate_key` is `phase:<stageKey>`
 (workflow gate keys cannot contain `:`, so no collision), plus a new nullable column `stage_key varchar(48)`.
 Same content as every acceptance row: policy document and version, SHA-256 of the exact text shown, signature
@@ -153,7 +153,7 @@ no second row. The policy text for display comes from a new scoped query `compli
 version number, effective date, version id, text hash, safe-rendered text, signature mode and whether it is
 available. Phase policies never appear in the order-wide blocking banner and never block uploads or answers.
 
-**D2.3 Submit (orders_engineer, `stages.ts`).** `orders.stages.submit` input gains
+**D2.3 Submit (orders maintainer, `stages.ts`).** `orders.stages.submit` input gains
 `policyAck?: { policyVersionId: string; textSha256: string; typedName?: string }` (strict). In the submit
 transaction, after the existing checks:
 
@@ -177,7 +177,7 @@ unavailable → the policy part is left out and the phase submits. `order_stage_
 `{ acceptancePublicId, policyTitle, versionNumber, acceptedAt }` once submitted. A reopened phase asks again on
 the next submit; an unchanged policy version reuses the existing row.
 
-**D2.4 Phase editor (ui_foundation_engineer, `client/src/ui/phases/**`; slot data from orders_engineer).**
+**D2.4 Phase editor (UI foundation maintainer, `client/src/ui/phases/**`; slot data from orders maintainer).**
 Under "Acknowledgement policy" (None / Optional / Required), when not None:
 "What the customer acknowledges" — "A note you write" / "A policy from the policy centre" / "Both, the policy
 and a note". Policy: a select of published customer-facing policies (title and current version), a link
@@ -186,7 +186,7 @@ customer always accepts the version that is published when they submit. Each acc
 policy acceptance log." A chosen policy that is no longer available shows as "(not available)" with the
 error at the field. The note field keeps its 2,000-character limit and counter.
 
-**D2.5 Customer (engagement_engineer, `client/src/features/orders/stages/**`).** In "Review and accept" and
+**D2.5 Customer (engagement maintainer, `client/src/features/orders/stages/**`).** In "Review and accept" and
 the submit dialog: the policy title, version and effective date; the full text in a keyboard-scrollable,
 labelled region; a link to open it in a new tab; then the note when the source is `both`; one checkbox per
 item ("I have read and accept <title>, version N" and the note's checkbox); the typed-name field when asked.
@@ -195,60 +195,60 @@ Required items block Submit with a field message, never a disabled button withou
 After submitting, the locked phase shows "You accepted <title>, version N on <date>" with the receipt link.
 No browser storage.
 
-**D2.6 Console and log (audit_engineer for the order page; compliance_engineer for the policy centre).**
+**D2.6 Console and log (audit maintainer for the order page; compliance maintainer for the policy centre).**
 Console phase panel: "Acknowledgement" block with what was asked, what was accepted, by whom, when, policy
 version and receipt link. Order "Acceptances" tab shows phase rows with the phase name. Policy acceptance log:
 source "Order phase" in the list, detail, filter and CSV export, with order reference and phase name. Policy
 page: "Used by workflow phases" (workflow name, phase, published version or draft) and a warning in the
 archive / unpublish / move-to-trash confirmation when a published workflow needs the policy.
-siem_engineer: catalogue entries for the new attributes.
+SIEM maintainer: catalogue entries for the new attributes.
 
 **D2.7 Transfer.** Workflow export/import and portable transfer map a phase's policy the way
 `acceptanceGates` are mapped today (policy reference table; unresolved → placeholder and the blocking draft
-issue), portable_contract_engineer and portable_ops_engineer.
+issue), portable contract maintainer and portable ops maintainer.
 
-**D2.8 Security review (http_security_engineer).** Authorisation and no-oracle behaviour of `forPhase`;
+**D2.8 Security review (HTTP security maintainer).** Authorisation and no-oracle behaviour of `forPhase`;
 evidence cannot be replayed onto another order, phase or user; acceptance cannot be recorded without the
 submit succeeding or by staff; text shown = text hashed; no policy text, names or addresses in logs or audit
 attributes; colour values never reach a style attribute or class name unvalidated; import paths.
 
-### D3 — Documents (platform_engineer)
+### D3 — Documents (platform maintainer)
 
 `CHANGELOG.md`, `STATUS.md`, `APPLICATION_CONTEXT.md`, `docs/guides/ADMIN_GUIDE.md` (status colours; policy
 acknowledgement on a phase, with a worked example), customer guide note, `docs/operations/UPGRADE.md`
 (migration 0010), `GO_LIVE_CHECKLIST.md` rows (prefix `STC` for status colours, `PAK` for policy
-acknowledgement), module `API.md` / `VERIFICATION.md` files by their owners. Session log by `/root`.
+acknowledgement), module `API.md` / `VERIFICATION.md` files by their owners. Session log by the lead.
 
 ## 2. Owners
 
 | Peer | Scope |
 |---|---|
-| recovery_ops_engineer | D1.1 shared palette, catalogue server and router, status page dialogs and intro |
-| orders_engineer | D1 state `color`, resolution and server DTOs, designer and workflows page; D2.1, D2.3, slot data |
-| ui_foundation_engineer | D1.2 tokens, badge, picker, contrast test; D2.4 phase editor |
-| files_engineer | D1 client sweep: every place a status badge renders passes `color` |
-| identity_engineer | D2.2 evidence, port, `forPhase`, receipts |
-| engagement_engineer | D2.5 customer wizard and dialog |
-| audit_engineer | D2.6 console phase panel, Acceptances tab, audit catalogue |
-| compliance_engineer | D2.6 acceptance log, policy usage and warnings |
-| siem_engineer | SIEM catalogue additions |
-| portable_contract_engineer, portable_ops_engineer | D1.4, D2.7 |
-| integrations_engineer | API v1 `color`; check webhooks and automations that name statuses still work |
-| jobs_engineer | `migrations/0010_increment_10.sql`, migration test, upgrade from 0009 data |
-| assurance_engineer | D1.5 and D2 integration tests (assembled path), accessibility tests |
-| http_security_engineer | D2.8 review; findings to owners and `/root` |
-| platform_engineer | D3 |
+| recovery ops maintainer | D1.1 shared palette, catalogue server and router, status page dialogs and intro |
+| orders maintainer | D1 state `color`, resolution and server DTOs, designer and workflows page; D2.1, D2.3, slot data |
+| UI foundation maintainer | D1.2 tokens, badge, picker, contrast test; D2.4 phase editor |
+| files maintainer | D1 client sweep: every place a status badge renders passes `color` |
+| identity maintainer | D2.2 evidence, port, `forPhase`, receipts |
+| engagement maintainer | D2.5 customer wizard and dialog |
+| audit maintainer | D2.6 console phase panel, Acceptances tab, audit catalogue |
+| compliance maintainer | D2.6 acceptance log, policy usage and warnings |
+| SIEM maintainer | SIEM catalogue additions |
+| portable contract maintainer, portable ops maintainer | D1.4, D2.7 |
+| integrations maintainer | API v1 `color`; check webhooks and automations that name statuses still work |
+| jobs maintainer | `migrations/0010_increment_10.sql`, migration test, upgrade from 0009 data |
+| assurance maintainer | D1.5 and D2 integration tests (assembled path), accessibility tests |
+| HTTP security maintainer | D2.8 review; findings to owners and the lead |
+| platform maintainer | D3 |
 
 ## 3. Definition of done
 
 Full type check clean, eslint zero warnings, every touched test file green, migration applies on a copy of
-increment-09 data and on an empty database, security review CLEAR, `/root` live pass on the QA server
+increment-09 data and on an empty database, security review CLEAR, the lead live pass on the QA server
 (D1.5 list; D2 with note, policy, both; optional and required; typed name; changed policy text; unavailable
 policy; reopen and resubmit; log and export; axe in light and dark; 240–1440 px), documents updated.
 
 ## 4. Amendments during the build
 
-Rulings by `/root` after the contract was written. Where they differ from the text above, these apply.
+Rulings by the lead after the contract was written. Where they differ from the text above, these apply.
 
 - **Business archives (D1.4, D2.7).** A portable business archive carries no shared status colour and never changes the receiving installation's status catalogue. A phase acknowledgement travels as sealed history: it is not displayed and not mapped to a local policy, and no phase progress is created from it. Workflow export and import do carry the colour and the phase's policy.
 - **Workflow transfer format.** Format 4 is written only when a colour or a phase policy is used. Installations older than increment 10 refuse format 4 files.

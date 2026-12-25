@@ -83,6 +83,7 @@ export function Dialog({ open, onOpenChange, trigger, title, description, childr
           onEscapeKeyDown={(e) => !dismissible && e.preventDefault()}
           onPointerDownOutside={(e) => !dismissible && e.preventDefault()}
           onInteractOutside={(e) => !dismissible && e.preventDefault()}
+          {...(description ? {} : { "aria-describedby": undefined })}
           onOpenAutoFocus={(e) => {
             if (initialFocusRef?.current) {
               e.preventDefault();
@@ -97,8 +98,8 @@ export function Dialog({ open, onOpenChange, trigger, title, description, childr
         >
           <div className="flex items-start justify-between gap-3 px-5 pt-5 pb-2">
             <div className="min-w-0">
-          <RDialog.Title className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold text-ink">{title}</RDialog.Title>
-              {description ? <RDialog.Description className="min-w-0 [overflow-wrap:anywhere] mt-1 text-sm text-body">{description}</RDialog.Description> : <RDialog.Description className="sr-only">Dialog</RDialog.Description>}
+              <RDialog.Title className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold text-ink">{title}</RDialog.Title>
+              {description ? <RDialog.Description className="min-w-0 [overflow-wrap:anywhere] mt-1 text-sm text-body">{description}</RDialog.Description> : null}
             </div>
             {dismissible ? (
               <RDialog.Close asChild>
@@ -222,19 +223,28 @@ export interface DrawerProps {
   width?: "sm" | "md" | "lg";
   /** Hide the visual title (still labels the drawer). */
   hideTitle?: boolean;
+  /** Override or suppress default focus restoration when the drawer closes. */
+  onCloseAutoFocus?: (event: Event) => void;
 }
 const drawerWidths = { sm: "sm:max-w-xs", md: "sm:max-w-md", lg: "sm:max-w-xl" } as const;
 
 /** Side sheet (navigation, filters, detail preview) with the same focus guarantees as Dialog. */
-export function Drawer({ open, onOpenChange, trigger, title, description, side = "right", children, footer, width = "md", hideTitle }: DrawerProps) {
-  const onCloseAutoFocus = useReturnFocus(trigger ? false : open);
+export function Drawer({ open, onOpenChange, trigger, title, description, side = "right", children, footer, width = "md", hideTitle, onCloseAutoFocus: onCloseAutoFocusProp }: DrawerProps) {
+  const defaultOnCloseAutoFocus = useReturnFocus(trigger ? false : open);
   return (
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       {trigger ? <RDialog.Trigger asChild>{trigger}</RDialog.Trigger> : null}
       <RDialog.Portal>
         <RDialog.Overlay className={cn(overlayClass, "rp-no-print")} />
         <RDialog.Content
-          onCloseAutoFocus={trigger ? undefined : onCloseAutoFocus}
+          onCloseAutoFocus={(event) => {
+            if (onCloseAutoFocusProp) {
+              onCloseAutoFocusProp(event);
+              if (event.defaultPrevented) return;
+            }
+            if (!trigger) defaultOnCloseAutoFocus(event);
+          }}
+          {...(description ? {} : { "aria-describedby": undefined })}
           className={cn(
             "fixed inset-y-0 z-50 flex w-[min(100vw,22rem)] flex-col border-line bg-surface text-body shadow-[var(--shadow-raised)] outline-none sm:w-full rp-forced-border",
             side === "left" ? "left-0 border-r motion-safe:animate-slide-in-left" : "right-0 border-l motion-safe:animate-slide-in-right",
@@ -244,7 +254,7 @@ export function Drawer({ open, onOpenChange, trigger, title, description, side =
           <div className={cn("flex items-center justify-between gap-3 border-b border-line px-4 py-2 pt-[max(0.5rem,env(safe-area-inset-top))]", hideTitle && "border-b-0")}>
             <div className={cn("min-w-0", hideTitle && "sr-only")}>
               <RDialog.Title className="min-w-0 [overflow-wrap:anywhere] text-base font-semibold text-ink">{title}</RDialog.Title>
-              {description ? <RDialog.Description className="min-w-0 [overflow-wrap:anywhere] text-sm text-muted">{description}</RDialog.Description> : <RDialog.Description className="sr-only">Panel</RDialog.Description>}
+              {description ? <RDialog.Description className="min-w-0 [overflow-wrap:anywhere] text-sm text-muted">{description}</RDialog.Description> : null}
             </div>
             <RDialog.Close asChild>
               <button type="button" aria-label="Close panel" className="ml-auto inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-control)] text-muted hover:bg-surface-sunken hover:text-ink">

@@ -62,7 +62,7 @@ Run these 15 checks, marking the results in the main worksheet below. For Stripe
 
 ## Sign-in verification (e-mail codes)
 
-<!-- delivery_builder (increment 17): rows written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity mfaDefault, jobs/mail.ts readiness, mailTemplates lock and the client labels on feat/increment-17-email-mfa. Use only synthetic accounts and your own test mailbox; never paste a real code into Evidence. -->
+<!-- delivery maintainer (increment 17): rows written from assurance/admin.ts, assurance/factors.ts, assurance/emailCodes.ts, identity mfaDefault, jobs/mail.ts readiness, mailTemplates lock and the client labels on feat/increment-17-email-mfa. Use only synthetic accounts and your own test mailbox; never paste a real code into Evidence. -->
 
 Run these after the upgrade, on your own server, with synthetic accounts. The "Verification state" line says what was
 tried before release (engineer-reported, with a local mail sink, not the owner's mail route). Every row is **not
@@ -71,7 +71,7 @@ verified** on the owner's server until you mark it. Do not write any code you re
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
 | MFA-01 | Blocker | Right after the upgrade, sign in as a synthetic customer and a synthetic staff member who used an authenticator app before it. | Both are asked for their authenticator code as before; nobody was signed out by the upgrade; **Verification method** shows **Authenticator app (QR code)**. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___<br>Verification state: engineer-reported pass in live QA at `69a791c7`, scenario a (local mail sink, Chromium); not verified on the owner's server with a real mail route, real inbox arrival or real devices |
-| MFA-02 | Blocker | Put mail in capture mode (or leave no sender), then open a synthetic customer → **Credentials** → **Verification method** → **Change** → **E-mail code**. | The change is refused because security mail is not ready; nothing changes. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___<br>Verification state: passed in live QA at `69a791c7` with the route disabled and with capture mode on (refused in API and UI, method and session untouched, audit row `admin.credentials.denied` reason `MAIL_NOT_READY`), reported by observability_builder (not independently verified); not verified on the owner's server. Caution: the default for new customers can still be set to e-mail codes while mail is not ready (contract R14) |
+| MFA-02 | Blocker | Put mail in capture mode (or leave no sender), then open a synthetic customer → **Credentials** → **Verification method** → **Change** → **E-mail code**. | The change is refused because security mail is not ready; nothing changes. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___<br>Verification state: passed in live QA at `69a791c7` with the route disabled and with capture mode on (refused in API and UI, method and session untouched, audit row `admin.credentials.denied` reason `MAIL_NOT_READY`), reported by observability maintainer (not independently verified); not verified on the owner's server. Caution: the default for new customers can still be set to e-mail codes while mail is not ready (contract R14) |
 | MFA-03 | Blocker | With a real mail route ready, send yourself a synthetic test message, then set synthetic customer Zeus Greene (`zeus.greene@example.test` or your own test mailbox) to **E-mail code**. | The dialog warns that the app, passkeys and recovery codes are removed and the user is signed out everywhere. After confirming, Zeus's open sessions end and an in-app notice appears. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___<br>Verification state: engineer-reported pass in live QA at `69a791c7`, scenario b (local mail sink, Chromium); not verified on the owner's server with a real mail route, real inbox arrival or real devices |
 | MFA-04 | Blocker | Sign in as that customer → **Send code**; check the mailbox. | "Your ReadyPackets sign-in code" arrives with a 6-digit code; entering it signs you in. Note how long the message took to arrive. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___<br>Verification state: engineer-reported pass in live QA at `69a791c7`, scenario b (local mail sink, Chromium); not verified on the owner's server with a real mail route, real inbox arrival or real devices |
 | MFA-05 | Blocker | Enter a wrong code, then the right one; then try the used code again after signing out. | The wrong code shows "That code didn't work or has expired…"; the right code works once; the used code is refused. | ☐ Pass ☐ Fail<br>Evidence: ___<br>Tester/date: ___<br>Verification state: engineer-reported pass in live QA at `69a791c7`, scenario c (local mail sink, Chromium); not verified on the owner's server with a real mail route, real inbox arrival or real devices |
@@ -87,7 +87,7 @@ verified** on the owner's server until you mark it. Do not write any code you re
 
 ## Order flow and phase files
 
-<!-- delivery_builder (increment 18): rows checked against the code at 438cd069. -->
+<!-- delivery maintainer (increment 18): rows checked against the code at 438cd069. -->
 
 Run these after the upgrade, on your own server, with synthetic customers and files only. Every row is **not verified**
 on the owner's server until you mark it.
@@ -122,7 +122,7 @@ on the owner's server until you mark it.
 
 ## Customer IDs
 
-<!-- platform_engineer (increment 16): Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from d3c587f and d9180f8 (earlier df0cfa4, e5521b0) and cb38491; permanent deletion from trash/service.ts, orders/trash.ts and acceptanceLogService.ts. -->
+<!-- platform maintainer (increment 16): Labels from 9349c52 and 675c2c8; rules from 7f0c9f9 and e708de4; storage rows from d3c587f and d9180f8 (earlier df0cfa4, e5521b0) and cb38491; permanent deletion from trash/service.ts, orders/trash.ts and acceptanceLogService.ts. -->
 
 | ID | Priority | Where and what to do | Expected | Result / evidence / tester |
 | --- | --- | --- | --- | --- |
@@ -394,7 +394,7 @@ Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Exclu
 
 ## Default order folders
 
-<!-- platform_engineer: from INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
+<!-- From INCREMENT_13_CONTRACT.md with A1–A3. Labels and codes confirmed by the owners' commits listed in STATUS.md (increment 13). -->
 
 Run these only if SharePoint or OneDrive is used; otherwise mark the rows `Excluded`. Use synthetic orders and a dedicated test library, never a customer's folder. See [Default order folders](../guides/ADMIN_GUIDE.md#default-order-folders). These steps have not yet been run against a real Microsoft 365 tenant.
 
@@ -446,7 +446,7 @@ For MAIL-09A through MAIL-09P, use two different mail clients (for example, desk
 
 ## Company-branded e-mail
 
-<!-- platform_engineer: from INCREMENT_14_CONTRACT.md with A1–A7; page labels from recovery_ops_engineer (8938525). -->
+<!-- From INCREMENT_14_CONTRACT.md with A1–A7; page labels from recovery ops maintainer (8938525). -->
 
 Use a test mailbox in each mail app. Use synthetic data only.
 

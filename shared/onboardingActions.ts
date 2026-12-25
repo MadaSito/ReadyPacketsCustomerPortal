@@ -2,7 +2,7 @@
  * Increment 12 (D4) — Shared embedded Automation Centre action contracts for the
  * configurable customer Welcome Wizard (`shared/onboardingActions.ts`).
  *
- * Owner: engagement_engineer.
+ * Owner: engagement maintainer.
  *
  * Safety invariants:
  *  - Only actions that work without an order context AND carry zero secrets in their

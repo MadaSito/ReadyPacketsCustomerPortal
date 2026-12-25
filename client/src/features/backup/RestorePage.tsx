@@ -1,5 +1,5 @@
 /**
- * /admin/backups/restore — read-only explanation of the operator restore procedure. Owner: audit engineer.
+ * /admin/backups/restore — read-only explanation of the operator restore procedure. Owner: audit maintainer.
  * Web-initiated restore is deliberately NOT offered in this release (integrator decision): restore runs only from the
  * host CLI into an explicitly named isolated target with operator-supplied credentials. This page never mutates.
  */

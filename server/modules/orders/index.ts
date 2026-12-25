@@ -1,5 +1,5 @@
 /**
- * Orders module — public service surface and factory. Owner: orders module engineer.
+ * Orders module — public service surface and factory. Owner: orders module maintainer.
  * Other modules import TYPES from here and reach the instance through `deps.services.orders` at call time.
  * See ./API.md for the contract (access policy, hooks, procedures, audit events).
  */
@@ -33,6 +33,7 @@ import type {
   OrderProductionScope,
 } from "./types.js";
 import { createWorkflowService, type WorkflowService } from "./workflows.js";
+import { editorDisplayNameInTx } from "./ports.js";
 import { createOrdersApiProvider } from "./publicApiProvider.js";
 import { createAccessService, type AccessService } from "./access.js";
 import { createRequirementsService, type FileUploadSlot, type FileUploadSlots, type RequirementsService } from "./requirements.js";
@@ -190,7 +191,9 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
     audit: deps.audit,
     actorCheck,
     rulesEnabled: (tx) => readSetting(deps.settings, ORDER_WORKFLOW_RULES_ENABLED, tx),
+    productionEnabled: (tx) => deps.settings.isFeatureEnabled("integrations.production", tx as Tx | undefined),
     checkStageTargets: (stages, tx) => checkStageTargets(deps.services, stages, tx),
+    editorDisplayName: (db, userId) => editorDisplayNameInTx(deps.services, db, userId, deps.logger),
     // Called only after wiring (gates is created just below).
     phasePolicyAvailable: async (policyPublicId, db) => {
       const info = await gates.phasePolicy({ tx: db, policyPublicId });
@@ -206,7 +209,7 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
   const requirements = createRequirementsService({ ...deps, policy, workflows, actorCheck, gates });
   const access = createAccessService({ ...deps, policy, actorCheck });
   let paymentProvider: OrderPaymentSummaryProvider | null = null;
-  const stageRuntime = createStageRuntime({ db: deps.db, clock: deps.clock, services: deps.services, workflows });
+  const stageRuntime = createStageRuntime({ db: deps.db, clock: deps.clock, services: deps.services, workflows, crypto: deps.crypto, audit: deps.audit });
   const orders = createOrderService({ ...deps, policy, catalog, workflows, requirements, access, gates, stageRuntime, paymentSummary: () => paymentProvider });
   const stages = createStagesService({
     db: deps.db,

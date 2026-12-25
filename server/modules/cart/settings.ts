@@ -1,6 +1,6 @@
 /**
  * Cart, checkout, and upsell settings and feature switches (Increments 04–06).
- * Owner: recovery_ops_engineer.
+ * Owner: recovery ops maintainer.
  *
  * Both feature flags ship disabled by default (`feature.cart = false`, `feature.cart.upsell = false`);
  * every toggle is durably audited (`platform.feature.changed` / `cart.upsell_feature_toggled`).

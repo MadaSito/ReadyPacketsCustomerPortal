@@ -1,6 +1,6 @@
 # `client/src/features/integrations/production` — Verification (Increment 04 Part B, T1 / B4)
 
-Owner: `siem_engineer`.
+Owner: SIEM maintainer.
 
 All views in `client/src/features/integrations/production/**` are designed and tested against WCAG 2.2 AA (`client/src/test/a11y.tsx` `pageA11y` light and dark document scans).
 
@@ -26,6 +26,6 @@ All views in `client/src/features/integrations/production/**` are designed and t
 
 ## 2. Not Checked Here (Browser / Partner Scope)
 
-- Real-browser visual layout, computed color contrast, and zero-overflow checks at `1440 px`, `390 px`, and `320 px` in light and dark themes: **not checked** in jsdom (`color-contrast` and CSS media layout require Chromium in Package Z, owned by `ui_foundation_engineer`).
+- Real-browser visual layout, computed color contrast, and zero-overflow checks at `1440 px`, `390 px`, and `320 px` in light and dark themes: **not checked** in jsdom (`color-contrast` and CSS media layout require Chromium in Package Z, owned by UI foundation maintainer).
 - Assistive-technology screen-reader announcement walkthrough (NVDA / VoiceOver): **not checked** in jsdom.
-- End-to-end MySQL-backed tRPC procedures and cross-customer isolation probes for `order.requestP301`, `order.requestP401`, `order.retry`, and `order.redeliver`: owned and verified by `integrations_engineer` (`server/modules/integrations/production/**`) and `assurance_engineer` (`tests/integration/isolation.test.ts`).
+- End-to-end MySQL-backed tRPC procedures and cross-customer isolation probes for `order.requestP301`, `order.requestP401`, `order.retry`, and `order.redeliver`: owned and verified by integrations maintainer (`server/modules/integrations/production/**`) and assurance maintainer (`tests/integration/isolation.test.ts`).

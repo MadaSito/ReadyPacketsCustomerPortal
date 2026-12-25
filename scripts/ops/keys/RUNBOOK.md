@@ -1,6 +1,6 @@
 # Key management runbook
 
-Owner: platform engineer. Tools live in this folder. They never log key material, and their error messages name variables and rules only.
+Owner: platform maintainer. Tools live in this folder. They never log key material, and their error messages name variables and rules only.
 
 | Tool | Purpose | Exit codes |
 |---|---|---|
@@ -19,7 +19,7 @@ Owner: platform engineer. Tools live in this folder. They never log key material
 | `RP_PSEUDONYM_KEY` | Audit/SIEM pseudonyms; from increment 16 also the keyed tokens that keep the customer IDs of permanently deleted customers from being issued again | **No. Never rotate it and never lose it.** Rotating it breaks correlation across the rotation point, and from increment 16 a new key would no longer recognise the IDs of permanently deleted customers, so those IDs could be issued again to someone else. Keep it in the backup of your secrets. See `server/modules/identity/API.md` (Erasure tokens). |
 | `RP_TOKEN_HASH_KEY` | Hashes of single-use tokens (reset, invite, verification) | Rotation invalidates outstanding tokens. Users simply request new ones. |
 | `RP_AUDIT_CHAIN_KEY` | Tamper-evidence chain for audit events | Only at a documented chain checkpoint. Keep the old key offline to verify historic segments. |
-| `RP_BACKUP_KEY(_FILE)`, `RP_BACKUP_KEY_ID` | Backup archive encryption, owned by recovery_ops (see docs/runbooks/key-rotation.md) | Yes: keyring by id. Old ids must stay available for as long as archives under them are retained. |
+| `RP_BACKUP_KEY(_FILE)`, `RP_BACKUP_KEY_ID` | Backup archive encryption, owned by the recovery ops maintainer (see docs/runbooks/key-rotation.md) | Yes: keyring by id. Old ids must stay available for as long as archives under them are retained. |
 
 Each key is single-purpose and the values must be distinct. Prefer the `_FILE` variants (mode 0600, owned by the service user). The loader rejects group- or world-readable files and symlinks.
 
@@ -53,7 +53,7 @@ The AAD binds each ciphertext to its column and row, so copying a ciphertext int
 | `users.email:<id>`, `users.name:<id>`, `user_sessions.csrf:<id>`, `assurance_passkeys.name_enc:<id>`, `identity.token:<id>` | identity |
 | `job_runs.payload_enc:<ULID>`, `mail_outbox.payload_enc:<ULID>`, `mail_outbox.capture_enc:<ULID>` | jobs |
 | `audit_events.source_address:<id>`, `audit_cases.title`, `audit_case_notes.body`, `audit_legal_holds.label` | audit |
-| `backup_legal_holds.note` | recovery_ops |
+| `backup_legal_holds.note` | recovery ops maintainer |
 | `order_files.display_name`, `order_grants.invitee_email`, `order_notes.body` | orders/files |
 | `intake_submissions.answers`, `intake_submission_revisions.answers`, `intake_submission_revisions.note` | intake |
 | `engagement_order_messages.body`, `engagement_support_tickets.subject`, `engagement_support_ticket_messages.body` | engagement |

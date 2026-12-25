@@ -1,4 +1,4 @@
-/** identity feature — routes and navigation. Owner: identity engineer. Every page is lazy-loaded. */
+/** identity feature — routes and navigation. Owner: identity maintainer. Every page is lazy-loaded. */
 import { lazy } from "react";
 import { History, KeyRound, MonitorSmartphone, Settings, ShieldCheck, SlidersHorizontal, Users } from "lucide-react";
 import type { FeatureRoutes } from "@/lib/routes";

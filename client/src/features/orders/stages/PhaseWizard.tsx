@@ -1,9 +1,10 @@
 /**
- * D4 customer phase wizard — UI (package E, audit_engineer; D2.5 policy acknowledgement: engagement_engineer).
+ * D4 customer phase wizard — UI (package E, audit maintainer; D2.5 policy acknowledgement: engagement maintainer).
  * Pure view over `WizardWorkspace`: the container (`CustomerPhaseWizard`) supplies the workspace, `forPhase`
- * policy details, mutations and the action panels of other owners (questions: assurance; files: files_engineer).
+ * policy details, mutations and the action panels of other owners (questions: assurance; files: files maintainer).
  * The server enforces every rule; the client only shows them. Browser storage is never used.
  */
+import { Upload } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link } from "wouter";
 import type { StageActionKey } from "@shared/workflowStages";
@@ -142,7 +143,7 @@ export interface PhaseWizardProps {
   phasePolicy?: PhasePolicyState | null;
   /** Current phase requirement definitions from `orders.requirements.forOrder`, when available. */
   phaseRequirements?: PhaseRequirementsCatalog | null;
-  /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files_engineer's `onPendingChange`). */
+  /** Files selected, uploading or with an unknown outcome in a phase, optionally for one kind (files maintainer's `onPendingChange`). */
   pendingUploads?: (stageKey: string, kind?: "document" | "audio") => number;
   /** Files the customer already uploaded in a phase (documents / audio), for the step state and the summary. */
   uploadCounts?: (stageKey: string) => { documents: number; audio: number; documentNames?: readonly string[]; audioNames?: readonly string[] };
@@ -419,6 +420,22 @@ function StagePanel({
   const leaveRef = useRef<HTMLDivElement>(null);
   const seenLeave = useRef(leaveBlock);
   const [leaveShown, setLeaveShown] = useState(false);
+  const [responseUploadOpen, setResponseUploadOpen] = useState(false);
+  const responseUploadRef = useRef<HTMLDivElement>(null);
+  const responseUploadTriggerRef = useRef<HTMLButtonElement>(null);
+  const canUploadDocument = (stage as WizardStage & { canUploadDocument?: boolean }).canUploadDocument === true;
+  const closeResponseUpload = () => {
+    setResponseUploadOpen(false);
+    requestAnimationFrame(() => responseUploadTriggerRef.current?.focus());
+  };
+  const toggleResponseUpload = () => {
+    if (responseUploadOpen) {
+      closeResponseUpload();
+      return;
+    }
+    setResponseUploadOpen(true);
+    requestAnimationFrame(() => responseUploadRef.current?.focus());
+  };
   const pending = writable ? (pendingUploads?.(stage.key) ?? 0) : 0;
   useEffect(() => {
     if (leaveBlock === seenLeave.current) return;
@@ -492,7 +509,37 @@ function StagePanel({
               <p className="mt-1">Our team will reopen this phase so you can make the changes. You don't need to do anything until then.</p>
             ) : null}
             {!stage.locked && reopened ? <p className="mt-1">Our team asked for changes. Update this phase and submit it again.</p> : null}
+            {!stage.locked && canUploadDocument && waiting !== "status_action" ? (
+              <div className="mt-3">
+                <Button
+                  ref={responseUploadTriggerRef}
+                  size="sm"
+                  variant="secondary"
+                  leadingIcon={<Upload aria-hidden="true" />}
+                  aria-expanded={responseUploadOpen}
+                  onClick={toggleResponseUpload}
+                >
+                  Upload a response
+                </Button>
+              </div>
+            ) : null}
           </Callout>
+        ) : null}
+        {stage.review?.outcome === "changes_requested" && !stage.locked && canUploadDocument && waiting !== "status_action" && responseUploadOpen ? (
+          <section
+            ref={responseUploadRef}
+            tabIndex={-1}
+            aria-label="Upload a response"
+            className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4 outline-none"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="text-base font-semibold text-ink">Upload a response</h4>
+              <Button size="sm" variant="ghost" onClick={closeResponseUpload}>
+                Hide upload panel
+              </Button>
+            </div>
+            {renderAction("uploadDocuments", stage, false)}
+          </section>
         ) : null}
         {/* An earlier acceptance of a reopened phase belongs in the order history, not next to the reopened notice. */}
         {stage.review?.outcome === "accepted" && stage.state !== "reopened" ? <Callout tone="success">Our team accepted this phase.</Callout> : null}
@@ -559,8 +606,43 @@ function StagePanel({
               files={filesInDecisionNotice ? overviewFiles : undefined}
               allFilesHref={waiting === "status_action" ? allFilesHref : undefined}
               onSeeAllFiles={waiting === "status_action" ? onSeeAllFiles : undefined}
-              action={waiting === "payment" ? paymentAction : waitingAction?.(waiting)}
+              action={
+                waiting === "payment" ? (
+                  paymentAction
+                ) : waiting === "status_action" && canUploadDocument ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {waitingAction?.(waiting)}
+                    <Button
+                      ref={responseUploadTriggerRef}
+                      variant="secondary"
+                      leadingIcon={<Upload aria-hidden="true" />}
+                      aria-expanded={responseUploadOpen}
+                      onClick={toggleResponseUpload}
+                    >
+                      Upload a response
+                    </Button>
+                  </div>
+                ) : (
+                  waitingAction?.(waiting)
+                )
+              }
             />
+            {waiting === "status_action" && canUploadDocument && responseUploadOpen ? (
+              <section
+                ref={responseUploadRef}
+                tabIndex={-1}
+                aria-label="Upload a response"
+                className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-4 outline-none"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-base font-semibold text-ink">Upload a response</h4>
+                  <Button size="sm" variant="ghost" onClick={closeResponseUpload}>
+                    Hide upload panel
+                  </Button>
+                </div>
+                {renderAction("uploadDocuments", stage, false)}
+              </section>
+            ) : null}
             {error ? <Callout tone="danger" live="assertive">{error}</Callout> : null}
           </>
         ) : (

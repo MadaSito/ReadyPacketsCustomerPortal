@@ -1,6 +1,6 @@
 # Welcome wizard: customer runner (client)
 
-Increment 12 D7. Owner: ui_foundation_engineer. Server contract: `server/modules/onboarding/API.md` and `docs/engineering/INCREMENT_12_CONTRACT.md`.
+Increment 12 D7. Owner: UI foundation maintainer. Server contract: `server/modules/onboarding/API.md` and `docs/engineering/INCREMENT_12_CONTRACT.md`.
 
 ## Exports
 
@@ -11,7 +11,7 @@ Increment 12 D7. Owner: ui_foundation_engineer. Server contract: `server/modules
 | `SignedOutPage` (default) | `customer/SignedOutPage.tsx` | Public `/signed-out` page. |
 | `WelcomeFrame`, `InfoStepView`, `StepHeading`, `BlockedStepView`, `FinishStepView`, `LoadingStepView`, `LoadErrorStepView`, `DeclinedStayNotice`, `DeclineDialog` | `customer/RunnerViews.tsx` | Presentational screens. They make no data calls. |
 | `WELCOME_COPY`, `SIGNED_OUT_COPY`, `SIGNED_OUT_REASONS`, `SIGNED_OUT_SIGN_IN`, `signedOutReasonOf` | `customer/copy.ts` | Every customer-facing text. |
-| `WelcomeSlideContent`, `slideBodyForDisplay` | `shared/WelcomeSlideContent.tsx` | Slide renderer shared with the admin preview (recovery_ops_engineer). |
+| `WelcomeSlideContent`, `slideBodyForDisplay` | `shared/WelcomeSlideContent.tsx` | Slide renderer shared with the admin preview (recovery ops maintainer). |
 
 ## Routes
 

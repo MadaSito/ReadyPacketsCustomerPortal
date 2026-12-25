@@ -1,4 +1,4 @@
-/** audit feature — routes and navigation. Owner: audit engineer. Every page is lazy and admin-only; the server re-checks capabilities. */
+/** audit feature — routes and navigation. Owner: audit maintainer. Every page is lazy and admin-only; the server re-checks capabilities. */
 import { lazy } from "react";
 import { OrderHistoryTabLabel } from "./OrderHistoryTabLabel";
 import { ScrollText } from "lucide-react";

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "wouter";
 import type { TransferApplyInput, TransferApplyResult, TransferPreview } from "@server/modules/orders";
 import { errorMessage, safeError } from "@/lib/trpc";
-import { Badge, Button, Callout, Checkbox, Dialog, Field, Input, Select, StepUpCancelledError, Wizard } from "@/ui";
+import { Badge, Button, Callout, Checkbox, cn, Dialog, Field, Input, NAVIGATION_FOCUS_HEADING_CLASS, Select, StepUpCancelledError, Wizard } from "@/ui";
 import { newIdempotencyKey } from "../../shared";
 import { readWorkflowFile, workflowFileProblem } from "./transferFiles";
 
@@ -36,6 +36,10 @@ const steps = [
 const remove = "remove-gate";
 
 type WorkflowImportDecisions = Pick<TransferApplyInput, "decisions" | "policyMappings">;
+
+function draftBlockedReasons(workflow: TransferPreview["workflows"][number]) {
+  return (workflow.blockedActions ?? []).filter((entry) => entry.action === "draft");
+}
 
 export function WorkflowImportDialog({ close, preview, apply, policies, policyAvailability, reloadPolicies }: {
   close: () => void;
@@ -193,7 +197,7 @@ export function WorkflowImportDialog({ close, preview, apply, policies, policyAv
     size="lg" initialFocusRef={fileInput}>
     {result ? <div className="grid min-w-0 gap-4">
       <div role="status">
-        <h2 tabIndex={-1} ref={resultHeading} className="text-lg font-semibold text-ink">Import result</h2>
+        <h2 tabIndex={-1} ref={resultHeading} className={cn("inline-block text-lg font-semibold text-ink", NAVIGATION_FOCUS_HEADING_CLASS)}>Import result</h2>
         <p className="text-sm text-body">{draftCountText(result.results.filter((workflow) => workflow.draftPublicId).length)} Review each draft before publishing.</p>
         {result.replayed ? <p className="text-sm text-muted">Showing the result of the original import. No duplicate drafts were created.</p> : null}
       </div>
@@ -232,7 +236,9 @@ export function WorkflowImportDialog({ close, preview, apply, policies, policyAv
       </Callout> : null}
       {step === "plan" && plan && !plan.blocking.length ? <div ref={reviewFields} className="grid min-w-0 gap-4">
         <p className="text-sm text-body">Choose an action for each valid workflow. Invalid workflows can only be skipped.</p>
-        {plan.workflows.map((workflow) => <fieldset key={workflow.key}
+        {plan.workflows.map((workflow) => {
+          const draftBlocked = draftBlockedReasons(workflow);
+          return <fieldset key={workflow.key}
           className="grid min-w-0 gap-3 rounded-lg border border-line p-3">
           <legend className="max-w-full px-1 font-semibold text-ink [overflow-wrap:anywhere]">{workflow.name} ({workflow.key})</legend>
           <div className="flex flex-wrap gap-2">
@@ -249,11 +255,16 @@ export function WorkflowImportDialog({ close, preview, apply, policies, policyAv
               {finding.path ? <span className="font-mono">{finding.path}: </span> : null}<span>{finding.message}</span>
             </li>)}
           </ul> : null}
+          {draftBlocked.length ? <ul className="grid gap-1 pl-5 text-sm text-danger-ink [overflow-wrap:anywhere]">
+            {draftBlocked.map((entry, index) => <li key={`${entry.code}:${entry.key ?? index}:${index}`} className="list-disc">
+              {entry.message}
+            </li>)}
+          </ul> : null}
           <Field label={<span className="[overflow-wrap:anywhere]">Action for {workflow.name}</span>}
             error={highlightReviewErrors && workflow.valid && !choices.has(workflow.key) ? "Choose an action for this workflow." : undefined}>
             <Select className="w-full" disabled={!workflow.valid || busy} value={choices.get(workflow.key) ?? ""} placeholder="Choose an action"
               options={[{ value: "create", label: "Create as new workflow" },
-                { value: "draft", label: "Add as a draft of the existing workflow", disabled: !workflow.existing?.workflowPublicId || workflow.existing.hasDraft },
+                { value: "draft", label: "Add as a draft of the existing workflow", disabled: !workflow.existing?.workflowPublicId || workflow.existing.hasDraft || draftBlocked.length > 0 },
                 { value: "skip", label: "Skip" }]}
               onChange={(event) => {
                 const action = event.currentTarget.value;
@@ -269,7 +280,8 @@ export function WorkflowImportDialog({ close, preview, apply, policies, policyAv
           {choices.get(workflow.key) === "create" && workflow.suggestedKey ? <p className="text-sm text-muted [overflow-wrap:anywhere]">
             Suggested key: {workflow.suggestedKey}
           </p> : null}
-        </fieldset>)}
+        </fieldset>;
+        })}
         {unresolved.length ? <section className="grid min-w-0 gap-3" aria-label="Missing policies">
           <h3 className="font-semibold text-ink">Missing policies</h3>
           <p className="text-sm text-body">Choose a local policy or explicitly remove the gate. Removing it changes only the imported draft.</p>

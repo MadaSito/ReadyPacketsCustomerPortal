@@ -1,5 +1,5 @@
 /**
- * Identity module — tRPC router (mounted at `trpc.identity.*`). Owner: identity module engineer.
+ * Identity module — tRPC router (mounted at `trpc.identity.*`). Owner: identity module maintainer.
  * Routers validate + guard + call the service. Business rules and scope live in the service.
  */
 import { z } from "zod";
@@ -15,6 +15,7 @@ import {
   sessionProcedure,
   staffProcedure,
 } from "../../trpc/trpc.js";
+import { isSystemStatusReasonCode } from "./live.js";
 import { emailSchema, newCustomerRefSchema, nameInputOf, nameInputShape, namePartsShape, refineNameInput, type NameParts } from "./normalize.js";
 import { billingDetailsSchema } from "../../../shared/billingDetails.js";
 import { AUTH_METHODS } from "../../../shared/domain.js";
@@ -97,7 +98,9 @@ const restrictionsInput = z.strictObject({
   allowUnknownCountry: z.boolean(),
 });
 
-const statusInput = z.strictObject({ customerId: publicId, status: z.enum(["active", "suspended", "deactivated"]), reasonCode });
+/** L-25i: a status change never carries a system reason code (refused here as INVALID_INPUT, and again in setStatus). */
+const statusReasonCode = reasonCode.refine((code) => !isSystemStatusReasonCode(code), { message: "That reason code is reserved for the system." });
+const statusInput = z.strictObject({ customerId: publicId, status: z.enum(["active", "suspended", "deactivated"]), reasonCode: statusReasonCode });
 
 const partsOf = (input: { firstName: string; lastName: string; preferredName: string | null }): NameParts => ({
   firstName: input.firstName, lastName: input.lastName, preferredName: input.preferredName,
@@ -436,7 +439,7 @@ export const identityRouter = router({
         .mutation(({ ctx, input }) => ctx.services.identity.admin.changeRole(ctx.session, input.userId, input.role, input.expectedVersion)),
       setStatus: adminProcedure
         .use(requireCapability("staff.manage"))
-        .input(z.strictObject({ userId: publicId, status: z.enum(["active", "suspended", "deactivated"]), reasonCode }))
+        .input(z.strictObject({ userId: publicId, status: z.enum(["active", "suspended", "deactivated"]), reasonCode: statusReasonCode }))
         .mutation(({ ctx, input }) => ctx.services.identity.admin.setStaffStatus(ctx.session, input.userId, input.status, input.reasonCode)),
     }),
   }),

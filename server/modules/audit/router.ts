@@ -1,5 +1,5 @@
 /**
- * Audit module — tRPC router (mounted at `trpc.audit.*`). Owner: audit engineer.
+ * Audit module — tRPC router (mounted at `trpc.audit.*`). Owner: audit maintainer.
  * Every procedure is admin-only (capability checked here AND re-checked inside the service), except
  * `orderActivity` and `orderStatusHistory`, which follows the orders read policy and returns the customer-safe projection to customers.
  */

@@ -8,11 +8,11 @@ Owner input received during session 01 (after the first build was integrated):
 
 `BUILD_CONTRACT.md` still governs everything (ownership, authorization, audit, errors, tx/lock rules,
 client conventions). This file only adds what the two features need so engineers can work in parallel.
-Only `/root` and ui_foundation run builds or browsers. Run one test file at a time. Commit with
-`scripts/dev/commit.sh`. Do not create migrations: `/root` generates `migrations/0001_*.sql` once after the
-schema changes land. Tell `/root` when your schema is final.
+Only the lead and the UI foundation maintainer run builds or browsers. Run one test file at a time. Commit with
+`scripts/dev/commit.sh`. Do not create migrations: the lead generates `migrations/0001_*.sql` once after the
+schema changes land. Tell the lead when your schema is final.
 
-## Decisions (ADR 0022, ADR 0023 — written by /root)
+## Decisions (ADR 0022, ADR 0023 — written by the lead)
 
 1. The catalog stays owner-controlled, versioned data. The matrix is shipped as a data file and loaded by an
    explicit, audited operator command. Nothing about packets or prices is hardcoded in application logic.
@@ -29,7 +29,7 @@ schema changes land. Tell `/root` when your schema is final.
 7. The feature is off until an administrator configures it. No live URL, secret or canon version ships as a
    default.
 
-## A. Catalog data (owner: portable_contract_engineer)
+## A. Catalog data (owner: portable contract maintainer)
 
 `data/catalog/readypackets-offerings-v3.0.json`, validated by `data/catalog/offerings.schema.json`:
 
@@ -79,9 +79,9 @@ through the orders catalog service as an audited ops session (same pattern as `s
 creates missing groups and products, writes a new product version only when content differs, stores the
 bundle rule, prints a summary. Never deletes. Refuses a file that fails the schema.
 
-## B. Orders (owner: orders_engineer)
+## B. Orders (owner: orders maintainer)
 
-Schema (final names; tell /root when done):
+Schema (final names; tell the lead when done):
 
 - `catalog_groups`: `group_key varchar(64) null unique`, `packet_number tinyint unsigned null unique`.
 - `catalog_products`: `packet_number tinyint unsigned null`, `tier enum('Basic','Standard','Premium') null`,
@@ -105,18 +105,18 @@ Service:
   `orders.getProductionScope(orderId: number, opts?: { tx?: DbOrTx }) → { orderId, orderPublicId, reference,
   ownerUserId, statusKey, lockState, origin, packets: { packetNumber: number; tier: "Basic" | "Standard" |
   "Premium" }[], otherItemCount: number } | null`.
-- Portable export/import: carry the new fields; coordinate with portable_contract_engineer on the v3 schema.
+- Portable export/import: carry the new fields; coordinate with portable contract maintainer on the v3 schema.
 
 Client (`client/src/features/orders/**`):
 
 - Admin catalog: show and edit packet number, tier, outcome, timeline, deliverables.
 - Order detail (customer and console): show tier, outcome, timeline and deliverables per item; show subtotal,
   discount and total when a discount exists.
-- The customer packet picker in the new-order wizard is built by ui_foundation_engineer in
+- The customer packet picker in the new-order wizard is built by UI foundation maintainer in
   `client/src/features/orders/customer/packets/**` against your catalog list output. Agree the exact output
   type with them first and export it.
 
-## C. Customer packet picker (owner: ui_foundation_engineer)
+## C. Customer packet picker (owner: UI foundation maintainer)
 
 Step 1 of the new-order wizard when the catalog has packet products: one card per packet (name, short
 description), a three-way tier choice per packet (radio group: not included / Basic / Standard / Premium)
@@ -126,7 +126,7 @@ and the discount when it applies — displayed amounts come from a server quote 
 Works at 320 px, keyboard-only and with screen readers (fieldset/legend, radio semantics, live region for
 the summary). Non-packet products keep the existing picker.
 
-## D. Production webhooks (owner: integrations_engineer; UI partner: siem_engineer; reviewer: http_security_engineer)
+## D. Production webhooks (owner: integrations maintainer; UI partner: SIEM maintainer; reviewer: HTTP security maintainer)
 
 Server, in `server/modules/integrations/production/**`:
 
@@ -163,7 +163,7 @@ Dispatch: a table `integration_production_dispatches` (order, phase `P101|P201`,
 delivered|failed|dead`, attempt count, idempotency key, payload SHA-256, the identity triple sent, safe
 response summary: HTTP status + up to 200 chars, requested-by, timestamps, correlation id). The payload body
 with personal data is stored encrypted for the retry window only and cleared once the dispatch is final.
-Written in the same transaction as the request (outbox), delivered by a job (ask jobs_engineer for the
+Written in the same transaction as the request (outbox), delivered by a job (ask jobs maintainer for the
 handler registration), bounded retries with backoff on network errors / 5xx / 429, no retry on other 4xx.
 Headers: `Content-Type: application/json`, `Idempotency-Key`, `X-ReadyPackets-Delivery`, correlation id.
 One delivered P101 per order and one delivered P201 per order; re-sending needs admin + step-up + a reason.
@@ -172,7 +172,7 @@ operator confirmation that the Phase I artifacts exist (the portal cannot see th
 
 Authorization: new capability `orders.production.trigger` (staff and admin) for requesting P101 / P201 and
 reading an order's dispatch history; re-send is admin + step-up; settings are `integrations.manage`.
-(`/root` adds the capability to `shared/capabilities.ts` on request — send the exact lines.)
+(the lead adds the capability to `shared/capabilities.ts` on request — send the exact lines.)
 
 Audit (durable, in-tx): `integration.production.settings.changed`, `…dispatch.requested`,
 `…dispatch.delivered`, `…dispatch.failed`, `…dispatch.dead`, `…dispatch.resent`, `…dispatch.refused`
@@ -185,15 +185,15 @@ resolves and validates the destination through the egress policy and returns the
 `order.requestP101`, `order.requestP201`, `order.resend`, `order.history`, `admin.listDispatches` (filters:
 phase, state, order reference, date).
 
-Client (siem_engineer, in `client/src/features/integrations/production/**`): admin page "Production
+Client (SIEM maintainer, in `client/src/features/integrations/production/**`): admin page "Production
 pipeline" under Integrations (settings form, destination test, dispatch list with filters) and a console-only
 order tab "Production" (state of Phase I and Phase II, payload preview, "Start Phase I", "Start Phase II"
 with the confirmation checkbox, history, re-send for admins). Customers never see the tab.
 
-Docs (integrations_engineer): `docs/integrations/PRODUCTION_WEBHOOKS.md` (setup, payload rules, failure
+Docs (integrations maintainer): `docs/integrations/PRODUCTION_WEBHOOKS.md` (setup, payload rules, failure
 handling, what is not verified), `server/modules/integrations/API.md`, `VERIFICATION.md`.
 
-## E. Documents (owner: compliance_engineer)
+## E. Documents (owner: compliance maintainer)
 
 Draft privacy notice: add the production pipeline as a recipient of order metadata, client name and email
 when an order is started. Admin and staff guides: catalog import, bundle rule, starting Phase I / Phase II.

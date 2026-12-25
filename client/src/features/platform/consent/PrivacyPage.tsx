@@ -1,4 +1,4 @@
-/** Account → Privacy and cookies (increment 04, package J). Owner: platform engineer. */
+/** Account → Privacy and cookies (increment 04, package J). Owner: platform maintainer. */
 import { useQuery } from "@tanstack/react-query";
 import { Cookie, Download } from "lucide-react";
 import { consent, useConsent } from "@/lib/consent";

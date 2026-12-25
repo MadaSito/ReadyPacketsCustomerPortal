@@ -1,5 +1,5 @@
 /**
- * Typed tRPC client + TanStack Query wiring. Owner: UI foundation engineer (integrator-seeded baseline).
+ * Typed tRPC client + TanStack Query wiring. Owner: UI foundation maintainer (integrator-seeded baseline).
  *
  * Usage in components:
  *   const trpc = useTRPC();
@@ -56,14 +56,16 @@ export function createApiClient() {
   return createTRPCClient<AppRouter>({
     links: [dropInfiniteDirectionLink, splitLink({
       // These mutations have dedicated, non-batch HTTP body budgets (workflow packages, config transfer, and bulk policy drafts).
+      // Factory reset operations also bypass batching so readiness/current/report never fail with 503 when batched alongside gated queries (Inc 25 D2).
       condition: ({ type, path }) =>
-        type === "mutation" &&
-        (path === "orders.admin.workflows.transfer.preview" ||
-          path === "orders.admin.workflows.transfer.applyImport" ||
-          path === "platform.admin.config.importPreview" ||
-          path === "platform.admin.config.importApply" ||
-          path === "compliance.policies.admin.bulkPreview" ||
-          path === "compliance.policies.admin.bulkCreate"),
+        path.startsWith("factoryReset.") ||
+        (type === "mutation" &&
+          (path === "orders.admin.workflows.transfer.preview" ||
+            path === "orders.admin.workflows.transfer.applyImport" ||
+            path === "platform.admin.config.importPreview" ||
+            path === "platform.admin.config.importApply" ||
+            path === "compliance.policies.admin.bulkPreview" ||
+            path === "compliance.policies.admin.bulkCreate")),
       true: httpLink(transport),
       false: httpBatchLink({ ...transport, maxItems: TRPC_MAX_BATCH_SIZE, maxURLLength: TRPC_CLIENT_MAX_URL_LENGTH }),
     })],

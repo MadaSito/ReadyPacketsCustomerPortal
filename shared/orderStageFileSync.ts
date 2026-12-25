@@ -12,7 +12,21 @@ const target = z.string().regex(/^[0-7][0-9A-HJKMNP-TV-Z]{25}$/u).nullable().def
 export const stageFoldersSchema = z.strictObject({
   documents: folder.default(DEFAULT_STAGE_FOLDERS.documents),
   audio: folder.default(DEFAULT_STAGE_FOLDERS.audio),
-}).default(DEFAULT_STAGE_FOLDERS);
+  createDocuments: z.boolean().optional(),
+  createAudio: z.boolean().optional(),
+}).transform(({ createDocuments, createAudio, ...rest }) => ({
+  ...rest,
+  ...(createDocuments === false ? { createDocuments: false } : {}),
+  ...(createAudio === false ? { createAudio: false } : {}),
+})).default(DEFAULT_STAGE_FOLDERS);
+
+/** True when a phase's folder for `kind` is pre-created for new orders (absent means true). */
+export function isStageFolderCreated(
+  folders: Pick<StageFolders, "createDocuments" | "createAudio"> | undefined,
+  kind: "documents" | "audio",
+): boolean {
+  return kind === "documents" ? folders?.createDocuments !== false : folders?.createAudio !== false;
+}
 
 export const stageFileSyncSchema = z.strictObject({
   originals: target,

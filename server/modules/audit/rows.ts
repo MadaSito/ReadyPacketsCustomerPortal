@@ -1,4 +1,4 @@
-/** Row ⇄ envelope mapping. Owner: audit engineer. */
+/** Row ⇄ envelope mapping. Owner: audit maintainer. */
 import type { AuditCategory, AuditOutcome, FieldCrypto, Severity } from "../../core/types.js";
 import type { ActorRole, AuditEnvelope, SourceAddressClass } from "./envelope.js";
 import type { auditEvents } from "./schema.js";

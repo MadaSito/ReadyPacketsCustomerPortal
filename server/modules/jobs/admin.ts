@@ -21,6 +21,8 @@ import { brandingSample, type MailBrandingSample } from "./mailBrandingSamples.j
 import { readMailPreview, storeMailPreview } from "./mailPreviewStore.js";
 import { readPolicyNoticeMailStates } from "./policyNoticeJobs.js";
 import { engineFor, ensureMaintenanceGate, gateDraining, jobAudit, MAINTENANCE_ID } from "./queue.js";
+import { assertFactoryResetNotHeld } from "../factoryReset/gate.js";
+import { FACTORY_RESET_STAGES } from "../factoryReset/schema.js";
 import { type JOB_STATES, jobAttempts, jobMaintenance, jobRuns, type MAIL_STATES, mailAttempts, mailManualResends, mailOutbox, mailTransportAttempts } from "./schema.js";
 
 type JobState = (typeof JOB_STATES)[number];
@@ -142,6 +144,20 @@ export function createJobsAdmin(deps: ModuleDeps) {
     return gate?.active ?? false;
   }
 
+  type FactoryResetBanner = { state: string; stage: string | null; stageIndex: number; stageCount: number };
+
+  /** Increment 25 (D10.5): the factory reset's public state for banners; no counts. An unreadable run table reads as held. */
+  async function factoryResetBanner(): Promise<FactoryResetBanner | null> {
+    const reset = deps.services.factoryReset as ModuleDeps["services"]["factoryReset"] | undefined;
+    if (!reset) return null;
+    try {
+      const run = await reset.gate.heldRun();
+      return run ? { state: run.state, stage: run.stage, stageIndex: run.stageIndex, stageCount: FACTORY_RESET_STAGES.length } : null;
+    } catch {
+      return { state: "unknown", stage: null, stageIndex: 0, stageCount: FACTORY_RESET_STAGES.length };
+    }
+  }
+
   async function limitVerification(subject: "request" | "confirm") {
     const verdict = await deps.rateLimiter.consume("expensive", `mail:audit-copy:${subject}`, 1);
     if (!verdict.allowed) {
@@ -253,7 +269,7 @@ export function createJobsAdmin(deps: ModuleDeps) {
     },
     async maintenanceBanner() {
       const active = await isDraining();
-      return { active, message: active ? activeMessage : null };
+      return { active, message: active ? activeMessage : null, factoryReset: await factoryResetBanner() };
     },
     maintenance: {
       customerAccess: customerMaintenance.customerAccess,
@@ -264,14 +280,25 @@ export function createJobsAdmin(deps: ModuleDeps) {
     },
     async setCustomerMaintenance(principal: SessionPrincipal | null, input: Parameters<typeof customerMaintenance.write>[1]) {
       await authorize(principal, "maintenance.manage");
-      return withCurrentAdminActor(principal, "maintenance.manage", (tx) => customerMaintenance.write(principal!, input, tx));
+      return withCurrentAdminActor(principal, "maintenance.manage", async (tx) => {
+        // Increment 25 (D10.4): customer maintenance cannot be turned off while a factory reset holds the gate.
+        if (!input.enabled) await assertFactoryResetNotHeld(tx, deps.clock.now());
+        return customerMaintenance.write(principal!, input, tx);
+      });
+    },
+    /** Increment 25 (D2): drain and customer-maintenance facts for the factory reset, locked FOR SHARE when `tx` is given. */
+    async factoryResetDrainFacts(tx?: Tx) {
+      const maintenance = tx ? await gateDraining(tx, "share") : await isDraining();
+      const counts = await drainCounts(tx ?? db);
+      const customerAccess = await customerMaintenance.customerAccess(tx);
+      return { maintenance, running: counts.running, unresolved: counts.unresolved, customerMaintenance: customerAccess.active };
     },
     async workerMaintenance(principal: SessionPrincipal | null) {
       await authorize(principal, "jobs.read");
       const active = await isDraining();
       const counts = await drainCounts(db);
       return { active, ...counts, state: !active ? "open" as const : counts.unresolved > 0 ? "unproved" as const
-        : counts.running > 0 ? "draining" as const : "queue_drained" as const };
+        : counts.running > 0 ? "draining" as const : "queue_drained" as const, factoryReset: await factoryResetBanner() };
     },
     async setMaintenance(principal: SessionPrincipal | null, input: { active: boolean; expectedActive: boolean }) {
       await authorize(principal, "maintenance.manage");
@@ -280,6 +307,8 @@ export function createJobsAdmin(deps: ModuleDeps) {
         const current = await gateDraining(tx, "update");
         if (current !== input.expectedActive) throw conflict("MAINTENANCE_CHANGED", "The maintenance state changed. Refresh and try again.");
         if (current === input.active) return { active: current };
+        // Increment 25 (D10.4): worker maintenance cannot be turned off while a factory reset holds the gate.
+        if (!input.active) await assertFactoryResetNotHeld(tx, deps.clock.now());
         if (!input.active) {
           const counts = await drainCounts(tx);
           if (counts.running || counts.unresolved) {

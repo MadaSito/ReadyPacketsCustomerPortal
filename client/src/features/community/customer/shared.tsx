@@ -1,5 +1,5 @@
 /**
- * Shared pieces for the customer community pages (ui_foundation for audit_engineer, package M).
+ * Shared pieces for the customer community pages (UI foundation maintainer for audit maintainer, package M).
  * Members appear only under their chosen display name; staff are marked with a text badge, never colour alone.
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

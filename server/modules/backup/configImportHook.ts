@@ -1,6 +1,6 @@
 /**
  * Increment 24 (contract C10.2; review M1, M4): configuration-import hook for the off-site backup policy.
- * Owner: backup engineer. Registered by `createBackupModule`.
+ * Owner: backup maintainer. Registered by `createBackupModule`.
  *
  * The policy names storage connections by public id. Storage connections and their `backups` assignment are not
  * carried by a configuration file (C9), so the hook only accepts a policy whose destination ids exist on this

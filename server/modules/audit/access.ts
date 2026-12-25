@@ -1,4 +1,4 @@
-/** Shared service context + zero-trust capability checks for the audit center. Owner: audit engineer. */
+/** Shared service context + zero-trust capability checks for the audit center. Owner: audit maintainer. */
 import { STEP_UP_CAPABILITIES, roleHasCapability, type Capability } from "../../../shared/capabilities.js";
 import { DomainError, forbidden } from "../../core/errors.js";
 import type { DbOrTx, SessionPrincipal } from "../../core/types.js";

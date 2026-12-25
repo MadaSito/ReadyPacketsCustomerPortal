@@ -2,7 +2,7 @@
  * Console-only "Automation" tab on `/admin/orders/:orderId/automation` (Increment 04 Part B, B4).
  *
  * Layout:
- * - Full-width top slot for `audit_engineer`'s `OrderWorkflowStageActionsPanel` ("Workflow stage actions")
+ * - Full-width top slot for audit maintainer's `OrderWorkflowStageActionsPanel` ("Workflow stage actions")
  * - Two columns at >= 900 px (`min-[900px]:grid-cols-2`), one column below 900 px down to 320 px:
  *   - Left column: Phase I (P101) and Phase II (P201) cards with payload previews, start actions,
  *     explicit disabled reasons, and an administrator link to `/admin/integrations/production`.
@@ -925,6 +925,16 @@ function ConsoleOrderAutomationPanel({
                   <ul className="list-disc space-y-1 pl-5">
                     {p201.validationErrors.map((err) => (
                       <li key={err.code}>{err.message}</li>
+                    ))}
+                  </ul>
+                </Callout>
+              ) : null}
+
+              {p201.warnings && p201.warnings.length > 0 ? (
+                <Callout tone="warning" title="Phase II (P201) workflow notice">
+                  <ul className="list-disc space-y-1 pl-5">
+                    {p201.warnings.map((warn) => (
+                      <li key={warn.code}>{warn.message}</li>
                     ))}
                   </ul>
                 </Callout>

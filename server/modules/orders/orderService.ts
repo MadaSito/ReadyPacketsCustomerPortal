@@ -26,12 +26,13 @@ import { priceOrder, type OrderPricing } from "./pricing.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
 import type { RequirementsService } from "./requirements.js";
 import type { OrderGatesService } from "./gates.js";
-import type { StageRuntime } from "./stageRuntime.js";
+import { isCanceledStatus, readStatusLookupInTx, type StageRuntime } from "./stageRuntime.js";
 import { createStatusColorResolver } from "./statusColors.js";
 import type { OrderStatusColor } from "../../../shared/orderStatusCatalog.js";
-import { customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
+import { assertStatusTargetOpen, customerChoicesFrom, customerPhaseStep, phaseExitBlock, stageIndexOfStatus, stageModelOf, type PhaseRunState } from "./stageModel.js";
 import { customerOrderAction, forwardOf, type CustomerOrderAction, type ForwardWording } from "./customerOrderAction.js";
 import { assertStageQuestionsAnswered } from "./questions.js";
+import { insertOrderRowInTx } from "./orderInsert.js";
 import type { OrderAttention, OrderPaymentState as OrderPaymentStateV7 } from "./schema.js";
 import { findState, initialState, isCancelState, transitionActionLabel, transitionsFrom, type WorkflowActor } from "./workflowTypes.js";
 
@@ -299,7 +300,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     if (!row || (row.promoLabel === null && row.promoDiscountMinor === 0)) return;
     const port = promotionsPort(deps.services);
     if (!port) return;
-    // Fail closed (/root G-C3-02): release only on compliance's authoritative exposure read in THIS transaction:
+    // Fail closed (the lead, G-C3-02): release only on compliance's authoritative exposure read in THIS transaction:
     // nothing ever paid (partial payments count), no open payable invoice, no pending provider capture, and no
     // provider payment attempt ever created (any status). Port absent, error (incl. compliance's NOWAIT lock
     // contention) or any exposure ⇒ the redemption stays used; the cancellation itself still succeeds.
@@ -400,34 +401,42 @@ export function createOrderService(deps: OrderServiceDeps) {
     const ownerRefHistoryId = groupRoot?.referenceStem ? await addOnAnchor(tx, groupRoot) : ownerRef.refHistoryId;
     const reference = await allocateStemReference(tx, referenceStem);
     const initial = initialState(workflow.definition);
-    await tx.insert(orders).values({
-      publicId,
-      reference,
-      referenceStem,
-      groupRootOrderId: groupRoot?.id ?? null,
-      ownerUserId,
-      ownerRefHistoryId,
-      projectName,
-      workflowVersionId: workflow.versionId,
-      statusKey: initial.key,
-      subtotalMinor: pricing.subtotalMinor,
-      discountMinor: pricing.discountMinor,
-      discountLabel: pricing.discountLabel,
-      promoDiscountMinor: pricing.promo?.promoDiscountMinor ?? 0,
-      promoLabel: pricing.promo?.label ?? null,
-      totalMinor,
-      currency,
-      origin: "portal",
-      createdByUserId: principal?.userId ?? null,
-      createKey: input.idempotencyKey,
-      submittedAt: now,
-      // Increment 07 (D9): a new order with something to pay starts unpaid; existing orders are never re-gated.
-      paymentState: totalMinor > 0 ? "unpaid" : "not_required",
-      createdAt: now,
-      updatedAt: now,
-    });
-    const [order] = await tx.select({ id: orders.id }).from(orders).where(eq(orders.publicId, publicId));
-    const orderId = order!.id;
+    const initialLookup = await readStatusLookupInTx(tx, workflow, initial.key);
+    const { id: orderId } = await insertOrderRowInTx(
+      tx,
+      { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
+      {
+        row: {
+          publicId,
+          reference,
+          referenceStem,
+          groupRootOrderId: groupRoot?.id ?? null,
+          ownerUserId,
+          ownerRefHistoryId,
+          projectName,
+          workflowVersionId: workflow.versionId,
+          statusKey: initial.key,
+          subtotalMinor: pricing.subtotalMinor,
+          discountMinor: pricing.discountMinor,
+          discountLabel: pricing.discountLabel,
+          promoDiscountMinor: pricing.promo?.promoDiscountMinor ?? 0,
+          promoLabel: pricing.promo?.label ?? null,
+          totalMinor,
+          currency,
+          origin: "portal",
+          createdByUserId: principal?.userId ?? null,
+          createKey: input.idempotencyKey,
+          submittedAt: now,
+          // Increment 07 (D9): a new order with something to pay starts unpaid; existing orders are never re-gated.
+          paymentState: totalMinor > 0 ? "unpaid" : "not_required",
+          createdAt: now,
+          updatedAt: now,
+        },
+        bound: workflow,
+        trigger: "create",
+        canceled: isCanceledStatus(initial.key, initialLookup),
+      },
+    );
     await tx.insert(orderLineItems).values(
       lineItems.map((item, index) => ({
         publicId: ulid(now.getTime()),
@@ -1380,6 +1389,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         promoLabel: row.promoLabel,
         bundleDiscountMinor: Math.max(0, row.discountMinor - row.promoDiscountMinor),
       };
+      assertStatusTargetOpen(bound, input.toStatus);
       await deps.requirements.onTransition(tx, input.principal, view, bound, input.toStatus, { skipRequirements: input.mode === "override" });
       const now = deps.clock.now();
       const result = await tx
@@ -1457,6 +1467,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           if (view.version !== input.expectedVersion) throw staleVersion();
           const actor = workflowActor(view);
           const bound = await workflows.byVersionId(tx, view.workflowVersionId);
+          assertStatusTargetOpen(bound, input.toStatus);
           const transition = actor ? transitionsFrom(bound.definition, view.statusKey, actor).find((t) => t.to === input.toStatus) : undefined;
           if (!transition) throw new DomainError("FORBIDDEN", "TRANSITION_NOT_ALLOWED", "That status change is not available for this order.");
           if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");
@@ -1556,6 +1567,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         if (row.lockState !== "none") throw orderLocked(row.lockState);
         if (row.version !== input.expectedVersion) throw staleVersion();
         const bound = await workflows.byVersionId(tx, row.workflowVersionId);
+        assertStatusTargetOpen(bound, input.toStatus);
         const transition = transitionsFrom(bound.definition, row.statusKey, "api").find((candidate) => candidate.to === input.toStatus);
         if (!transition) throw new DomainError("FORBIDDEN", "TRANSITION_NOT_ALLOWED", "That status change is not available for this order.");
         if (transition.requiresNote && !input.note) throw validation("NOTE_REQUIRED", "Please add a note explaining this change.");
@@ -1980,6 +1992,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         .from(orderLineItems)
         .where(eq(orderLineItems.orderId, orderId))
         .limit(500);
+      const statusLookup = await readStatusLookupInTx(db, null, order.statusKey);
       const packets = items
         .filter((item): item is { packetNumber: number; tier: PacketTier } => item.packetNumber !== null && item.tier !== null)
         .sort((a, b) => a.packetNumber - b.packetNumber);
@@ -1989,6 +2002,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         reference: order.reference,
         ownerUserId: order.ownerUserId,
         statusKey: order.statusKey,
+        statusCanceled: isCanceledStatus(order.statusKey, statusLookup),
         lockState: order.lockState,
         origin: order.origin,
         packets,

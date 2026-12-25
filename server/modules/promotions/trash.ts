@@ -1,5 +1,5 @@
 /**
- * Promotions trash participant (Increment 09, D2.2 / D2.5 / D2.6 / D2.8). Owner: siem_engineer.
+ * Promotions trash participant (Increment 09, D2.2 / D2.5 / D2.6 / D2.8). Owner: SIEM maintainer.
  *
  * Contract invariants:
  * - Redemption counts (`promo_batches.redemption_count`, `promo_codes.redemption_count`) and numeric

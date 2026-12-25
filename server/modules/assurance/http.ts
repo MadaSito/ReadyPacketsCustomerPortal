@@ -1,5 +1,5 @@
 /**
- * Assurance module — raw HTTP routes (uploads, downloads, signed webhooks). Owner: assurance module engineer.
+ * Assurance module — raw HTTP routes (uploads, downloads, signed webhooks). Owner: assurance module maintainer.
  * Leave empty if the module needs none. Routes mount under /api/assurance/… AFTER session resolution and
  * CSRF/origin enforcement, except routes registered through `registerRawRoutes` (signed webhooks only).
  */

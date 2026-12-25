@@ -1,5 +1,5 @@
 /**
- * Siem module — tRPC router (mounted at `trpc.siem.*`). Owner: siem module engineer.
+ * Siem module — tRPC router (mounted at `trpc.siem.*`). Owner: siem module maintainer.
  */
 import { adminProcedure, requireCapability, router } from "../../trpc/trpc.js";
 import {

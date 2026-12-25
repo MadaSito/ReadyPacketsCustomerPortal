@@ -1,6 +1,6 @@
 # Identity module — API (v1, signatures first)
 
-Owner: identity_engineer. Reach the instance as `deps.services.identity` (only inside methods / `init()`).
+Owner: identity maintainer. Reach the instance as `deps.services.identity` (only inside methods / `init()`).
 Types are exported from `server/modules/identity/index.ts`.
 
 ## Types
@@ -18,7 +18,7 @@ interface UserView {                            // decrypted SERVER-SIDE view �
 
 interface IssuedSession { token: string; csrfToken: string; absoluteExpiresAt: Date }
 // Caller passes it to ctx.transport.issue(issued) AFTER its transaction commits.
-// csrfToken = deriveSessionCsrfToken(sessionId, csrfSecret) from server/security/csrf.ts (http_security).
+// csrfToken = deriveSessionCsrfToken(sessionId, csrfSecret) from server/security/csrf.ts (HTTP security maintainer).
 ```
 
 ## Service interface (`IdentityModule`)
@@ -220,7 +220,7 @@ not update `lastSeenAt`. With `tx` it locks `users` then `user_sessions` (lock o
 
 ## Lock ordering (all modules)
 `users` row(s) → `user_sessions` row(s) → `identity_tokens` → other modules' rows (e.g. assurance account).
-Exception (orders/files, agreed with http_security): order-scoped mutations lock the `orders` row FIRST, then
+Exception (orders/files, agreed with the HTTP security maintainer): order-scoped mutations lock the `orders` row FIRST, then
 `users` → `user_sessions` (via `assertCurrent`) → grants → files. Identity itself never locks an orders row, so the
 two orders cannot interleave into a cycle with identity's own transactions.
 Identity never locks another module's rows. Admin mutations lock the ACTOR and TARGET users rows together in
@@ -357,12 +357,12 @@ disables enforcement.
 
 ### Ports consumed
 
-- `services.compliance.policyEnforcement.requiresRemediation(userId, role, tx?) → boolean` (assurance_engineer). When it is
+- `services.compliance.policyEnforcement.requiresRemediation(userId, role, tx?) → boolean` (assurance maintainer). When it is
   true, transition step `accept_policy` (always last in TRANSITION_STEPS) holds the session in remediation. It is
   evaluated on every resolve, so an extant full session past the deadline is held before any sweeper runs.
   Fail closed: the check throws if compliance is mounted without the port, if the role is missing, or if the port
   throws. Only a container without a compliance module (isolated harnesses) skips the step.
-- `services.protection.recordSignInSignal(signal)` (http_security_engineer). Optional. The banned-IP precheck runs at the HTTP
+- `services.protection.recordSignInSignal(signal)` (HTTP security maintainer). Optional. The banned-IP precheck runs at the HTTP
   entry points, before credentials are examined.
 
 ### Audit attributes
@@ -390,7 +390,7 @@ assertions; no group claims; no IdP-initiated responses (a response without a st
 | --- | --- | --- |
 | `GET /api/identity/saml/metadata` | in `registerIdentityHttpRoutes` | public SP metadata XML (no keys), `Cache-Control: public, max-age=3600`; 404 unless protocol = saml |
 | `GET /api/identity/saml/start?next=…` / `?ticket=…` | in `registerIdentityHttpRoutes` | same contract as `/sso/start` (Lax binder cookie, 303 to Entra HTTP-Redirect AuthnRequest). The Entra "Sign-on URL" / My Apps tile |
-| `POST /api/identity/saml/acs` | `createSamlAcsHandler(services): RequestHandler` (mounted isolated by http_security_engineer) | expects `req.body = { SAMLResponse: string, RelayState?: string }` (flat urlencoded ≤ 256 KiB, the only CSRF/Origin exemption). No session resolution, sets no cookie, `no-store`, `no-referrer`; always 303 to `/sso/complete?attempt=<publicId>` or `/sso/refused?reason=<SSO_*>` |
+| `POST /api/identity/saml/acs` | `createSamlAcsHandler(services): RequestHandler` (mounted isolated by HTTP security maintainer) | expects `req.body = { SAMLResponse: string, RelayState?: string }` (flat urlencoded ≤ 256 KiB, the only CSRF/Origin exemption). No session resolution, sets no cookie, `no-store`, `no-referrer`; always 303 to `/sso/complete?attempt=<publicId>` or `/sso/refused?reason=<SSO_*>` |
 `/sso/start` also dispatches to SAML when the protocol is saml, so existing buttons keep working.
 
 ### Validation (sso/saml.ts; every failure = generic refusal + audit `identity.sso.callback_refused` reason code + D7 signal)
@@ -481,6 +481,7 @@ Identity owns the `users` trash columns (`trashed_at`, `trashed_by_user_id`, `tr
   - An unknown id counts as gone (fails closed).
   - `lockGoneInTx` returns the ids that are trashed, tombstoned or unknown; an empty result means every owner is live.
   - Lock order: users first, then the owned rows.
+- Increment 27 (LD-27-1): `services.identity.users.displayNameInTx(tx, userId)` returns the trimmed full name for "last edited by", or null when the id is unknown, the account is trashed, or its name is erased or being erased (`isErasedUserRow` in live.ts: `purged_at` or `purge_started_at` set; the one definition, structural only, also used by order references and the customer-reference conversion, whose SQL twin is `erasedSql`; a `PURGED` reason code alone never counts, LD-25-12), or the name is empty or unreadable. It never returns the e-mail address. A deactivated account that is not trashed keeps its name. No lock and no audit.
 - The repo's `one()` and `byIds()` filter to live accounts by default. Only identity-internal callers pass `includeGone`. `getUser` and `getUserByPublicId` strip that option, so they return null for a trashed or tombstoned account.
 - Gated paths:
   - sign-in and password reset (through the repo)
@@ -536,7 +537,7 @@ Identity owns the `users` trash columns (`trashed_at`, `trashed_by_user_id`, `tr
 
 **Transition step.** `TRANSITION_STEPS` = `verify_email`, `mfa_challenge`, `enroll_mfa`, `acknowledge_recovery_codes`, `change_password`, `complete_onboarding`, `accept_policy`. `complete_onboarding` comes after every security step, so a password-only session can never accept or decline a policy, queue an automation or end a session through the wizard.
 
-**Port consumed** (`transitions.ts` `OnboardingPort`, owner integrations_engineer, at `deps.services.onboarding.port`):
+**Port consumed** (`transitions.ts` `OnboardingPort`, owner integrations maintainer, at `deps.services.onboarding.port`):
 - `requiresOnboarding(userId, role, tx?, { userCreatedAt })` and `hasPreMfaIntro(userId, tx?)`.
 - They are called for customers only. Staff and administrators are never asked, so an administrator can always sign in and switch the wizard off.
 - No onboarding module in the container means no step. If the module is mounted without the port, or the port throws, the session is refused (fail closed, as with `accept_policy`).

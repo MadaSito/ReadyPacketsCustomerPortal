@@ -1,4 +1,4 @@
-/** Console invoices list (/admin/invoices) with status/order filters. Owner: orders_engineer (compliance admin UI). */
+/** Console invoices list (/admin/invoices) with status/order filters. Owner: orders maintainer (compliance admin UI). */
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Building2, Plus, Receipt } from "lucide-react";
 import { useState } from "react";

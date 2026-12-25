@@ -1,6 +1,6 @@
 # `client/src/features/docedit` — Portal Word Document Editor (Increment 06 D9)
 
-## Registry Export (for `/root` in `client/src/app/registry.ts`)
+## Registry Export (for the lead in `client/src/app/registry.ts`)
 ```ts
 import { doceditFeature } from "@/features/docedit/routes";
 ```

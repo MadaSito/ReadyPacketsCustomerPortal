@@ -3,7 +3,7 @@
  * A missing method fails closed (UNAVAILABLE) instead of silently skipping a security step.
  */
 import { DomainError } from "../../core/errors.js";
-import type { DbOrTx, Tx } from "../../core/types.js";
+import type { DbOrTx, Logger, Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { UserRole } from "../../../shared/domain.js";
 
@@ -49,7 +49,7 @@ export function identityPort(services: Services): IdentityPort {
   return { getUser, getUserByPublicId };
 }
 
-/** Increment 08 (D2): identity's name parts for the reference stem (identity_engineer's D1 port). */
+/** Increment 08 (D2): identity's name parts for the reference stem (identity maintainer's D1 port). */
 export interface NameParts {
   firstName: string;
   lastName: string;
@@ -126,7 +126,7 @@ export function compliancePort(services: Services): CompliancePort | null {
 }
 
 /**
- * Increment 05 (C3, /root decision G-C3-02): authoritative payment exposure of one order from compliance (billing),
+ * Increment 05 (C3, the lead's decision G-C3-02): authoritative payment exposure of one order from compliance (billing),
  * read in the cancelling transaction with the order's invoices locked. Not the display summary. Partial payments
  * count in grossPaidMinor. Absent ⇒ null ⇒ orders never releases a redemption automatically (fail closed).
  */
@@ -135,7 +135,7 @@ export interface OrderPaymentExposure {
   payableInvoiceOpen: boolean;
   providerCapturePending: boolean;
   /**
-   * /root scope decision (closes G-C3-02): true when ANY provider payment attempt row has ever been created for the
+   * The lead's scope decision (closes G-C3-02): true when ANY provider payment attempt row has ever been created for the
    * order, whatever its status (failed, cancelled, expired, ambiguous). Missing ⇒ treated as true (stays used).
    */
   providerAttemptEver: boolean;
@@ -197,7 +197,7 @@ export interface PromotionsPort {
   /** Optional: `feature.promotions`. When present and false, orders refuses codes with the uniform error. */
   isEnabled?(opts?: { tx?: DbOrTx }): Promise<boolean>;
   /**
-   * Optional (C1, siem_engineer): runs `fn` OUTSIDE any orders transaction — rate limits, lockout check, and durable
+   * Optional (C1, SIEM maintainer): runs `fn` OUTSIDE any orders transaction — rate limits, lockout check, and durable
    * recording of a PROMO_NOT_APPLICABLE refusal after `fn`'s transaction has rolled back. Orders wraps quote and
    * create with it whenever a code is present; never used inside a caller-held tx (checkout).
    */
@@ -232,4 +232,29 @@ export async function requirePromotions(services: Services, tx?: DbOrTx): Promis
   if (!port) throw promoNotApplicable();
   if (port.isEnabled && !(await port.isEnabled(tx ? { tx } : undefined))) throw promoNotApplicable();
   return port;
+}
+
+/**
+ * Increment 27 (C8 / N-27g, LD-27-1): an account's display name for "last edited by", through identity's own ports.
+ * Identity's `users.displayNameInTx` alone decides (its one erased definition, `isErasedUserRow`: purge timestamps only,
+ * never a reason label; plus trash); nothing here knows a column or an encryption context. The trimmed name, or null when identity answers null, throws, or the
+ * port is missing (fail closed to the neutral label). Never the e-mail address.
+ */
+export async function editorDisplayNameInTx(
+  services: Services,
+  tx: DbOrTx,
+  userId: number,
+  logger?: Logger,
+): Promise<string | null> {
+  const identity = (services as Partial<Services>).identity;
+  const displayName = method<(tx: DbOrTx, userId: number) => Promise<string | null>>((identity as { users?: unknown } | undefined)?.users, "displayNameInTx");
+  if (!displayName) return null;
+  try {
+    return await displayName(tx, userId);
+  } catch {
+    logger?.warn("workflow editor display name unavailable", {
+      code: "WORKFLOW_EDITOR_NAME_UNAVAILABLE",
+    });
+    return null;
+  }
 }
