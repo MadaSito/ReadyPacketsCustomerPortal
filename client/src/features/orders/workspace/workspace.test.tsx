@@ -17,7 +17,7 @@ import {
   CustomerOrderWorkspace,
   resetCustomerWorkspaceNavigationState,
 } from "./CustomerOrderWorkspace";
-import { OrderNextActionBanner } from "./OrderNextActionBanner";
+import { OrderNextActionBanner, resolveOrderCustomerActionState } from "./OrderNextActionBanner";
 import { PROJECT_TEAM_ALLOWED_PROPS, ProjectTeamCard } from "./ProjectTeamCard";
 
 const { handlers, calls } = vi.hoisted(() => ({
@@ -844,6 +844,51 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     const tablist = screen.getByRole("tablist", { name: "Order sections" });
     await user.click(within(tablist).getByRole("tab", { name: "Overview" }));
     await waitFor(() => expect(location.history?.at(-1)).toBe(`/orders/${ORDER_ID}`));
+    unmount();
+  });
+
+  it("R3: defensive Viewer payment banner states view-only access without claiming only the owner can pay", () => {
+    const base = makeWorkspace();
+    const paymentWs: WizardWorkspace = {
+      ...base,
+      stages: base.stages.map((s) => (s.key === "intake" ? { ...s, waitingOn: "payment" } : s)),
+    };
+    const { unmount } = renderUi(
+      <OrderNextActionBanner
+        orderPublicId={ORDER_ID}
+        accessRole="viewer"
+        statusKind="active"
+        workspace={paymentWs}
+      />,
+      { path: `/orders/${ORDER_ID}` },
+    );
+    expect(screen.getByText("Waiting for payment. Your access to this order is view-only.")).toBeInTheDocument();
+    expect(screen.queryByText(/Only the person who placed this order can pay/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Pay now/i })).not.toBeInTheDocument();
+    unmount();
+  });
+
+  it("R4: canceled terminal order with workspace undefined never resolves to or renders Order complete", () => {
+    expect(
+      resolveOrderCustomerActionState({
+        accessRole: "owner",
+        statusKind: "terminal",
+        canceled: undefined,
+        workspace: undefined,
+      }),
+    ).toEqual({ kind: "none", hasCustomerAction: false });
+
+    const { unmount } = renderUi(
+      <OrderNextActionBanner
+        orderPublicId={ORDER_ID}
+        accessRole="owner"
+        statusKind="terminal"
+        canceled={undefined}
+        workspace={undefined}
+      />,
+      { path: `/orders/${ORDER_ID}` },
+    );
+    expect(screen.queryByRole("heading", { name: "Order complete" })).not.toBeInTheDocument();
     unmount();
   });
 });

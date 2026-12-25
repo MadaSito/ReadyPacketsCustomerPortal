@@ -56,19 +56,19 @@ export function resolveOrderCustomerActionState({
 }): OrderCustomerActionState {
   const isViewer = accessRole === "viewer";
 
-  if (canceled) {
+  if (canceled || workspace?.progress.canceled) {
     return { kind: "canceled", hasCustomerAction: false };
   }
   if (workspaceError) {
     return { kind: "error", hasCustomerAction: false };
   }
-  if (statusKind === "terminal") {
-    return { kind: "completed", hasCustomerAction: false };
-  }
   if (!workspace) {
     return !isViewer && hasFallbackCustomerTransition
       ? { kind: "fallback_action", hasCustomerAction: true }
       : { kind: "none", hasCustomerAction: false };
+  }
+  if (statusKind === "terminal") {
+    return { kind: "completed", hasCustomerAction: false };
   }
 
   const current = currentStage(workspace);
@@ -245,7 +245,7 @@ export function OrderNextActionBanner({
               <h2 className="mt-0.5 break-words text-base font-semibold text-ink">{current.customerLabel}</h2>
               {isViewer ? (
                 <p className="mt-1 text-sm text-body">
-                  Waiting for payment. Only the person who placed this order can pay this invoice.
+                  Waiting for payment. Your access to this order is view-only.
                 </p>
               ) : (
                 <p className="mt-1 text-sm text-body">
