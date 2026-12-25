@@ -220,6 +220,13 @@ Notes on how the checks behave on this repository:
   and says that this is the second and last automatic re-run. Cost: at most one more runner job per refused job,
   and one more retry run that reads the jobs and logs. A refusal on attempt 3 still needs the lead's word for a
   hand re-run. What counts as a refusal, the install scripts and the port check are unchanged.
+- **Job ids must be digits (LD-P28).** A job id goes into a log URL and a log file name, so the step fetches a log
+  only for an id made of digits. Any other id of a failed job is not fetched; the step prints one line saying a
+  job id was rejected (without the value) and sets the decision to no re-run for the whole run. The decision
+  script refuses such an id on its own as well: a failed job whose id is not a positive integer, in the current
+  attempt or (on attempt 2) in attempt 1, means no re-run, never that job being left out of the "every failed job
+  is a refusal" test, and the script reads no log file for it. Tests in `preflight-retry-decide.test.ts` and
+  `preflight-retry-offline.test.ts` show no re-run for such ids; the mutations are in the PR body.
 - **Stalled package downloads in native-install (N-P47).** Two native-install jobs (PR #107 and PR #108) stopped
   producing output during the installer's package download and were cancelled at their job time limit, so their
   diagnostics did not run. On PR #114 (head `6c41563c`) every job, on both architectures, showed that the runner

@@ -141,6 +141,7 @@ export function offlineRun({ inputs, runId, repo, workflowText, jq = "/usr/bin/j
     dir,
     gh: probe.stdout.trim(),
     status: result.status,
+    stdout: result.stdout,
     stderr: result.stderr,
     summary: read(summary),
     calls: read(calls).split("\n").filter(Boolean),

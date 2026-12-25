@@ -8,6 +8,7 @@ type Offline = (input: { inputs: string; runId: string; repo: string; workflowTe
   dir: string;
   gh: string;
   status: number | null;
+  stdout: string;
   stderr: string;
   summary: string;
   calls: string[];
@@ -171,7 +172,7 @@ describe("pre-flight retry step, run offline", () => {
       .split("\n")
       .map((line) => line.replace(/(^|\s)#.*$/, ""))
       .join("\n");
-    const allowed = new Set(["gh", "jq", "node", "cat", "tail", "sed", "mkdir", "rm", "tee", "set", "cd", "echo", "case", "esac", "for", "in", "do", "done", "exit"]);
+    const allowed = new Set(["gh", "jq", "node", "cat", "tail", "sed", "mkdir", "rm", "tee", "set", "cd", "echo", "case", "esac", "for", "in", "do", "done", "continue", "exit"]);
     // Command substitutions are checked before quotes are blanked, so one inside "..." is seen too; no backticks.
     expect(uncommented).not.toContain("`");
     const substituted = [...uncommented.matchAll(/\$\(\s*([^\s)]*)/g)].map((m) => m[1] ?? "");
@@ -251,6 +252,26 @@ describe("pre-flight retry step, run offline", () => {
       expect(lastLine(out.decision)).toBe("rerun=none");
       expect(out.calls.filter((c) => !c.startsWith("served "))).toEqual([]);
       expect(out.status).toBe(0);
+    }
+  });
+
+  it("a failed job id that is not all digits: no fetch for it, one line without the value, and no re-run (LD-P28)", () => {
+    for (const id of ["4x2", "*", "null", "1 2"]) {
+      const dir = inputs([{ id: 42, preflight: "failure", log: rawLog }]);
+      const data = JSON.parse(readFileSync(join(dir, "jobs.json"), "utf8"));
+      data.jobs.push({ ...data.jobs[0], id, name: "other cell" });
+      data.total_count = data.jobs.length;
+      writeFileSync(join(dir, "jobs.json"), JSON.stringify(data));
+      const out = offline(dir);
+      expect(lastLine(out.decision)).toBe("rerun=none");
+      // No POST; the only log fetches are for digit ids ("1 2" is split by the shell into 1 and 2, and decide.mjs
+      // then refuses the id itself).
+      expect(out.calls.filter((c) => c.startsWith("denied "))).toEqual([]);
+      expect(out.calls.filter((c) => c.includes("/logs")).every((c) => /\/actions\/jobs\/(42|1|2)\/logs$/.test(c))).toBe(true);
+      expect(out.status).toBe(0);
+      expect(out.summary).toContain("run: no re-run (a failed job id is not a number)");
+      if (id !== "1 2") expect(out.stdout).toContain("a failed job id is not all digits; its log is not fetched, and nothing is re-run");
+      expect(out.stdout).not.toContain("4x2");
     }
   });
 

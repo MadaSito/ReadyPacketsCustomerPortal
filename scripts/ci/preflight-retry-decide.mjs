@@ -127,6 +127,8 @@ function decideLines({ run, jobs, logs, totalCount, runs, previous }) {
   // more than the eligible set.
   const failed = jobs.filter((job) => !["success", "skipped", "neutral"].includes(job.conclusion));
   if (failed.length === 0) return none("no failed job");
+  // A failed job whose id is not a number cannot be classified, so nothing in the run is re-run (fail closed).
+  if (failed.some((job) => !isId(job.id))) return none("a failed job id is not a number");
   const label = (job) => `job ${job.id} (${String(job.name)})`;
   if (attempt === 2) return decideSecond(entry, failed, jobs, logs, previous, label);
   const verdicts = failed.map((job) => ({ job, why: ineligible(entry, job, logs[String(job.id)], 1) }));
@@ -161,6 +163,9 @@ function decideSecond(entry, failed, jobs, logs, previous, label) {
   if (!Array.isArray(earlier)) return none([], "attempt-1 job list missing");
   if (!Number.isInteger(previous.totalCount) || previous.totalCount !== earlier.length) {
     return none([], `attempt-1 job list incomplete (${earlier.length} of ${String(previous.totalCount)})`);
+  }
+  if (earlier.some((job) => job?.conclusion === "failure" && !isId(job.id))) {
+    return none([], "a failed job id of attempt 1 is not a number");
   }
   const lines = [];
   let ok = true;
@@ -254,6 +259,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const previous = earlierData === undefined ? undefined : { jobs: earlier, totalCount: earlierData?.total_count };
   const logs = {};
   for (const job of [...(jobs ?? []), ...(earlier ?? [])]) {
+    // Only a numeric id names a log file; decide() gives no re-run when a failed job's id is anything else.
+    if (!Number.isSafeInteger(job?.id) || job.id <= 0) continue;
     // Read without a check first: a log that was not downloaded (ENOENT) is left out; any other error stops here.
     try {
       logs[String(job.id)] = readFileSync(join(logDir, `job-${job.id}.log`), "utf8");

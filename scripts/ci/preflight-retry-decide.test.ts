@@ -393,9 +393,11 @@ describe("pre-flight retry wiring", () => {
     expect(workflow).toContain("rerun=$(tail -n 1 decision.txt | sed -n 's/^rerun=//p')");
     // The failed ids are read into a variable first, so a jq failure stops the step under set -e (L-CI30).
     expect(workflow).toContain(
-      `ids=$(jq -r '.jobs[]? | select(.conclusion == "failure") | .id' jobs.json "\${earlier[@]}")\n          for id in $ids; do\n`,
+      `ids=$(jq -r '.jobs[]? | select(.conclusion == "failure") | .id' jobs.json "\${earlier[@]}")\n          rejected=0\n          for id in $ids; do\n            [[ $id =~ ^[0-9]+$ ]] || { rejected=1; echo "a failed job id is not all digits; its log is not fetched, and nothing is re-run"; continue; }\n`,
     );
     expect(workflow).not.toMatch(/for id in \$\(/);
+    // A rejected id means no re-run even if decide.mjs were to print one (LD-P28).
+    expect(workflow).toContain("rerun=$(tail -n 1 decision.txt | sed -n 's/^rerun=//p')\n          [[ $rejected == 0 ]] || rerun=none\n");
   });
 
   it("lists exactly the workflows in the table as triggers (N-P49)", () => {
@@ -833,6 +835,45 @@ describe("pre-flight retry: a second and last re-run after attempt 2 (N-P50)", (
     expect(cli()).toBe("rerun=none");
     rmSync(join(dir, "logs", "job-1.log"));
     expect(cli(join(dir, "jobs-attempt-1.json"))).toBe("rerun=none");
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("pre-flight retry: a failed job id that is not a number (LD-P28)", () => {
+  const bad = (id: unknown) => ({ ...job(1), id }) as unknown as Job;
+
+  it.each([["a string of digits", "12"], ["a path", "../x"], ["a fraction", 1.5], ["zero", 0], ["a negative number", -3], ["null", null]])(
+    "means no re-run for the run on attempt 1 when one failed job's id is %s, even next to an eligible job",
+    (_label, id) => {
+      const result = dec({ run: run(), jobs: [job(15), bad(id)], logs: logs(15) });
+      expect(result).toEqual({ mode: null, rerun: [], lines: ["run: no re-run (a failed job id is not a number)"] });
+      expect(result.lines.join("\n")).not.toContain("../x");
+    },
+  );
+
+  it("means no re-run on attempt 2 when a failed job id of either attempt is not a number", () => {
+    const first = job(1, {}, { name: "cell" });
+    const second = job(101, {}, { name: "cell", run_attempt: 2 });
+    const previous = (...jobs: Job[]) => ({ jobs, totalCount: jobs.length });
+    const ok = dec({ run: run({ run_attempt: 2 }), jobs: [second], logs: logs(1, 101), previous: previous(first) });
+    expect(ok.mode).toBe("failed-jobs");
+    const badNow = dec({ run: run({ run_attempt: 2 }), jobs: [second, { ...bad("x"), run_attempt: 2 }], logs: logs(1, 101), previous: previous(first) });
+    expect(badNow.lines).toEqual(["run: no re-run (a failed job id is not a number)"]);
+    const badBefore = dec({ run: run({ run_attempt: 2 }), jobs: [second], logs: logs(1, 101), previous: previous(first, { ...bad("x"), name: "other" }) });
+    expect(badBefore.lines).toEqual(["run: no re-run on attempt 2 (a failed job id of attempt 1 is not a number)"]);
+  });
+
+  it("reads no log file for such an id on the command line, and prints rerun=none", () => {
+    const dir = mkdtempSync(join(tmpdir(), "preflight-retry-"));
+    writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
+    writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: 2, jobs: [job(36), bad("../secret")] }));
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(join(dir, "logs", "job-36.log"), refusalLog);
+    // A directory where that id would point: reading it would throw (EISDIR), so the test sees any attempt.
+    mkdirSync(join(dir, "logs", "job-..", "secret.log"), { recursive: true });
+    const out = execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs"), join(dir, "runs.json")], { encoding: "utf8" });
+    expect(out.trim().split("\n")).toEqual(["run: no re-run (a failed job id is not a number)", "rerun=none"]);
     rmSync(dir, { recursive: true, force: true });
   });
 });
