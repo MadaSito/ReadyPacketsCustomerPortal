@@ -298,6 +298,32 @@ describe("pre-flight retry marker in the job log", () => {
   });
 });
 
+describe("pre-flight retry decision on the raw log format (L-CI33)", () => {
+  // Cut from a real job log as the logs endpoint returns it: byte-order mark, timestamps and colour codes kept;
+  // addresses and process ids replaced.
+  const raw = load("scripts/ci/fixtures/preflight-refusal-log-raw.txt");
+  const lines = raw.split("\n");
+  const markerAt = lines.findIndex((line) => line.endsWith(MARKER));
+
+  it("is the raw format", () => {
+    expect(raw.startsWith("\ufeff")).toBe(true);
+    expect(raw).toContain("\u001b[36;1m");
+    expect(markerAt).toBeGreaterThan(0);
+  });
+
+  it("finds the marker, and the job is eligible", () => {
+    expect(hasMarker(raw)).toBe(true);
+    expect(dec({ run: run(), jobs: [job(11)], logs: { "11": raw } })).toMatchObject({ mode: "failed-jobs", rerun: [11] });
+  });
+
+  it("does not find it with the marker line removed, or with the log cut before the exit-75 line", () => {
+    for (const log of [lines.filter((_, i) => i !== markerAt).join("\n"), lines.slice(0, markerAt).join("\n")]) {
+      expect(hasMarker(log)).toBe(false);
+      expect(dec({ run: run(), jobs: [job(11)], logs: { "11": log } })).toMatchObject({ mode: null, rerun: [] });
+    }
+  });
+});
+
 describe("pre-flight retry wiring", () => {
   const workflow = load(".github/workflows/ci-preflight-retry.yml");
   const native = load(".github/workflows/native-install.yml");

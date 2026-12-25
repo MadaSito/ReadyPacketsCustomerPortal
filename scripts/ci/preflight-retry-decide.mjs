@@ -20,7 +20,7 @@
 // eligible, only the first eligible job is re-run and the other eligible jobs are reported and left red.
 // GitHub's re-run endpoints also re-run any job that depends on a re-run job; native-install has none (no
 // "needs:"), and scripts/ci/preflight-retry-decide.test.ts pins that.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -128,8 +128,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const jobs = Array.isArray(data?.jobs) ? data.jobs : null;
   const logs = {};
   for (const job of jobs ?? []) {
-    const file = join(logDir, `job-${job.id}.log`);
-    if (existsSync(file)) logs[String(job.id)] = readFileSync(file, "utf8");
+    // Read without a check first: a log that was not downloaded (ENOENT) is left out; any other error stops here.
+    try {
+      logs[String(job.id)] = readFileSync(join(logDir, `job-${job.id}.log`), "utf8");
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
   }
   const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount: data?.total_count });
   for (const line of lines) console.log(line);

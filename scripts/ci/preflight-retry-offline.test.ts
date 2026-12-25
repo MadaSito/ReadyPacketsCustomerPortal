@@ -1,0 +1,199 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
+
+type Offline = (input: { inputs: string; runId: string; repo: string; workflowText: string }) => {
+  dir: string;
+  gh: string;
+  status: number | null;
+  stderr: string;
+  summary: string;
+  calls: string[];
+  decision: string;
+};
+
+const root = resolve(import.meta.dirname, "../..");
+const load = (file: string) => readFileSync(join(root, file), "utf8");
+const { offlineRun, extractRunBlock, STUB, WORKFLOW, STEP_NAME } = (await import(join(root, "scripts/ci/preflight-retry-offline.mjs"))) as {
+  offlineRun: Offline;
+  extractRunBlock: (text: string, step?: string) => string;
+  STUB: string;
+  WORKFLOW: string;
+  STEP_NAME: string;
+};
+const { PREFLIGHT_STEP, MARKER } = (await import(join(root, "scripts/ci/preflight-retry-decide.mjs"))) as {
+  PREFLIGHT_STEP: string;
+  MARKER: string;
+};
+const workflow = load(WORKFLOW);
+const rawLog = load("scripts/ci/fixtures/preflight-refusal-log-raw.txt");
+const REPO = "example/portal";
+
+/** The log fetch line, as it must appear in the workflow step. */
+const FETCH =
+  'gh api --allow-escape-sequences "repos/$GH_REPO/actions/jobs/$id/logs" > "logs/job-$id.log" || rm -f -- "logs/job-$id.log"';
+
+const dirs: string[] = [];
+afterEach(() => {
+  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+type FailedJob = { id: number; preflight: "failure" | "success"; log?: string };
+/** Inputs as they would be fetched by hand: run.json, jobs.json and one raw log per failed job. */
+function inputs(failed: FailedJob[]) {
+  const dir = mkdtempSync(join(tmpdir(), "offline-inputs-"));
+  dirs.push(dir);
+  const repo = { full_name: REPO };
+  const run = { run_attempt: 1, actor: { login: "maintainer" }, triggering_actor: { login: "maintainer" }, repository: repo, head_repository: repo };
+  const jobs = failed.map(({ id, preflight }) => ({
+    id,
+    name: `upgrade ${id}`,
+    conclusion: "failure",
+    run_attempt: 1,
+    steps: ["Set up job", "Run actions/checkout@v7", PREFLIGHT_STEP, "Install and verify", "Complete job"].map((name, i) => ({
+      number: i + 1,
+      name,
+      conclusion: name === PREFLIGHT_STEP ? preflight : name === "Install and verify" ? (preflight === "failure" ? "skipped" : "failure") : "success",
+    })),
+  }));
+  writeFileSync(join(dir, "run.json"), JSON.stringify(run));
+  writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: jobs.length, jobs }));
+  for (const { id, log } of failed) if (log !== undefined) writeFileSync(join(dir, `job-${id}.log`), log);
+  return dir;
+}
+
+const offline = (dir: string, text = workflow) => {
+  const out = offlineRun({ inputs: dir, runId: "7", repo: REPO, workflowText: text });
+  dirs.push(out.dir);
+  return out;
+};
+const lastLine = (text: string) => text.trim().split("\n").at(-1);
+
+describe("pre-flight retry step, run offline", () => {
+  it("is the step's own run block, which fetches each log with --allow-escape-sequences", () => {
+    const block = extractRunBlock(workflow, STEP_NAME);
+    expect(block.startsWith("set -euo pipefail\n")).toBe(true);
+    expect(block).toContain("cat > decide.mjs <<'DECIDE'");
+    expect(block.split("\n").filter((line) => line.includes("/logs")).map((line) => line.trim())).toEqual([FETCH]);
+    // The workflow has exactly one run block, so the whole step is what runs here.
+    expect(workflow.match(/^\s+run: \|$/gm)).toHaveLength(1);
+  });
+
+  it("raw log with escape sequences: re-run of the failed jobs; the POST is recorded and not served", () => {
+    const out = offline(inputs([{ id: 42, preflight: "failure", log: rawLog }]));
+    expect(out.gh).toBe(join(out.dir, "bin", "gh"));
+    expect(lastLine(out.decision)).toBe("rerun=failed-jobs");
+    expect(out.calls).toEqual([
+      `served gh api repos/${REPO}/actions/runs/7`,
+      `served gh api repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`,
+      `served gh api --allow-escape-sequences repos/${REPO}/actions/jobs/42/logs`,
+      `denied gh api -X POST repos/${REPO}/actions/runs/7/rerun-failed-jobs --silent`,
+    ]);
+    // The denied POST fails the step (set -e), as a failed request would.
+    expect(out.status).toBe(1);
+    expect(out.summary).not.toContain(MARKER);
+    expect(out.summary).not.toContain("\u001b");
+  });
+
+  it("one eligible job among other failures: the single-job POST is recorded and not served", () => {
+    const out = offline(inputs([{ id: 42, preflight: "failure", log: rawLog }, { id: 43, preflight: "success", log: "plain\n" }]));
+    expect(lastLine(out.decision)).toBe("rerun=job:42");
+    expect(out.calls.filter((c) => !c.startsWith("served "))).toEqual([`denied gh api -X POST repos/${REPO}/actions/jobs/42/rerun --silent`]);
+    expect(out.status).toBe(1);
+  });
+
+  it("without the flag (main before this fix) the raw log is refused and nothing is posted", () => {
+    const out = offline(inputs([{ id: 42, preflight: "failure", log: rawLog }]), workflow.replace("gh api --allow-escape-sequences ", "gh api "));
+    expect(out.status).toBe(0);
+    expect(lastLine(out.decision)).toBe("rerun=none");
+    expect(out.calls.at(-1)).toBe(`refused-escapes gh api repos/${REPO}/actions/jobs/42/logs`);
+    expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
+  });
+
+  it("raw log with the marker removed, or cut before the exit-75 line: no re-run, nothing posted", () => {
+    const lines = rawLog.split("\n");
+    const cut = lines.slice(0, lines.findIndex((line) => line.endsWith(MARKER))).join("\n");
+    for (const log of [lines.filter((line) => !line.endsWith(MARKER)).join("\n"), cut]) {
+      const out = offline(inputs([{ id: 42, preflight: "failure", log }]));
+      expect(lastLine(out.decision)).toBe("rerun=none");
+      expect(out.calls.some((c) => c.includes("POST"))).toBe(false);
+    }
+  });
+
+  it("a log that was not fetched means no re-run", () => {
+    const out = offline(inputs([{ id: 42, preflight: "failure" }]));
+    expect(lastLine(out.decision)).toBe("rerun=none");
+    expect(out.calls.at(-1)).toBe(`missing gh api --allow-escape-sequences repos/${REPO}/actions/jobs/42/logs`);
+  });
+
+  it("does not take BASH_ENV or the caller's PATH into the step", () => {
+    const dir = mkdtempSync(join(tmpdir(), "offline-env-"));
+    dirs.push(dir);
+    writeFileSync(join(dir, "env.bash"), `echo sourced > ${JSON.stringify(join(dir, "sourced"))}\n`);
+    const saved = process.env.BASH_ENV;
+    process.env.BASH_ENV = join(dir, "env.bash");
+    try {
+      const out = offline(inputs([{ id: 42, preflight: "failure", log: rawLog }]));
+      expect(lastLine(out.decision)).toBe("rerun=failed-jobs");
+    } finally {
+      if (saved === undefined) delete process.env.BASH_ENV;
+      else process.env.BASH_ENV = saved;
+    }
+    expect(existsSync(join(dir, "sourced"))).toBe(false);
+  });
+
+  it("refuses to run when the step cannot be found", () => {
+    expect(() => offline(inputs([]), workflow.replace(`- name: ${STEP_NAME}`, "- name: renamed"))).toThrow(/step not found/);
+  });
+});
+
+describe("gh stub (default-deny)", () => {
+  const dir = mkdtempSync(join(tmpdir(), "offline-stub-"));
+  writeFileSync(join(dir, "gh"), STUB);
+  writeFileSync(join(dir, "run.json"), "{}\n");
+  writeFileSync(join(dir, "jobs.json"), "{}\n");
+  writeFileSync(join(dir, "job-5.log"), rawLog);
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const gh = (...args: string[]) => {
+    writeFileSync(join(dir, "calls.log"), "");
+    const r = spawnSync("/usr/bin/bash", ["--noprofile", "--norc", join(dir, "gh"), ...args], {
+      encoding: "utf8",
+      env: { PATH: "/nonexistent", GH_REPO: REPO, RUN_ID: "7", STUB_INPUTS: dir, STUB_CALLS: join(dir, "calls.log") },
+    });
+    return { status: r.status, out: r.stdout, call: readFileSync(join(dir, "calls.log"), "utf8").trim() };
+  };
+
+  it("serves the three GET shapes only", () => {
+    expect(gh("api", `repos/${REPO}/actions/runs/7`)).toMatchObject({ status: 0, out: "{}\n" });
+    expect(gh("api", `repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`)).toMatchObject({ status: 0, out: "{}\n" });
+    expect(gh("api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/5/logs`)).toMatchObject({ status: 0, out: rawLog });
+  });
+
+  it.each([
+    [["api", "-X", "POST", `repos/${REPO}/actions/runs/7/rerun-failed-jobs`, "--silent"]],
+    [["api", "-X", "POST", `repos/${REPO}/actions/jobs/5/rerun`, "--silent"]],
+    [["api", "-X", "GET", `repos/${REPO}/actions/runs/7`]],
+    [["api", "--method", "GET", `repos/${REPO}/actions/runs/7`]],
+    [["api", `repos/${REPO}/actions/runs/7`, "-f", "x=1"]],
+    [["api", `repos/${REPO}/actions/runs/7`, "-F", "x=1"]],
+    [["api", `repos/${REPO}/actions/runs/7`, "--field", "x=1"]],
+    [["api", `repos/${REPO}/actions/runs/7`, "--raw-field", "x=1"]],
+    [["api", `repos/${REPO}/actions/runs/7`, "--input", "run.json"]],
+    [["api", `repos/${REPO}/actions/runs/8`]],
+    [["api", `repos/other/portal/actions/runs/7`]],
+    [["api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/5/logs`, "--silent"]],
+    [["run", "rerun", "7"]],
+    [[]],
+  ])("denies and records %j", (args) => {
+    const r = gh(...args);
+    expect(r.status).toBe(1);
+    expect(r.out).toBe("");
+    expect(r.call).toBe(`denied gh ${args.join(" ")}`.trimEnd());
+  });
+
+  it("refuses a raw log fetched without --allow-escape-sequences, as gh does", () => {
+    expect(gh("api", `repos/${REPO}/actions/jobs/5/logs`)).toMatchObject({ status: 1, out: "" });
+  });
+});

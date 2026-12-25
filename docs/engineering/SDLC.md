@@ -166,7 +166,13 @@ Notes on how the checks behave on this repository:
   `scripts/ci/preflight-retry-decide.mjs`, with unit tests. Forks and Dependabot runs are skipped. The token
   can only manage Actions runs; no code is checked out. Any other failure, and a second refusal, is handled by
   hand. Results then name the attempt, for example "green on attempt 2 after pre-flight refusal on attempt 1
-  (log saved)"; the attempt-1 log stays on GitHub and is saved as before.
+  (log saved)"; the attempt-1 log stays on GitHub and is saved as before. The first live refusal (PR #105,
+  2026-12-24) was not re-run because the log fetch failed (`gh api` will not write a response with terminal escape
+  sequences, which job logs contain, so the missing log failed closed); the fetch now passes
+  `--allow-escape-sequences`, and `scripts/ci/preflight-retry-offline.mjs` runs the step's own run block offline from
+  saved inputs with a default-deny `gh` stub that never calls GitHub, because the checks before merge had not used the
+  workflow's own fetch command. Attempt 2 of that run was caused by an earlier replay tool (a wrapper around the real
+  gh, which the shell environment put behind the real gh on PATH) and is recorded as operator-caused, not as a retry.
 - **MySQL client tools.** The test job installs the Oracle MySQL 8.4 client from the vendor APT repository
   (signing key fingerprint checked before it is trusted), because the backup module calls `mysqldump` /
   `mysql` 8.4 and the hosted runner image ships 8.0. This mirrors the install requirement in
