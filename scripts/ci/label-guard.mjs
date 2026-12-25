@@ -3,10 +3,11 @@
 //
 //   node scripts/ci/label-guard.mjs [repo-dir=.] [allowlist=scripts/ci/label-guard-allow.txt]
 //
-// Fails (exit 1) on three kinds of text in any tracked text file:
+// Fails (exit 1) on four kinds of text in any tracked text file:
 //   label - a role label: lower-case words joined by underscores and ending in one of the role words below,
 //           or the reviewer's label;
 //   area  - a bare underscore area name used for a team (the area names below);
+//   spaced - an area word, then a space and a role word ("Package <letter>" counts as an area word);
 //   lead  - "/root" meaning the lead rather than a path. A real path is not matched: "/root/...", "/root:",
 //           "x/root", "${drive}/root", or "/root" in double quotes.
 // Each finding is printed as "<file>:<line>: <kind>"; the matched text itself is not printed. A file name with a
@@ -39,6 +40,14 @@ const AREAS = [
   ["storage", "sync"],
 ].map((parts) => parts.join(u));
 const ROOT = ["", "root"].join("/");
+// The same area words as a spaced phrase ("<area> <role word>"), plus "Package <letter>". An explicit list, so
+// generic phrases ("the engineer", "QA engineer", "software engineer") are not findings.
+const SPACED_AREAS = [
+  ...["orders", "identity", "audit", "delivery", "integrations", "assurance", "siem", "platform", "observability",
+    "compliance", "engagement", "files", "client", "jobs", "portable"],
+  ...AREAS.map((area) => area.split(u).join(" ")),
+  String.raw`package [a-z]`,
+];
 
 /** True when the string has a C0 control character or DEL. */
 const hasControl = (s) => [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
@@ -48,6 +57,7 @@ export const printable = (path) => (hasControl(path) ? JSON.stringify(path) : pa
 export const PATTERNS = {
   label: new RegExp(String.raw`\b(?:${REVIEWER}|[a-z][a-z_]*${u}(?:${ROLE_WORDS.join("|")}))\b`, "gi"),
   area: new RegExp(String.raw`\b(?:${AREAS.join("|")})\b`, "g"),
+  spaced: new RegExp(String.raw`\b(?:${SPACED_AREAS.join("|")}) (?:${ROLE_WORDS.join("|")})s?\b`, "gi"),
   lead: new RegExp(String.raw`(?<![\w/.@~}"-])${ROOT}(?![\w/:-]|\.\w)`, "g"),
 };
 
@@ -105,7 +115,7 @@ export function check({ files, allowlist }) {
   }
   const unused = [
     ...errors,
-    ...entries.filter((entry) => entry.fragment === null && !(entry.path in files)).map((entry) => `allowlist line ${entry.line}: ${printable(entry.path)} is not tracked`),
+    ...entries.filter((entry) => entry.fragment === null && !Object.hasOwn(files, entry.path)).map((entry) => `allowlist line ${entry.line}: ${printable(entry.path)} is not tracked`),
     ...entries.filter((entry) => entry.fragment !== null && !used.has(entry)).map((entry) => `allowlist line ${entry.line}: ${printable(entry.path)} allows nothing`),
   ];
   return { findings, allowed, unused };
@@ -120,7 +130,7 @@ export function decode(bytes) {
 
 function trackedTextFiles(repo) {
   const names = execFileSync("git", ["-C", repo, "ls-files", "-z"], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
-  const files = {};
+  const files = Object.create(null); // no prototype, so a file named "__proto__" is scanned like any other
   for (const name of names) {
     const full = join(repo, name);
     if (!existsSync(full) || !lstatSync(full).isFile()) continue;

@@ -20,6 +20,13 @@ const u = "_";
 const label = (...parts: string[]) => parts.join(u);
 const lead = ["", "root"].join("/");
 const kinds = (text: string) => scan(text).map((hit) => hit.kind);
+const spaced = (...words: string[]) => words.join(" ");
+const ROLES = ["engineer", "builder", "tester"];
+const SPACED_AREAS = [
+  "orders", "identity", "audit", "delivery", "integrations", "assurance", "siem", "platform", "observability",
+  "compliance", "engagement", "files", "client", "jobs", "portable", "ui foundation", "recovery ops", "portable ops",
+  "http security", "portable contract", "storage sync", "Package C",
+];
 
 describe("label guard patterns", () => {
   it("finds role labels, the reviewer label and bare area names", () => {
@@ -30,6 +37,26 @@ describe("label guard patterns", () => {
     expect(kinds(`Owner: ${label("Orders", "Engineer")}`)).toEqual(["label"]);
     for (const area of [["ui", "foundation"], ["recovery", "ops"], ["portable", "ops"], ["http", "security"], ["portable", "contract"], ["storage", "sync"]]) {
       expect(kinds(`owned by ${label(...area)} (L)`)).toEqual(["area"]);
+    }
+  });
+
+  it("finds each area word followed by a role word, in a comment and in a string", () => {
+    for (const area of SPACED_AREAS) {
+      for (const role of ROLES) {
+        expect(kinds(`// Owner: ${spaced(area, role)}.`), area + role).toEqual(["spaced"]);
+        expect(kinds(`const owner = "${spaced(area, role)}";`), area + role).toEqual(["spaced"]);
+      }
+    }
+    expect(kinds(`Owner: ${spaced("UI", "foundation", "Engineer")}`)).toEqual(["spaced"]);
+    expect(kinds(`asked the ${spaced("audit", "engineers")}`)).toEqual(["spaced"]);
+  });
+
+  it("leaves generic role phrases alone", () => {
+    for (const text of [
+      "the engineer", "an engineer", "the engineers", "QA engineer", "software engineer", "the builder", "report builder",
+      "query builder", "the tester", "audit trail builder output", "Package engineer", "orders engineering",
+    ]) {
+      expect(kinds(text), text).toEqual([]);
     }
   });
 
@@ -145,6 +172,16 @@ describe("label guard allowlist", () => {
   });
 });
 
+describe("label guard object keys", () => {
+  it("scans a file named __proto__ and does not treat inherited names as tracked", () => {
+    const files: Record<string, string> = Object.create(null);
+    files["__proto__"] = `// ${label("orders", "engineer")}`;
+    expect(check({ files, allowlist: "" }).findings).toEqual(["__proto__:1: label"]);
+    const result = check({ files: { "src/a.ts": "clean" }, allowlist: "constructor\ntoString" });
+    expect(result.unused).toEqual(["allowlist line 1: constructor is not tracked", "allowlist line 2: toString is not tracked"]);
+  });
+});
+
 describe("label guard file decoding", () => {
   const text = `// Owner: ${label("orders", "engineer")}\n`;
   it("decodes UTF-16 with a byte-order mark (both byte orders), so a label in such a file is found", () => {
@@ -188,6 +225,10 @@ describe("label guard command line", () => {
     expect(run()).toEqual({ code: 0, out: "label guard: 0 finding(s), 1 allowed, 0 allowlist problem(s)\n" });
     write("allow.txt", "src/a.ts :: // Owner:\nsrc/b.ts :: gone\n");
     expect(run().code).toBe(1);
+    write("allow.txt", "src/a.ts :: // Owner:\n");
+    write("__proto__", `// ${label("orders", "engineer")}\n`);
+    git("add", "__proto__");
+    expect(run()).toEqual({ code: 1, out: "__proto__:1: label\nlabel guard: 1 finding(s), 1 allowed, 0 allowlist problem(s)\n" });
     rmSync(dir, { recursive: true, force: true });
   });
 });
