@@ -11,6 +11,3 @@ docs/operations/INSTALL.md :: custom offerings JSON files outside `/home` and `
 
 # Not a comment: a test expectation that matches a validation message.
 scripts/ops/catalog/offerings.test.ts :: |extra|Unrecognized/i)
-
-# Not a comment: a test name. Kept until the lead rules on renaming it.
-server/modules/orders/orderGroups.test.ts :: describe("D3 add-on lock scope and order (

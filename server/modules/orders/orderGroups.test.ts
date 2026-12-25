@@ -200,7 +200,7 @@ describe("D3 add-on orders", () => {
   });
 });
 
-describe("D3 add-on lock scope and order (http_security findings)", () => {
+describe("D3 add-on lock scope and order (HTTP security findings)", () => {
   /** Opens a transaction on another connection that runs `body` and then holds its locks until `release()`. */
   function holdLocks(body: (tx: Parameters<Parameters<TestDb["db"]["transaction"]>[0]>[0]) => Promise<void>) {
     let release!: () => void;
