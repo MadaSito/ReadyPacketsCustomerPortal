@@ -116,8 +116,9 @@ describe("native-install diagnostics on a failure or a cancel (N-P47)", () => {
     }
     expect(diagnostics).toContain(`timeout 20 cat ${SETTINGS} 2>/dev/null || true`);
     expect(diagnostics).toContain("timeout 20 ss -Htinp state established || true");
-    // Only apt, apt-get, dpkg and apt's download methods, so other processes' arguments stay out of the log.
-    expect(diagnostics).toContain(String.raw`| grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/apt/methods/' || true`);
+    // Only apt, apt-get, dpkg and apt's download methods, so other processes' arguments stay out of the log;
+    // "[a]pt" keeps grep from listing itself.
+    expect(diagnostics).toContain(String.raw`| grep -E '(^|[ /])(apt|apt-get|dpkg)( |$)|/usr/lib/[a]pt/methods/' || true`);
     expect(diagnostics.match(/^ {8}timeout 20 /gm)).toHaveLength(5);
   });
 });
