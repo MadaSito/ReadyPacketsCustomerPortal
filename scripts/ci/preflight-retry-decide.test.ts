@@ -7,6 +7,11 @@ import { describe, expect, it } from "vitest";
 type Step = { number: number; name: string; conclusion: string | null };
 type Job = { id: number; name: string; conclusion: string | null; run_attempt: number; steps: Step[] };
 type Run = {
+  id?: number;
+  run_number?: number;
+  workflow_id?: number;
+  event?: string;
+  head_branch?: string;
   run_attempt: number;
   name?: string;
   path?: string;
@@ -15,7 +20,8 @@ type Run = {
   repository?: { full_name: string };
   head_repository?: { full_name: string };
 };
-type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number }) => {
+type Runs = { total_count?: number; workflow_runs?: unknown };
+type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number; runs?: Runs }) => {
   mode: "failed-jobs" | "job" | null;
   rerun: number[];
   lines: string[];
@@ -39,6 +45,11 @@ const withoutMarker = refusalLog.split("\n").filter((line) => !line.endsWith(MAR
 
 const repo = { full_name: "example/portal" };
 const run = (over: Partial<Run> = {}): Run => ({
+  id: 7000,
+  run_number: 40,
+  workflow_id: 101,
+  event: "pull_request",
+  head_branch: "feature/x",
   run_attempt: 1,
   name: "native-install",
   path: ".github/workflows/native-install.yml",
@@ -73,8 +84,21 @@ const job = (id: number, conclusions: Partial<Record<string, string | null>> = {
 };
 const product = "Install baseline, create live state, upgrade to HEAD and run smoke checks";
 
-/** The decision with a complete job list (total_count equal to the jobs read), as the jobs API returns it. */
-const dec: Decide = (input) => decide({ totalCount: input.jobs.length, ...input });
+/** One entry of the workflow runs list, as the API returns it, for a run. */
+const listed = (one: Run, over: Partial<Run> = {}) => ({
+  id: one.id,
+  run_number: one.run_number,
+  workflow_id: one.workflow_id,
+  event: one.event,
+  head_branch: one.head_branch,
+  ...over,
+});
+/**
+ * The decision with a complete job list (total_count equal to the jobs read), as the jobs API returns it, and a
+ * runs list in which the run is the newest of its workflow for its event and branch.
+ */
+const dec: Decide = (input) =>
+  decide({ totalCount: input.jobs.length, runs: { total_count: 1, workflow_runs: input.run ? [listed(input.run)] : [] }, ...input });
 const logs = (...ids: number[]) => Object.fromEntries(ids.map((id) => [String(id), refusalLog]));
 const productFailure = (id: number) => job(id, { [PREFLIGHT_STEP]: "success", [product]: "failure" });
 
@@ -237,9 +261,10 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     const dir = mkdtempSync(join(tmpdir(), "preflight-retry-"));
     writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
     writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: 2, jobs: [job(36), job(37)] }));
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
     mkdirSync(join(dir, "logs"));
-    const cli = () =>
-      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs")], { encoding: "utf8" })
+    const cli = (withRuns = true) =>
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs"), ...(withRuns ? [join(dir, "runs.json")] : [])], { encoding: "utf8" })
         .trim()
         .split("\n")
         .at(-1);
@@ -247,6 +272,11 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     expect(cli()).toBe("rerun=job:36");
     writeFileSync(join(dir, "logs", "job-37.log"), refusalLog);
     expect(cli()).toBe("rerun=failed-jobs");
+    // Without the runs file, or with a newer run in it, nothing is re-run (N-P51).
+    expect(cli(false)).toBe("rerun=none");
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 2, workflow_runs: [listed(run(), { id: 7001, run_number: 41 }), listed(run())] }));
+    expect(cli()).toBe("rerun=none");
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
     rmSync(join(dir, "logs", "job-36.log"));
     rmSync(join(dir, "logs", "job-37.log"));
     expect(cli()).toBe("rerun=none");
@@ -257,8 +287,9 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     writeFileSync(join(dir, "run.json"), JSON.stringify(run()));
     mkdirSync(join(dir, "logs"));
     writeFileSync(join(dir, "logs", "job-50.log"), refusalLog);
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(run())] }));
     const cli = () =>
-      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs")], { encoding: "utf8" })
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs"), join(dir, "runs.json")], { encoding: "utf8" })
         .trim()
         .split("\n");
     for (const body of [{ total_count: 1 }, { total_count: 1, jobs: { 50: job(50) } }, { total_count: 1, jobs: "x" }, null]) {
@@ -404,7 +435,7 @@ describe("pre-flight retry wiring", () => {
 
 describe("pre-flight retry decision for the container workflow (N-P49)", () => {
   const entry = WORKFLOWS.container;
-  const containerRun = (over: Partial<Run> = {}) => run({ name: "container", path: ".github/workflows/container.yml", ...over });
+  const containerRun = (over: Partial<Run> = {}) => run({ name: "container", path: ".github/workflows/container.yml", workflow_id: 102, ...over });
   const STACK = "compose stack (build, start, verify, restart)";
   const SETUP = "Set up the stack exactly as an operator would (self-signed certificate for localhost)";
   const E2E = "End-to-end checks";
@@ -593,5 +624,95 @@ describe("container workflow wiring (N-P49)", () => {
 
   it("re-runs no dependent jobs, because container has none", () => {
     expect(container).not.toMatch(/^\s*needs:/m);
+  });
+});
+
+describe("pre-flight retry: only the newest run of the workflow for its branch (N-P51)", () => {
+  const one = run();
+  const runsOf = (...entries: unknown[]) => ({ total_count: entries.length, workflow_runs: entries });
+  const decideWith = (runs: Runs | undefined, over: Partial<Run> = {}) => decide({ run: run(over), jobs: [job(80)], logs: logs(80), totalCount: 1, runs });
+  const containerOne = run({ name: "container", path: ".github/workflows/container.yml", workflow_id: 102 });
+
+  it("re-runs when the run is the newest for its branch, whatever else is in the list", () => {
+    const list = runsOf(
+      listed(one, { id: 7005, run_number: 45, head_branch: "main", event: "push" }),
+      listed(one, { id: 7004, run_number: 44, head_branch: "feature/x-2" }),
+      listed(one, { id: 7003, run_number: 43, head_branch: "feature/y" }),
+      listed(one),
+      listed(one, { id: 6990, run_number: 39 }),
+    );
+    expect(decideWith(list)).toMatchObject({ mode: "failed-jobs", rerun: [80] });
+  });
+
+  it("does not re-run when a newer run of the workflow exists for the same branch, from any event", () => {
+    for (const newer of [
+      listed(one, { id: 7001, run_number: 41 }),
+      listed(one, { id: 6000, run_number: 99 }),
+      listed(one, { id: 7002, run_number: 42, event: "push" }),
+      listed(one, { id: 7003, run_number: 43, event: "workflow_dispatch" }),
+    ]) {
+      const result = decideWith(runsOf(newer, listed(one)));
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines).toEqual([`run: no re-run (newer run ${newer.id} (number ${newer.run_number}) of this workflow for the same branch)`]);
+    }
+    // The same for container: a newer compose run on the branch means the refused run is not re-run.
+    const result = decide({ run: containerOne, jobs: [job(81)], logs: logs(81), totalCount: 1, runs: runsOf(listed(containerOne, { id: 7002, run_number: 42 }), listed(containerOne)) });
+    expect(result.mode).toBeNull();
+  });
+
+  it("fails closed when the list is missing or malformed, or the run is not on it exactly once", () => {
+    const cases: [Runs | undefined, RegExp][] = [
+      [undefined, /list of newer runs missing/],
+      [{ total_count: 0 }, /list of newer runs missing/],
+      [{ workflow_runs: "x" }, /list of newer runs missing/],
+      [runsOf(), /run not found once/],
+      [runsOf(listed(one, { id: 6990, run_number: 39 })), /run not found once/],
+      [runsOf(listed(one), listed(one)), /run not found once/],
+      [runsOf(listed(one, { run_number: 41 })), /run not found once/],
+      [runsOf(listed(one), listed(one, { id: 7009 })), /two runs with the same number/],
+      [runsOf(listed(one), null), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: "41" as unknown as number })), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: 41, head_branch: undefined })), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: 41, workflow_id: 0 })), /malformed/],
+      [runsOf(listed(one), listed(one, { id: 7001, run_number: 41, workflow_id: 102 })), /another workflow/],
+    ];
+    for (const [runs, why] of cases) {
+      const result = decideWith(runs);
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toMatch(why);
+    }
+  });
+
+  it("fails closed when the run's own id, number, workflow or branch is missing", () => {
+    for (const over of [{ id: undefined }, { run_number: 0 }, { workflow_id: "101" as unknown as number }, { head_branch: "" }, { head_branch: undefined }, { id: 1.5 }]) {
+      const result = decideWith(runsOf(listed(one)), over);
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines[0]).toBe("run: no re-run (run id, number, workflow or branch missing)");
+    }
+  });
+
+  it("compares branch names as data: a name that looks like a pattern or carries a newline matches only itself", () => {
+    for (const branch of ["feature/*", ".*", "a\nrerun=failed-jobs", "$(id)"]) {
+      const mine = run({ head_branch: branch });
+      const result = decide({ run: mine, jobs: [job(82)], logs: logs(82), totalCount: 1, runs: runsOf(listed(mine, { id: 7001, run_number: 41, head_branch: "feature/x" }), listed(mine)) });
+      expect(result).toMatchObject({ mode: "failed-jobs", rerun: [82] });
+      const stale = decide({ run: mine, jobs: [job(82)], logs: logs(82), totalCount: 1, runs: runsOf(listed(mine, { id: 7001, run_number: 41 }), listed(mine)) });
+      expect(stale.mode).toBeNull();
+      expect(stale.lines.every((line) => !/[\r\n]/.test(line))).toBe(true);
+    }
+  });
+
+  it("reads the list with the numeric workflow id only, and passes it to the decision", () => {
+    const workflow = load(".github/workflows/ci-preflight-retry.yml");
+    expect(workflow).toContain(
+      "          wid=$(jq -r '.workflow_id' run.json)\n" +
+        "          [[ $wid =~ ^[0-9]+$ ]] || { echo \"unexpected workflow id\" >&2; exit 1; }\n" +
+        '          gh api "repos/$GH_REPO/actions/workflows/$wid/runs?per_page=100" > runs.json\n',
+    );
+    expect(workflow).toContain("          node decide.mjs run.json jobs.json logs runs.json | tee decision.txt\n");
+    // No branch name or other run field is used by the shell of the step (the embedded script reads them as data).
+    const shell = workflow.replace(/^ {10}cat > decide\.mjs <<'DECIDE'\n[\s\S]*?\n {10}DECIDE$/m, "");
+    expect(shell).not.toContain("DECIDE");
+    expect(shell).not.toMatch(/head_branch|head_sha|\.event\b(?!\.workflow_run\.(id|conclusion|run_attempt|head_repository\.full_name|actor\.login|triggering_actor\.login)\b)/);
   });
 });

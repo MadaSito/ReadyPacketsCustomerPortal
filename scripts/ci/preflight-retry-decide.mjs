@@ -3,15 +3,18 @@
 // exit 75), for the workflows in WORKFLOWS. Used by .github/workflows/ci-preflight-retry.yml, which embeds an
 // identical copy of this file (scripts/ci/preflight-retry-decide.test.ts keeps the two equal).
 //
-//   node preflight-retry-decide.mjs <run.json> <jobs.json> <log-dir>
+//   node preflight-retry-decide.mjs <run.json> <jobs.json> <log-dir> <runs.json>
 //
-// run.json is the run from the runs API, jobs.json the jobs of attempt 1 from the jobs API, and <log-dir> holds
-// job-<id>.log for each failed job whose log was downloaded. Prints one line per job that did not pass, then the last line:
+// run.json is the run from the runs API, jobs.json the jobs of attempt 1 from the jobs API, <log-dir> holds
+// job-<id>.log for each failed job whose log was downloaded, and runs.json is the latest page of runs of the same
+// workflow from the workflow runs API. Prints one line per job that did not pass, then the last line:
 // "rerun=failed-jobs", "rerun=job:<id>" or "rerun=none". It decides only; the workflow reads only that last line
 // and makes the API call.
 //
 // The run's workflow is looked up in WORKFLOWS by its name, and its file must be the one in the table; a workflow
-// that is not in the table is never re-run. A failed job is eligible only when ALL of these hold: the run is
+// that is not in the table is never re-run. The run must also still be the newest run of its workflow for its branch,
+// whatever the event (N-P51): both workflows cancel a run in progress for the same branch, so re-running an older
+// run could cancel a newer one. If a newer run exists, or the run is not on the page read, nothing is re-run. A failed job is eligible only when ALL of these hold: the run is
 // attempt 1, from this repository and not from Dependabot; the job is not the tests job, and is one of the table's
 // jobs when the table names them; its only failed step is that workflow's pre-flight step (by name); every step
 // before it succeeded; every step after it was skipped, apart from that workflow's own always-run steps; and its
@@ -89,7 +92,7 @@ export function decide(input) {
   return { ...result, lines: result.lines.map((line) => String(line).replace(/[\r\n]+/g, " ")) };
 }
 
-function decideLines({ run, jobs, logs, totalCount }) {
+function decideLines({ run, jobs, logs, totalCount, runs }) {
   const none = (why) => ({ mode: null, rerun: [], lines: [`run: no re-run (${why})`] });
   // Every input must be present and well-formed; anything else means no re-run (fail closed).
   if (!Array.isArray(jobs)) return none("job list missing");
@@ -106,6 +109,8 @@ function decideLines({ run, jobs, logs, totalCount }) {
   const entry = typeof run.name === "string" && Object.hasOwn(WORKFLOWS, run.name) ? WORKFLOWS[run.name] : null;
   if (entry === null) return none(`workflow ${JSON.stringify(String(run.name))} is not in the table`);
   if (run.path !== entry.path) return none(`workflow file ${JSON.stringify(String(run.path))} is not ${entry.path}`);
+  const stale = notNewest(run, runs);
+  if (stale !== null) return none(stale);
 
   // Every job that did not pass counts, so "rerun-failed-jobs" (which also re-runs cancelled jobs) never re-runs
   // more than the eligible set.
@@ -133,6 +138,34 @@ function decideLines({ run, jobs, logs, totalCount }) {
   return { mode: "job", rerun: [chosen.id], lines };
 }
 
+const isId = (value) => Number.isSafeInteger(value) && value > 0;
+const isText = (value) => typeof value === "string" && value !== "";
+
+/**
+ * Null when the run is the newest run of its workflow for its branch on the page that was read; otherwise why not.
+ * Every event counts, because a push and a manual run on one branch share a concurrency group; counting a
+ * pull-request run as well only means fewer re-runs. The run number orders runs of one workflow. Anything missing
+ * or ambiguous fails closed.
+ */
+function notNewest(run, runs) {
+  if (!isId(run.id) || !isId(run.run_number) || !isId(run.workflow_id) || !isText(run.head_branch)) {
+    return "run id, number, workflow or branch missing";
+  }
+  const list = runs?.workflow_runs;
+  if (!Array.isArray(list)) return "list of newer runs missing";
+  if (list.some((other) => !isId(other?.id) || !isId(other.run_number) || !isId(other.workflow_id) || typeof other.head_branch !== "string")) {
+    return "list of newer runs malformed";
+  }
+  if (list.some((other) => other.workflow_id !== run.workflow_id)) return "list of newer runs has another workflow";
+  const same = list.filter((other) => other.head_branch === run.head_branch);
+  const self = same.filter((other) => other.id === run.id);
+  if (self.length !== 1 || self[0].run_number !== run.run_number) return "run not found once in the latest runs read";
+  if (same.some((other) => other.id !== run.id && other.run_number === run.run_number)) return "two runs with the same number";
+  const newer = same.filter((other) => other.run_number > run.run_number).sort((a, b) => b.run_number - a.run_number);
+  if (newer.length > 0) return `newer run ${newer[0].id} (number ${newer[0].run_number}) of this workflow for the same branch`;
+  return null;
+}
+
 function ineligible(entry, job, log) {
   if (job.conclusion !== "failure") return `conclusion ${job.conclusion}`;
   if (job.run_attempt !== 1) return `attempt ${job.run_attempt}`;
@@ -152,7 +185,7 @@ function ineligible(entry, job, log) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [runFile, jobsFile, logDir] = process.argv.slice(2);
+  const [runFile, jobsFile, logDir, runsFile] = process.argv.slice(2);
   const read = (file) => JSON.parse(readFileSync(file, "utf8"));
   const data = read(jobsFile);
   // A jobs.json without a jobs array still reaches decide(), which then prints "rerun=none".
@@ -166,7 +199,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       if (error?.code !== "ENOENT") throw error;
     }
   }
-  const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount: data?.total_count });
+  // Without a runs file there is no list of newer runs, so decide() prints "rerun=none".
+  const runs = runsFile === undefined ? undefined : read(runsFile);
+  const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount: data?.total_count, runs });
   for (const line of lines) console.log(line);
   console.log(`rerun=${mode === "failed-jobs" ? "failed-jobs" : mode === "job" ? `job:${rerun[0]}` : "none"}`);
 }
