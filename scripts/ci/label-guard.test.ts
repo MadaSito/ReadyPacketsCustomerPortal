@@ -25,7 +25,7 @@ const ROLES = ["engineer", "builder", "tester"];
 const SPACED_AREAS = [
   "orders", "identity", "audit", "delivery", "integrations", "assurance", "siem", "platform", "observability",
   "compliance", "engagement", "files", "client", "jobs", "portable", "ui foundation", "recovery ops", "portable ops",
-  "http security", "portable contract", "storage sync", "Package C",
+  "http security", "portable contract", "storage sync", "Package C", "backup",
 ];
 
 describe("label guard patterns", () => {
@@ -49,6 +49,31 @@ describe("label guard patterns", () => {
     }
     expect(kinds(`Owner: ${spaced("UI", "foundation", "Engineer")}`)).toEqual(["spaced"]);
     expect(kinds(`asked the ${spaced("audit", "engineers")}`)).toEqual(["spaced"]);
+  });
+
+  it("finds the phrase with the single word module between the area word and the role word", () => {
+    for (const area of SPACED_AREAS) {
+      expect(kinds(` * Owner: ${spaced(area, "module", "engineer")}.`), area).toEqual(["spaced"]);
+      expect(kinds(`owner = "${spaced(area, "module", "tester")}"`), area).toEqual(["spaced"]);
+    }
+    expect(kinds(spaced("audit", "other", "module", "engineer"))).toEqual([]);
+  });
+
+  it("finds a phrase wrapped over one line break and reports the line where it starts", () => {
+    const at = (text: string) => scan(text).map((hit) => `${hit.line}:${hit.kind}`);
+    expect(at(`published by the UI\n  ${spaced("foundation", "engineer")} - do not`)).toEqual(["1:spaced"]);
+    expect(at(`/**\n * Owner: ${"audit"}\n * engineer.\n */`)).toEqual(["2:spaced"]);
+    expect(at(`// Owner: ${spaced("identity", "module")}\n// builder`)).toEqual(["1:spaced"]);
+    expect(at(`# owned by ${"platform"}\r\n# tester`)).toEqual(["1:spaced"]);
+    expect(at(`x\n${spaced("audit", "engineer")} here`)).toEqual(["2:spaced"]);
+    expect(at(`${"audit"}\n\n${"engineer"}`)).toEqual([]);
+  });
+
+  it("leaves generic role phrases alone when they are wrapped over a line break", () => {
+    for (const [first, second] of [["the", "engineer"], ["QA", "engineer"], ["report", "builder"], ["software", "engineer"]]) {
+      expect(kinds(`asked ${first}\n * ${second} today`), first).toEqual([]);
+      expect(kinds(`asked ${first}\n${second} today`), first).toEqual([]);
+    }
   });
 
   it("leaves generic role phrases alone", () => {

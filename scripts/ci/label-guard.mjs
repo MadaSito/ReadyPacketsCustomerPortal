@@ -7,7 +7,9 @@
 //   label - a role label: lower-case words joined by underscores and ending in one of the role words below,
 //           or the reviewer's label;
 //   area  - a bare underscore area name used for a team (the area names below);
-//   spaced - an area word, then a space and a role word ("Package <letter>" counts as an area word);
+//   spaced - an area word, optionally "module", then a role word, separated by spaces ("Package <letter>" counts
+//           as an area word). The phrase may be wrapped over one line break (a comment leader such as "*", "//"
+//           or "#" may start the next line); it is then reported on the line where it starts;
 //   lead  - "/root" meaning the lead rather than a path. A real path is not matched: "/root/...", "/root:",
 //           "x/root", "${drive}/root", or "/root" in double quotes.
 // Each finding is printed as "<file>:<line>: <kind>"; the matched text itself is not printed. A file name with a
@@ -44,10 +46,13 @@ const ROOT = ["", "root"].join("/");
 // generic phrases ("the engineer", "QA engineer", "software engineer") are not findings.
 const SPACED_AREAS = [
   ...["orders", "identity", "audit", "delivery", "integrations", "assurance", "siem", "platform", "observability",
-    "compliance", "engagement", "files", "client", "jobs", "portable"],
-  ...AREAS.map((area) => area.split(u).join(" ")),
-  String.raw`package [a-z]`,
-];
+    "compliance", "engagement", "files", "client", "jobs", "portable", "backup"],
+  ...AREAS.map((area) => area.split(u)),
+  ["package", "[a-z]"],
+].map((words) => [words].flat());
+// A word gap: one space, or one line break with optional indentation and comment leader.
+const GAP = String.raw`(?: |[ \t]*\r?\n[ \t]*(?:(?:\*|//|#+|>|--)[ \t]*)?)`;
+const SPACED = String.raw`\b(?:${SPACED_AREAS.map((words) => words.join(GAP)).join("|")})(?:${GAP}module)?${GAP}(?:${ROLE_WORDS.join("|")})s?\b`;
 
 /** True when the string has a C0 control character or DEL. */
 const hasControl = (s) => [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
@@ -57,7 +62,7 @@ export const printable = (path) => (hasControl(path) ? JSON.stringify(path) : pa
 export const PATTERNS = {
   label: new RegExp(String.raw`\b(?:${REVIEWER}|[a-z][a-z_]*${u}(?:${ROLE_WORDS.join("|")}))\b`, "gi"),
   area: new RegExp(String.raw`\b(?:${AREAS.join("|")})\b`, "g"),
-  spaced: new RegExp(String.raw`\b(?:${SPACED_AREAS.join("|")}) (?:${ROLE_WORDS.join("|")})s?\b`, "gi"),
+  spaced: new RegExp(SPACED, "gi"),
   lead: new RegExp(String.raw`(?<![\w/.@~}"-])${ROOT}(?![\w/:-]|\.\w)`, "g"),
 };
 
@@ -89,6 +94,16 @@ export function scan(text) {
     for (const [kind, pattern] of Object.entries(PATTERNS)) {
       pattern.lastIndex = 0;
       if (pattern.test(line)) found.push({ line: index + 1, kind, text: line });
+    }
+    // A spaced phrase wrapped over this line's break: it starts on this line and ends on the next.
+    if (index + 1 < lines.length && !found.some((hit) => hit.line === index + 1 && hit.kind === "spaced")) {
+      const pair = `${line}\n${lines[index + 1]}`;
+      for (const match of pair.matchAll(PATTERNS.spaced)) {
+        if (match.index < line.length && match.index + match[0].length > line.length) {
+          found.push({ line: index + 1, kind: "spaced", text: pair });
+          break;
+        }
+      }
     }
   });
   return found;
