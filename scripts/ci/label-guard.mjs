@@ -143,37 +143,57 @@ export function decode(bytes) {
   return bytes.includes(0) ? null : bytes.toString("utf8");
 }
 
-// Opened once: no symlink is followed, and a FIFO or device cannot block the open. A flag missing on this
-// platform is left out rather than stopping the script from loading.
-const OPEN_FLAGS = (constants.O_RDONLY ?? 0) | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+// Opened once: a symlink as the last path component is not followed (O_NOFOLLOW), and a FIFO or device cannot
+// block the open. O_NOFOLLOW covers the last component only: a symlinked parent directory is still followed.
+// Without O_NOFOLLOW (outside Windows) the guard refuses to load, because it could then follow a tracked symlink.
+// On Windows the flag does not exist and is left out. A missing O_RDONLY or O_NONBLOCK is left out.
+/** The open flags for this platform; throws when O_NOFOLLOW is missing outside Windows. */
+export function openFlags(flags = constants, platform = process.platform) {
+  if (flags.O_NOFOLLOW === undefined && platform !== "win32") {
+    throw new Error(`label guard: O_NOFOLLOW is not available on ${platform}; refusing to run`);
+  }
+  return (flags.O_RDONLY ?? 0) | (flags.O_NOFOLLOW ?? 0) | (flags.O_NONBLOCK ?? 0);
+}
+const OPEN_FLAGS = openFlags(constants, process.platform);
 
 /** An error that stops the guard with one line naming the path and the error code. */
-class ReadError extends Error {}
+export class ReadError extends Error {}
+
+const cannotRead = (path, error) => new ReadError(`label guard: cannot read ${printable(path)}: ${error.code ?? "unknown error"}`);
 
 /**
  * Text of one tracked file, or null when it is skipped. The file is opened once and checked and read through that
- * descriptor, so nothing can be swapped in between. Skipped: a symlink (ELOOP), a file missing from the working tree
- * (ENOENT), and anything that is not a regular file (a directory such as a submodule entry, a FIFO, a device).
- * Skips are counted in the summary line. A binary file is read and then left out (text null), but is not counted
- * as a skip. Any other error fails the guard.
+ * descriptor, so nothing can be swapped in between. Skipped: a symlink as the last path component (ELOOP), a file
+ * missing from the working tree (ENOENT), and anything that is not a regular file (a directory such as a submodule
+ * entry, a FIFO, a device). Skips are counted in the summary line. A binary file is read and then left out (text
+ * null), but is not counted as a skip. Any other error fails the guard, including an error when closing the
+ * descriptor; when both the read and the close fail, the read error is the one reported. The descriptor is closed
+ * once on every path after a successful open.
+ * @param {{ openSync: Function, fstatSync: Function, readFileSync: Function, closeSync: Function }} [fs] for tests
  * @returns {{ text: string | null, skipped: boolean }}
  */
-export function readTrackedFile(full, path = full) {
+export function readTrackedFile(full, path = full, fs = { openSync, fstatSync, readFileSync, closeSync }) {
   let fd;
   try {
-    fd = openSync(full, OPEN_FLAGS);
+    fd = fs.openSync(full, OPEN_FLAGS);
   } catch (error) {
     if (error.code === "ELOOP" || error.code === "ENOENT") return { text: null, skipped: true };
-    throw new ReadError(`label guard: cannot read ${printable(path)}: ${error.code ?? "unknown error"}`);
+    throw cannotRead(path, error);
+  }
+  let result;
+  let failure = null;
+  try {
+    result = fs.fstatSync(fd).isFile() ? { text: decode(fs.readFileSync(fd)), skipped: false } : { text: null, skipped: true };
+  } catch (error) {
+    failure = error;
   }
   try {
-    if (!fstatSync(fd).isFile()) return { text: null, skipped: true };
-    return { text: decode(readFileSync(fd)), skipped: false };
+    fs.closeSync(fd);
   } catch (error) {
-    throw new ReadError(`label guard: cannot read ${printable(path)}: ${error.code ?? "unknown error"}`);
-  } finally {
-    closeSync(fd);
+    failure ??= error;
   }
+  if (failure !== null) throw cannotRead(path, failure);
+  return result;
 }
 
 /** Tracked text files by path, and the number of tracked paths skipped as not regular files. */
