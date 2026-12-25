@@ -760,17 +760,28 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     handlers.set("orders.get", () => baseOrder({ accessRole: "contributor", canShare: false, customerOrderAction: null }));
     handlers.set("orders.stages.workspace", () => contributorOpenWs);
 
-    // 1. Contributor with no server-reported action: no Action needed badge, no Your next step CTA, calm owner-submits line
+    // 1. Contributor with no server-reported action: no Action needed badge, no Your next step CTA, calm contributor role statement (G11 / S28-15)
     const noActionOverview = renderWorkspace(`/orders/${ORDER_ID}`);
-    await screen.findByText(/The person who placed this order submits this phase\. Files and questions remain available where the phase allows them\./i);
+    await screen.findByText(
+      "Only the person who placed this order can submit phases. You can still add files, answer questions and send messages where the phase allows.",
+    );
+    expect(screen.getByText("Contributor access")).toBeInTheDocument();
+    expect(screen.queryByText(/The person who placed this order submits this phase/i)).not.toBeInTheDocument();
     const tablist = screen.getByRole("tablist", { name: "Order sections" });
     expect(within(tablist).queryByRole("tab", { name: /Action needed/i })).not.toBeInTheDocument();
     expect(screen.queryByText("Your next step")).not.toBeInTheDocument();
     noActionOverview.unmount();
 
-    // 2. Contributor on /tasks also sees the calm owner-submits notice
+    // 2. Contributor on /tasks also sees the calm Contributor access callout (and never the old phase-specific line)
     const noActionTasks = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
-    expect(await screen.findByText("Submitted by the order owner")).toBeInTheDocument();
+    expect(await screen.findByText("Contributor access")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Only the person who placed this order can submit phases. You can still add files, answer questions and send messages where the phase allows.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Submitted by the order owner")).not.toBeInTheDocument();
+    expect(screen.queryByText(/The person who placed this order submits this phase/i)).not.toBeInTheDocument();
     noActionTasks.unmount();
 
     // 3. Contributor with pending acknowledgements DOES get Action needed badge and Your next step banner
@@ -890,5 +901,112 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     );
     expect(screen.queryByRole("heading", { name: "Order complete" })).not.toBeInTheDocument();
     unmount();
+  });
+
+  it("G10 (S28-13): header CustomerOrderActionButton navigates from Overview/tabs/sub-routes to /tasks and focuses #order-wizard-anchor; omits button on view action", async () => {
+    const user = userEvent.setup();
+    const base = makeWorkspace();
+    const contributorWs: WizardWorkspace = {
+      ...base,
+      stages: base.stages.map((s) =>
+        s.key === "intake" ? { ...s, canSubmit: false, canNext: false, waitingOn: null } : s,
+      ),
+      customerAcknowledgementsPending: 0,
+    };
+
+    // 1. Contributor on Overview: activating "Open order" lands on /tasks with focus on #order-wizard-anchor (never body)
+    handlers.set("orders.get", () =>
+      baseOrder({ accessRole: "contributor", canShare: false, customerOrderAction: "open" }),
+    );
+    handlers.set("orders.stages.workspace", () => contributorWs);
+    const contribView = renderWorkspace(`/orders/${ORDER_ID}`);
+    const openBtn = await screen.findByRole("button", { name: /Open order\s+–\s+Synthetic Workspace Order/i });
+    await user.click(openBtn);
+    await waitFor(() => expect(contribView.location.history?.at(-1)).toBe(`/orders/${ORDER_ID}/tasks`));
+    await waitFor(() => {
+      const anchor = document.getElementById("order-wizard-anchor");
+      expect(anchor).not.toBeNull();
+      expect(document.activeElement).toBe(anchor);
+    });
+    contribView.unmount();
+
+    // 2. Owner on a non-tasks tab (/files): activating "Continue order" lands on /tasks with focus on #order-wizard-anchor
+    handlers.set("orders.get", () => baseOrder({ accessRole: "owner", customerOrderAction: "continue" }));
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
+    const ownerFilesView = renderWorkspace(`/orders/${ORDER_ID}/files`);
+    const continueBtn = await screen.findByRole("button", { name: /Continue order\s+–\s+Synthetic Workspace Order/i });
+    await user.click(continueBtn);
+    await waitFor(() => expect(ownerFilesView.location.history?.at(-1)).toBe(`/orders/${ORDER_ID}/tasks`));
+    await waitFor(() => {
+      const anchor = document.getElementById("order-wizard-anchor");
+      expect(anchor).not.toBeNull();
+      expect(document.activeElement).toBe(anchor);
+    });
+    ownerFilesView.unmount();
+
+    // 3. Owner on a sub-route (/sharing): activating "Continue order" lands on /tasks with focus on #order-wizard-anchor
+    const ownerSubRouteView = renderWorkspace(`/orders/${ORDER_ID}/sharing`);
+    const continueFromSub = await screen.findByRole("button", { name: /Continue order\s+–\s+Synthetic Workspace Order/i });
+    await user.click(continueFromSub);
+    await waitFor(() => expect(ownerSubRouteView.location.history?.at(-1)).toBe(`/orders/${ORDER_ID}/tasks`));
+    await waitFor(() => {
+      const anchor = document.getElementById("order-wizard-anchor");
+      expect(anchor).not.toBeNull();
+      expect(document.activeElement).toBe(anchor);
+    });
+    ownerSubRouteView.unmount();
+
+    // 4. Terminal/canceled order with customerOrderAction="view": header button is not rendered
+    handlers.set("orders.get", () =>
+      baseOrder({ accessRole: "owner", statusKind: "terminal", customerOrderAction: "view" }),
+    );
+    const terminalView = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    expect(screen.queryByRole("button", { name: /View order/i })).not.toBeInTheDocument();
+    terminalView.unmount();
+
+    // 5. Owner on unstarted order (Overview & Your tasks): pressing Enter on "Start order" calls orders.start,
+    //    navigates to /tasks, and focuses #order-wizard-anchor
+    let started = false;
+    const startSpy = vi.fn().mockImplementation(() => {
+      started = true;
+      return { started: true, changed: true };
+    });
+    handlers.set("orders.start", startSpy);
+    handlers.set("orders.get", () =>
+      baseOrder({
+        accessRole: "owner",
+        customerOrderAction: started ? "continue" : "start",
+      }),
+    );
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
+
+    const ownerStartOverview = renderWorkspace(`/orders/${ORDER_ID}`);
+    const startBtn = await screen.findByRole("button", { name: /Start order\s+–\s+Synthetic Workspace Order/i });
+    startBtn.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith({ orderId: ORDER_ID }));
+    await waitFor(() => expect(ownerStartOverview.location.history?.at(-1)).toBe(`/orders/${ORDER_ID}/tasks`));
+    await waitFor(() => {
+      const anchor = document.getElementById("order-wizard-anchor");
+      expect(anchor).not.toBeNull();
+      expect(document.activeElement).toBe(anchor);
+    });
+    ownerStartOverview.unmount();
+
+    // Also on /tasks directly: pressing Enter on "Start order" calls orders.start and focuses #order-wizard-anchor
+    started = false;
+    startSpy.mockClear();
+    const ownerStartTasks = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    const startBtnOnTasks = await screen.findByRole("button", { name: /Start order\s+–\s+Synthetic Workspace Order/i });
+    startBtnOnTasks.focus();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(startSpy).toHaveBeenCalledWith({ orderId: ORDER_ID }));
+    await waitFor(() => {
+      const anchor = document.getElementById("order-wizard-anchor");
+      expect(anchor).not.toBeNull();
+      expect(document.activeElement).toBe(anchor);
+    });
+    ownerStartTasks.unmount();
   });
 });

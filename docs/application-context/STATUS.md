@@ -555,8 +555,9 @@ Scope implemented across Slices 0–5:
   `/acceptances`) with server-owned `OrderPhaseStepper` progress, single lifted `orders.stages.workspace` query,
   Viewer/Contributor read-only states (`N-28w` / `LD-28-1`), scrollable 44 px narrow tabs, mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`),
   unique accessible names on `/messages` row actions, and legacy `#order-wizard-anchor` redirect. Deferred follow-ups:
-  `N-28y` (non-owner waiting-reason server field), `N-28z` (shared `Breadcrumbs` 44 px touch targets in the later global
-  target-size PR alongside Button disabled-contrast), and `N-28aa` (gate order message composer on server `canPost`).
+  `N-28y` (non-owner waiting-reason server field), `N-28z` (shared `Breadcrumbs` 44 px touch targets and `RouteTabs`
+  `"Scroll tabs left"` / `"Scroll tabs right"` 36×44 px buttons at 320 px in the later global target-size PR alongside
+  Button disabled-contrast), and `N-28aa` (gate order message composer on server `canPost`).
 - **Pending before merge:** responsive browser pass by the tester at 320 px, 768 px and desktop in both themes, final
   CI on the Slice 5 head, and merge authorisation from the lead.
 

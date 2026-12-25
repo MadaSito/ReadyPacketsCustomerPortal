@@ -21,7 +21,14 @@ import { PRESENTATION_QUERY_KEY } from "@/app/shell/common";
 import { useAuthApi } from "@/lib/authApi";
 import { useTRPC } from "@/lib/trpc";
 import { Badge, Button, Callout, Card, RouteTabPanel, RouteTabs } from "@/ui";
-import { focusOrderWizardAnchor } from "../CustomerOrderActionButton";
+import {
+  clearPendingOrderWizardFocus,
+  consumeOrderWizardFocus,
+  focusOrderWizardAnchor,
+  hasPendingOrderWizardFocus,
+  requestOrderWizardFocus,
+  resetPendingOrderWizardFocus,
+} from "../CustomerOrderActionButton";
 import { WorkflowRulesPanel } from "../WorkflowRulesPanel";
 import { CustomerPhaseWizard, WORKSPACE_REFRESH_MS } from "../stages/CustomerPhaseWizard";
 import { currentStage, type WaitingKind } from "../stages/wizardModel";
@@ -63,14 +70,13 @@ const SUB_ROUTE_TITLES: Record<string, string> = {
   acceptances: "Acceptances",
 };
 
-// Survives route remount between `/orders/:orderId` and `/orders/:orderId/:tab` so B3 focus and C1 phase selection persist.
-let pendingTasksFocusOrderId: string | null = null;
+// Survives route remount between `/orders/:orderId` and `/orders/:orderId/:tab` so C1 phase selection persists.
 let pendingStepperSelection: { orderId: string; stageKey: string; token: number } | null = null;
 let stepperSelectionSeq = 0;
 
 /** D5: Test helper to clear cross-remount workspace navigation state between tests. */
 export function resetCustomerWorkspaceNavigationState(): void {
-  pendingTasksFocusOrderId = null;
+  resetPendingOrderWizardFocus();
   pendingStepperSelection = null;
 }
 
@@ -158,18 +164,16 @@ export function CustomerOrderWorkspace({
       : 0,
   );
   const [tasksFocusToken, setTasksFocusToken] = useState<number>(() =>
-    pendingTasksFocusOrderId === order.publicId ? 1 : 0,
+    hasPendingOrderWizardFocus(order.publicId) ? 1 : 0,
   );
 
   const { activeTab, subRoute } = resolveCustomerWorkspaceRoute(tab, search, currentHash);
 
-  // B3: Move focus to `#order-wizard-anchor` when arriving at `/tasks` from the Next-action banner or stepper.
+  // B3 / G10: Move focus to `#order-wizard-anchor` when arriving at `/tasks` from the header action, Next-action banner, or stepper.
   useEffect(() => {
-    if (activeTab !== "tasks") return;
-    if (!tasksFocusToken && pendingTasksFocusOrderId !== order.publicId) return;
-    if (pendingTasksFocusOrderId === order.publicId) {
-      pendingTasksFocusOrderId = null;
-    }
+    if (activeTab !== "tasks" || subRoute) return;
+    if (!tasksFocusToken && !hasPendingOrderWizardFocus(order.publicId)) return;
+    consumeOrderWizardFocus(order.publicId);
     let attempts = 0;
     const tryFocus = () => {
       if (document.getElementById("order-wizard-anchor")) {
@@ -181,7 +185,7 @@ export function CustomerOrderWorkspace({
     };
     let timer = window.setTimeout(tryFocus, 0);
     return () => window.clearTimeout(timer);
-  }, [tasksFocusToken, activeTab, order.publicId]);
+  }, [tasksFocusToken, activeTab, subRoute, order.publicId]);
 
   // C1: Consume any pending stepper phase selection across `/orders/:id` -> `/orders/:id/tasks` remounts.
   useEffect(() => {
@@ -195,9 +199,7 @@ export function CustomerOrderWorkspace({
     const tasksPath = `${base}/${order.publicId}/tasks`;
     return () => {
       if (typeof window !== "undefined" && window.location.pathname !== tasksPath) {
-        if (pendingTasksFocusOrderId === order.publicId) {
-          pendingTasksFocusOrderId = null;
-        }
+        clearPendingOrderWizardFocus(order.publicId);
         if (pendingStepperSelection?.orderId === order.publicId) {
           pendingStepperSelection = null;
         }
@@ -222,12 +224,10 @@ export function CustomerOrderWorkspace({
       event &&
       (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0 || event.defaultPrevented)
     ) {
-      if (pendingTasksFocusOrderId === order.publicId) {
-        pendingTasksFocusOrderId = null;
-      }
+      clearPendingOrderWizardFocus(order.publicId);
       return;
     }
-    pendingTasksFocusOrderId = order.publicId;
+    requestOrderWizardFocus(order.publicId);
     setTasksFocusToken((n) => n + 1);
   };
 
@@ -412,8 +412,8 @@ export function CustomerOrderWorkspace({
       return (
         <div id="order-wizard-anchor" tabIndex={-1} className="flex flex-col gap-4 outline-none">
           {actionState.kind === "contributor_readonly" ? (
-            <Callout tone="info" title="Submitted by the order owner">
-              The person who placed this order submits this phase. Files and questions remain available where the phase allows them.
+            <Callout tone="info" title="Contributor access">
+              Only the person who placed this order can submit phases. You can still add files, answer questions and send messages where the phase allows.
             </Callout>
           ) : null}
           <CustomerPhaseWizard

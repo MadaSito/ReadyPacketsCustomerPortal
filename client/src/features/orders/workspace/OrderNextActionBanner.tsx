@@ -317,17 +317,17 @@ export function OrderNextActionBanner({
     );
   }
 
-  // Non-owner Contributor with no server-reported phase submission or acknowledgement pending (G2 / S28-11)
+  // Non-owner Contributor with no server-reported phase submission or acknowledgement pending (G2 / S28-11 / G11 / S28-15)
   if (state.kind === "contributor_readonly") {
     return (
       <div className="rounded-[var(--radius-card)] border border-line bg-surface-soft p-5">
         <div className="flex min-w-0 items-start gap-3">
           <Info className="mt-0.5 size-5 shrink-0 text-action" aria-hidden="true" />
           <div className="min-w-0">
-            <p className="text-xs font-medium uppercase tracking-wide text-muted">Current phase</p>
+            <p className="text-xs font-medium uppercase tracking-wide text-muted">Contributor access</p>
             <h2 className="mt-0.5 break-words text-base font-semibold text-ink">{current.customerLabel}</h2>
             <p className="mt-1 text-sm text-body">
-              The person who placed this order submits this phase. Files and questions remain available where the phase allows them.
+              Only the person who placed this order can submit phases. You can still add files, answer questions and send messages where the phase allows.
             </p>
           </div>
         </div>

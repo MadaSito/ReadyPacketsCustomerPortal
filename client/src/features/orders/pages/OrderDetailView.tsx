@@ -124,7 +124,7 @@ export function OrderDetailView({ area }: { area: Area }) {
             <OrderSharePointHeaderAction orderId={order.publicId} syncTabHref={`${base}/${order.publicId}/sync`} />
           ) : (
             <span className="flex flex-wrap items-center gap-2">
-              {order.customerOrderAction && order.accessRole !== "viewer" ? (
+              {order.customerOrderAction && order.customerOrderAction !== "view" && order.accessRole !== "viewer" ? (
                 <CustomerOrderActionButton
                   orderId={order.publicId}
                   projectName={order.projectName}
