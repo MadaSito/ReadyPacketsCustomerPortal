@@ -553,7 +553,7 @@ Scope implemented across Slices 0–5:
   status bucket chips; six-tab customer order workspace (`Overview`, `Your tasks`, `Files`, `Messages`, along with
   `Questions & answers` and `Activity`, with preserved sub-routes including `/invoices`, `/sharing`, `/refund`,
   `/acceptances`) with server-owned `OrderPhaseStepper` progress, single lifted `orders.stages.workspace` query,
-  Viewer read-only state (`N-28w` / `N-28e`), mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`),
+  Viewer/Contributor read-only states (`N-28w` / `LD-28-1`), scrollable 44 px narrow tabs, mobile quick-action shortcuts (`E4`), unknown-tab fallback (`N-28c`),
   unique accessible names on `/messages` row actions, and legacy `#order-wizard-anchor` redirect.
 - **Pending before merge:** responsive browser pass by the tester at 320 px, 768 px and desktop in both themes, final
   CI on the Slice 5 head, and merge authorisation from the lead.

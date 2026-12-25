@@ -308,8 +308,10 @@ These flows have not yet been checked in real browsers or on physical devices.
 - **Phase-name buttons.** Action buttons name the actual phase instead of a phase number — for example
   **Continue to `<next phase>`**, **Submit `<phase name>`**, and **Open `<phase name>`**. The phase names come from
   the workflow your administrator set up.
-- **Viewer read-only state.** If an order is shared with you as a **Viewer**, **Your tasks** shows a calm read-only
-  view with no submission buttons, and waiting-for-payment notices offer **View invoice** instead of **Pay now**.
+- **Shared-order read-only views.** If an order is shared with you as a **Viewer**, **Your tasks** and **Messages**
+  show calm read-only views with no submission, payment, or message-sending buttons. If you are a **Contributor**,
+  **Your tasks** notes that the person who placed the order submits each phase, while files, messages, and questions
+  remain available where the phase allows them.
 
 ## What's new (increment 21): order button, file versions and policies
 
