@@ -20,6 +20,9 @@ entry may describe a gap that a merged increment has since closed. The status of
 | 28 — Customer order workspace & dashboard | Contract only, still in draft (PR #85); no code. |
 | 29–36 | Not started. |
 
+The rows and plans for merged increments below (for example Increment 27 in the Early UI Placement Assessment and
+the increment table) are kept as the plan of record; they are not rewritten to describe what was built.
+
 
 ---
 
@@ -301,6 +304,27 @@ The following lead rulings resolve each divergence above and govern Increments 2
 - **R7 (`G13.1`, `F13` — Customer Word editing):** Current browser editing (`client/src/features/docedit/`) stays as-is with its existing warnings until the owner chooses a real `.docx` editor component (unscheduled pending owner decision). Server-side bounded OOXML XML-relationship validation moves ahead into Increment 29 (upload security hardening).
 - **R8 (`G2.6`, `F18` — Customer order workspace):** Adopt the six always-visible workspace panels (summary, active phase tasks, files, messages, Q&A, activity), keeping the next required step most prominent and hosting the existing wizard inside the active phase panel. All existing deep links (including `/activity`) stay functional.
 - **R9 / R10 (Portable transfer and Audit/SIEM):** Additive extensions as proposed. Every increment introducing durable data extends portable transfer in the same increment where practical.
+
+### Rulings R11–R17 (re-stated 2026-12-25)
+
+The lead issued R11–R17 on 2026-12-23, while the Increment 27 contract was being drafted. Their original wording never
+reached the repository. The lead re-stated the entries below on 2026-12-25, working from the way
+`docs/engineering/INCREMENT_27_CONTRACT.md` uses them, so they are not the original text. When in doubt, that contract
+is the reference.
+
+- **R11 (studio look and shell):** The studio keeps the portal's current app shell, brand assets and style tokens and
+  does not add a second navigation system. Applied in contract §1 and §2.1.
+- **R12 (backed settings only):** A setting group becomes a tab only when the server already supports it. Groups
+  without server support stay hidden and get no placeholder. Applied in §1 and §3.
+- **R13 (three zones and preview):** The studio has three zones: a phase rail, a phase editor and a validation panel.
+  The customer preview opens in a full-width modal. Applied in §1, §2.1, §2.2 and §7.
+- **R14 (template chooser):** The template cards map onto the draft sources that already exist; no new server model is
+  added. Applied in §1, §2 and §10.
+- **R15 and R17 (sample versus build):** Applied together in §10. Anything that the visual sample shows but the
+  increment does not build is listed with the increment that will deliver it. Their separate wording cannot be
+  recovered, so they are recorded here as one entry.
+- **R16 (accessibility and responsive layout):** Every target is at least 44 px, metadata text is at least 12 px,
+  every colour pair has a checked contrast ratio, and nothing overflows horizontally at 320 px. Applied in §7.2 and §8.
 
 ---
 
