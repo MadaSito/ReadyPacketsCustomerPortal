@@ -399,8 +399,9 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   - **Review (reviewer-measured):** go on `8b8e7d31` (384/384 tests across 27 files, 45 mutations, lock-wait wall
     times measured, `MANIFEST_VERSION` unchanged, visible-hint contrast and layout measured in Chromium) and delta
     check go on tests-only head `d0755b17` (388/388 tests, all seven previously uncaught mutations caught).
-  - **CI on `main` at `9a985f5e` (lead-verified):** 18 success, 1 skipped, 1 failure (runner pre-flight refusal, exit
-    75, on the `f251a10` x64 upgrade cell, accepted because the tree was identical to the green PR head).
+  - **CI on `main` at `9a985f5e`:** 18 success, 1 skipped, 1 failure (lead-verified); cause: runner pre-flight refusal,
+    exit 75, on the `f251a10` x64 upgrade cell (engineer-reported from the saved log), accepted because the tree was
+    identical to the green PR head.
   - **Tests job (engineer-reported from log):** server 3,267 passed + 4 todo; client 2,093 passed.
   - **Not tested:** live server, full admin page around the hint, 200% text zoom, screen readers, real production
     delivery after a reset, and off-server backup copies.
@@ -412,8 +413,9 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
   - **Behaviour:** re-runs the refused native-install jobs once, on attempt 1 only, only when their pre-flight step
     exited 75 with the marker line in a complete log. The port check is unchanged apart from emitting the marker. Token permissions are limited to managing Actions runs, with no repository checkout; forks and
     Dependabot runs are skipped; missing or malformed inputs fail closed; a second refusal stays red.
-  - **PR CI (lead-verified):** 18 success, 2 skipped, 0 failure, with both `89c5cb8` upgrade cells green on attempt 2
-    after refusals on attempt 1 (one hand-requested re-run; logs saved).
+  - **PR CI:** 18 success, 2 skipped, 0 failure (lead-verified), with both `89c5cb8` upgrade cells green on attempt 2
+    (lead-verified) after runner pre-flight refusals, exit 75, on attempt 1 (engineer-reported from the saved logs;
+    one hand-requested re-run).
   - **Security reviewer read:** no blocking finding; three notes fixed before merge.
   - **CI on `main` at `dbb51c36` (lead-verified):** 19 success, 2 skipped (one is the retry job itself, skipped because
     the install run succeeded), 0 failure.
@@ -422,8 +424,11 @@ Details are in `docs/session-logs/2026-11-22-session-03.md`.
     will be checked by hand on the first real refusal.
 - **Runner pre-flight refusal counts (engineer-reported, delivery maintainer's tracking table, from L-CI4 onward; exit
   75 from the runner's own `outbound-proxy` on port 443 of a loopback address):**
-  - `f251a10` x64 upgrade: refused on 3 of 6 pushes to `main` (green on `60e4bf90` and `dbb51c36`); 1 refusal on PR
-    events (PR #99 `c61b91ac`).
+  - `f251a10` x64 upgrade (the table records no denominator because green runs were not counted; refused on at least
+    these heads): 2 pushes to `main` (`eb86116a` and `9a985f5e`; green on `60e4bf90` and `dbb51c36`; an earlier 3-of-6
+    figure was withdrawn because its third entry belonged to the `no-alias` cell) and 3 PR heads on attempt 1 (PR #93
+    `b28c5489`; PR #87 `af35ef6f`, where attempt 2 was also refused and attempt 3 was green; PR #99 `c61b91ac`, where
+    attempt 2 was green).
   - `no-alias` x64 auto-install: 3 refusals, 2 of them on PR events (PR #93 `b28c5489`, `main` `c6285e9e`, PR #104
     `befd9d70`).
   - `89c5cb8` upgrade: arm64 on PR #100 and PR #104 `34f7e9c9`; x64 on PR #99 `b6d732b0` and PR #104 `34f7e9c9`.
