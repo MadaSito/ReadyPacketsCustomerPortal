@@ -61,7 +61,7 @@ readEventsAfter(cursor: string | null, limit: number /* 1..1000 */): Promise<{ e
  */
 projectForExternal(event: AuditEnvelope): ExternalAuditEvent
 /** Chains committed-but-unsealed events (also scheduled every 10 s as job `audit.chain.seal`). */
-sealPending(): Promise<{ sealed: number; headSeq: number }>
+sealPending(options?: { fullScan?: boolean; lockWaitTimeoutSec?: number }): Promise<{ sealed: number; headSeq: number }>
 verifyChain(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>
 ```
 

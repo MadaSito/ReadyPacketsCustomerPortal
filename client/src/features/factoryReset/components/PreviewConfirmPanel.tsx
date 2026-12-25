@@ -108,6 +108,32 @@ export function PreviewConfirmPanel({
   const expired = new Date(preview.expiresAt).getTime() <= nowMs;
   const canSubmit = allAcksChecked && hostMatches && !expired && !previewStale && !confirmPending;
 
+  const missingAckCount = preview.requiredAcknowledgements.filter((ack) => !checkedAcks[ack]).length;
+  const scheduleMissingParts: string[] = [];
+  if (!confirmPending) {
+    if (missingAckCount === 1) {
+      scheduleMissingParts.push("complete the remaining acknowledgement");
+    } else if (missingAckCount > 1) {
+      scheduleMissingParts.push("complete all required acknowledgements");
+    }
+    if (!hostMatches) {
+      scheduleMissingParts.push("type the canonical host name");
+    }
+    if (expired) {
+      scheduleMissingParts.push("refresh the expired preview");
+    } else if (previewStale) {
+      scheduleMissingParts.push("refresh the stale preview");
+    }
+  }
+  const scheduleHint =
+    scheduleMissingParts.length === 0
+      ? ""
+      : scheduleMissingParts.length === 1
+        ? `To schedule, ${scheduleMissingParts[0]}.`
+        : scheduleMissingParts.length === 2
+          ? `To schedule, ${scheduleMissingParts[0]} and ${scheduleMissingParts[1]}.`
+          : `To schedule, ${scheduleMissingParts[0]}, ${scheduleMissingParts[1]}, and ${scheduleMissingParts[2]}.`;
+
   const handleSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
@@ -429,6 +455,7 @@ export function PreviewConfirmPanel({
               type="submit"
               variant="danger"
               aria-disabled={!canSubmit || confirmPending || undefined}
+              aria-describedby={scheduleHint ? "factory-reset-schedule-hint" : undefined}
               loading={confirmPending}
             >
               Schedule factory reset
@@ -449,6 +476,12 @@ export function PreviewConfirmPanel({
               Back to options
             </Button>
           </div>
+          <p
+            id="factory-reset-schedule-hint"
+            className="min-h-[5rem] text-sm text-body [overflow-wrap:anywhere] sm:min-h-[2.5rem]"
+          >
+            {scheduleHint}
+          </p>
         </form>
       </Card>
     </div>

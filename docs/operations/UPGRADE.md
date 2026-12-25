@@ -362,7 +362,9 @@ either. Before updating a Docker install, check by hand:
 ### Dealing with the open reset
 
 - **Scheduled, not started:** cancel it in **Administration → Factory reset** (`/admin/factory-reset`), or let its
-  start deadline pass.
+  start deadline pass. If an upgrade changed the factory-reset manifest while a reset was scheduled and **Start**
+  refuses with `MANIFEST_CHANGED`, cancel that scheduled reset from **Administration → Factory reset** (allowed even
+  after the 10-minute cancel window has ended) and then start again with a new preview.
 - **Started:** let it finish, or abandon it from the same page.
 - **Started, and the portal cannot continue it:** release it from an interactive root terminal on this server only:
   - native: `sudo bash deploy/factory-reset-release.sh`

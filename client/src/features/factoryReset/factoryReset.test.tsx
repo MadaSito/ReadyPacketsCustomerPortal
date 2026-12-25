@@ -13,7 +13,14 @@ import { NAVIGATION_FOCUS_HEADING_CLASS, PROGRAMMATIC_FOCUS_TARGET_CLASS } from 
 import { createTestQueryClient, expectNoAxeViolations, fakeAuthApi, renderUi } from "@/ui/testing";
 import MaintenancePage from "@/features/jobs/pages/MaintenancePage";
 import { BACKUPS_OUTCOMES } from "@shared/factoryResetOutcomes";
-import { describeEffectiveBackups, describeEvidenceDelivery, type PreviewView, type Readiness, type RunView } from "./api";
+import {
+  describeEffectiveBackups,
+  describeEvidenceDelivery,
+  REASON_FALLBACK_MESSAGES,
+  type PreviewView,
+  type Readiness,
+  type RunView,
+} from "./api";
 import { PreviewConfirmPanel } from "./components/PreviewConfirmPanel";
 import { ReadinessPanel } from "./components/ReadinessPanel";
 import { RunActivePanel } from "./components/RunActivePanel";
@@ -2227,5 +2234,112 @@ describe("Factory reset screens (Increment 25)", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("N-25cl: Schedule factory reset exposes a visible aria-describedby hint listing missing items with reserved height and >=4.5:1 contrast, without altering handleSubmit", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    const twoAckPreview: PreviewView = {
+      ...previewFixture,
+      requiredAcknowledgements: ["evidence_exported", "no_off_box_evidence"],
+    };
+
+    const view = renderUi(
+      <PreviewConfirmPanel
+        preview={twoAckPreview}
+        confirmPending={false}
+        confirmError={null}
+        previewStale={false}
+        onConfirm={onConfirm}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+
+    const scheduleBtn = screen.getByRole("button", { name: "Schedule factory reset" });
+    expect(scheduleBtn).toHaveAttribute("aria-disabled", "true");
+    expect(scheduleBtn).toHaveAttribute("aria-describedby", "factory-reset-schedule-hint");
+
+    const hintEl = document.getElementById("factory-reset-schedule-hint");
+    expect(hintEl).not.toBeNull();
+    expect(hintEl).toBeVisible();
+    // Contrast token (>=4.5:1 in light and dark) and measured height/wrapping to avoid layout shift at 320 px (4 lines = 5rem) and >=640 px (2 lines = 2.5rem).
+    expect(hintEl?.className).toContain("text-body");
+    expect(hintEl?.className).toContain("min-h-[5rem]");
+    expect(hintEl?.className).toContain("sm:min-h-[2.5rem]");
+    expect(hintEl?.className).toContain("[overflow-wrap:anywhere]");
+    expect(hintEl).toHaveTextContent(
+      "To schedule, complete all required acknowledgements and type the canonical host name.",
+    );
+
+    // Existing handleSubmit guard still blocks submission while aria-disabled.
+    await user.click(scheduleBtn);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Completing 1 of 2 acknowledgements updates the hint to singular remaining acknowledgement.
+    const [firstBox, secondBox] = screen.getAllByRole("checkbox");
+    expect(firstBox).toBeDefined();
+    expect(secondBox).toBeDefined();
+    await user.click(firstBox!);
+    expect(hintEl).toHaveTextContent(
+      "To schedule, complete the remaining acknowledgement and type the canonical host name.",
+    );
+
+    // Completing the second acknowledgement narrows the hint to the host name only.
+    await user.click(secondBox!);
+    expect(hintEl).toHaveTextContent("To schedule, type the canonical host name.");
+
+    // Typing the canonical host clears the hint, removes aria-describedby, and keeps the hint <p> mounted (no layout shift).
+    await user.type(screen.getByLabelText(/Type the canonical host name/i), twoAckPreview.confirmationHost);
+    expect(scheduleBtn).not.toHaveAttribute("aria-disabled");
+    expect(scheduleBtn).not.toHaveAttribute("aria-describedby");
+    expect(document.getElementById("factory-reset-schedule-hint")).toBe(hintEl);
+    expect(hintEl?.textContent).toBe("");
+    view.unmount();
+
+    // Stale preview adds the stale-preview refresh instruction to the hint.
+    const staleView = renderUi(
+      <PreviewConfirmPanel
+        preview={previewFixture}
+        confirmPending={false}
+        confirmError={null}
+        previewStale={true}
+        onConfirm={vi.fn()}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    const staleBtn = screen.getByRole("button", { name: "Schedule factory reset" });
+    expect(staleBtn).toHaveAttribute("aria-describedby", "factory-reset-schedule-hint");
+    expect(document.getElementById("factory-reset-schedule-hint")).toHaveTextContent(
+      "To schedule, complete all required acknowledgements, type the canonical host name, and refresh the stale preview.",
+    );
+    staleView.unmount();
+
+    // Expired preview names the expired preview refresh instruction.
+    const expiredView = renderUi(
+      <PreviewConfirmPanel
+        preview={{ ...previewFixture, expiresAt: "2020-01-01T00:00:00.000Z" }}
+        confirmPending={false}
+        confirmError={null}
+        previewStale={false}
+        onConfirm={vi.fn()}
+        onRefreshPreview={vi.fn()}
+        onBack={vi.fn()}
+      />,
+    );
+    expect(document.getElementById("factory-reset-schedule-hint")).toHaveTextContent(
+      "To schedule, complete all required acknowledgements, type the canonical host name, and refresh the expired preview.",
+    );
+    expiredView.unmount();
+  });
+
+  it("Q25-14 / N-25ck / N-25cr: REASON_FALLBACK_MESSAGES pins plain-language MANIFEST_CHANGED and CONFIGURATION_GROUP_TOO_LARGE copy", () => {
+    expect(REASON_FALLBACK_MESSAGES.MANIFEST_CHANGED).toBe(
+      "The server release changed while this reset was open. Cancel this scheduled reset (or abandon it if it has already started), then preview again.",
+    );
+    expect(REASON_FALLBACK_MESSAGES.CONFIGURATION_GROUP_TOO_LARGE).toBe(
+      "One type of configuration has more records than a reset can erase in one safe step. Reduce the number of those records, then preview again. If a reset has already started, abandon it first.",
+    );
   });
 });

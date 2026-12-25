@@ -44,7 +44,7 @@ export interface AuditModule extends ModuleLifecycle {
   readEventsAfter(cursor: string | null, limit: number, upToSeq?: number): Promise<{ events: AuditEnvelope[]; nextCursor: string | null; headSeq: number; pruned: number; missing: number }>;
   readSealedEventsByIds(eventIds: readonly string[]): Promise<{ events: AuditEnvelope[]; unsealedEventIds: string[] }>;
   projectForExternal(event: AuditEnvelope): ExternalAuditEvent;
-  sealPending(options?: { fullScan?: boolean }): Promise<{ sealed: number; headSeq: number }>;
+  sealPending(options?: { fullScan?: boolean; lockWaitTimeoutSec?: number }): Promise<{ sealed: number; headSeq: number }>;
   createSystemCheckpoint(reason: "factory_reset"): Promise<{ publicId: string; seq: number; headHash: string }>;
   verifyChain(options?: { fromSeq?: number; maxEvents?: number }): Promise<ChainVerification>;
   /**

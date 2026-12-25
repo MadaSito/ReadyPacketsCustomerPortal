@@ -9,15 +9,18 @@ import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   ACCOUNT_BATCH, BACKUPS_DELETED, BACKUPS_KEPT, BACKUPS_NOT_DELETED, BACKUPS_NOT_DELETED_NOTHING_ERASED,
-  BACKUPS_PENDING_DELETE, BACKUPS_PENDING_DELETE_NOTHING_ERASED, DELETE_BATCH, LEASE_MS, MAIL_SETTINGS_RESET,
-  MAIL_SETTINGS_RESET_PREVIEW, NOTICES_QUEUED, NOTICES_QUEUED_MAIL_READY, RUNNER_LIMITS, SEAL_ATTEMPTS,
+  BACKUPS_PENDING_DELETE, BACKUPS_PENDING_DELETE_NOTHING_ERASED, CONFIGURATION_RESET_MAIL_NOTICE,
+  CONFIGURATION_RESET_NOTICE, DELETE_BATCH, LEASE_MS, MAIL_SETTINGS_RESET, MAIL_SETTINGS_RESET_PREVIEW,
+  NOTICES_QUEUED, NOTICES_QUEUED_MAIL_READY, RUNNER_LIMITS, SEAL_ATTEMPTS, SEAL_LOCK_WAIT_TIMEOUT_SEC,
   SEAL_RETRY_BUDGET_MS, SIEM_SPOOL_INCOMPLETE_TEXT, STEP_BUDGET_MS, backupsPartlyDeletedInProgressNotice,
-  backupsPartlyDeletedNotice,
+  backupsPartlyDeletedNotice, createRunner,
 } from "../../server/modules/factoryReset/runner.js";
+import { DomainError } from "../../server/core/errors.js";
 import { CATEGORIES } from "../../server/modules/factoryReset/categories.js";
+import { HELD_SQL, HELD_SQL_DB_CLOCK, isHeld } from "../../server/modules/factoryReset/gate.js";
 import { REASON_TEXT } from "../../server/modules/factoryReset/service.js";
 import { FACTORY_RESET_STAGES } from "../../server/modules/factoryReset/schema.js";
-import { FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
+import { ATOMIC_GROUP_MAX_ROWS, FINGERPRINT_VOLATILE, takeInventory } from "../../server/modules/factoryReset/inventory.js";
 import { TABLE_MANIFEST } from "../../server/modules/factoryReset/manifest.js";
 import { ulid } from "../../server/core/ids.js";
 import { createObjectStorage } from "../../server/modules/files/storage.js";
@@ -39,7 +42,7 @@ type Preview = {
   backupsNotice: string;
 };
 type Run = {
-  runId: string; state: string; stage: string | null; stageIndex: number; lastReasonCode: string | null; abandonedBy: string | null;
+  runId: string; state: string; stage: string | null; stageIndex: number; lastReasonCode: string | null; plainStatus?: string; abandonedBy: string | null;
   removed: { category: string; count: number }[]; can: { cancel: boolean; start: boolean; continue: boolean; abandon: boolean };
   lease: { held: boolean; byYou: boolean }; external: { label: string; count: number | null }[]; notices: string[];
 };
@@ -113,7 +116,13 @@ beforeAll(async () => {
 }, 180_000);
 afterAll(async () => sys?.close());
 afterEach(() => {
-  Object.assign(RUNNER_LIMITS, { stepBudgetMs: STEP_BUDGET_MS, accountDeleteBatch: DELETE_BATCH, accountUnits: ACCOUNT_BATCH });
+  Object.assign(RUNNER_LIMITS, {
+    stepBudgetMs: STEP_BUDGET_MS,
+    accountDeleteBatch: DELETE_BATCH,
+    accountUnits: ACCOUNT_BATCH,
+    atomicGroupMaxRows: ATOMIC_GROUP_MAX_ROWS,
+    sealLockWaitTimeoutSec: SEAL_LOCK_WAIT_TIMEOUT_SEC,
+  });
   vi.restoreAllMocks();
 });
 
@@ -1556,5 +1565,440 @@ describe("factory reset, checkpoint 2 (the run)", () => {
     await assertZeroConfigOrphans();
     // Recreate Packet 1 Standard with the exact same productKey after cleanup.
     await seedPacket1Standard();
+  });
+
+  it("N-25cj (LD-25-22): reseed notice omits 'Set up mail delivery again' when no mail settings were cleared, and includes it when cleared", async () => {
+    // Ensure no resettable mail settings exist in platform_settings.
+    await sys.t.pool.query(
+      "DELETE FROM platform_settings WHERE setting_key IN ('integrations.smtp.config', 'integrations.smtp.password', 'integrations.graph.config', 'integrations.graph.client_secret', 'jobs.mail.routing', 'jobs.mail.sender', 'jobs.mail.capture')",
+    );
+    sys.clock.advance(5 * 60_000 + 1);
+    const runNoMail = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    const startedNoMail = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runNoMail }));
+    const doneNoMail = startedNoMail.state === "running" ? await continueUntilDone(runNoMail) : startedNoMail;
+    expect(doneNoMail.state).toBe("completed");
+    // Mutation caught: unconditional reseed mail notice would emit CONFIGURATION_RESET_MAIL_NOTICE here.
+    expect(doneNoMail.notices).toContain(CONFIGURATION_RESET_NOTICE);
+    expect(doneNoMail.notices).not.toContain(CONFIGURATION_RESET_MAIL_NOTICE);
+    expect(doneNoMail.notices.join(" ")).not.toContain("Set up mail delivery again");
+
+    // Now seed a resettable mail setting and run configuration reset again.
+    await sys.t.pool.query(
+      "INSERT INTO platform_settings (setting_key, kind, value_json, updated_at) VALUES ('jobs.mail.sender', 'json', '{\"from\":\"noreply@example.test\"}', ?) ON DUPLICATE KEY UPDATE value_json = VALUES(value_json)",
+      [sys.clock.now()],
+    );
+    sys.clock.advance(5 * 60_000 + 1);
+    const runWithMail = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    const startedWithMail = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runWithMail }));
+    const doneWithMail = startedWithMail.state === "running" ? await continueUntilDone(runWithMail) : startedWithMail;
+    expect(doneWithMail.state).toBe("completed");
+    expect(doneWithMail.notices).toContain(CONFIGURATION_RESET_MAIL_NOTICE);
+    expect(doneWithMail.notices).toContain(MAIL_SETTINGS_RESET);
+  });
+
+  it("N-25cb (LD-25-22): ensureEvidence bounds the audit seal lock wait and fails closed with AUDIT_SEAL_INCOMPLETE", async () => {
+    sys.clock.advance(5 * 60_000 + 1);
+    const runId = await confirmAndWait({ staff: false, backups: false, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    RUNNER_LIMITS.sealLockWaitTimeoutSec = 1;
+    // Start and step through non-deleting stages 0 and 1 so the next continue enters stage 2 (EVIDENCE_FROM_STAGE).
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId }));
+    await sys.t.pool.query("UPDATE factory_reset_runs SET stage = 'orders', stage_index = 2 WHERE public_id = ?", [runId]);
+
+    const blocker = await sys.t.pool.getConnection();
+    try {
+      await blocker.beginTransaction();
+      await blocker.query("SELECT * FROM audit_chain_head WHERE id = 1 FOR UPDATE");
+      const t0 = Date.now();
+      // Mutation caught: unbounded sealPending lock wait would block for host default (~50s+) instead of failing within bounded retries.
+      const res = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId }));
+      const elapsedMs = Date.now() - t0;
+      expect(res.state).toBe("failed");
+      expect(res.lastReasonCode).toBe("AUDIT_SEAL_INCOMPLETE");
+      expect(elapsedMs).toBeLessThan(15_000);
+    } finally {
+      await blocker.rollback().catch(() => {});
+      blocker.release();
+    }
+
+    // Once lock is released, run can be abandoned cleanly so the gate is released.
+    await freshStepUp();
+    const abandoned = Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId, confirmationHost: HOST }));
+    expect(abandoned.state).toBe("abandoned");
+  });
+
+  it("N-25ck (LD-25-22): atomic group ceiling allows at-limit, refuses over-limit at preview and confirm, and guards run-time defence in depth", async () => {
+    const errMsg = (r: { res: { body?: { error?: { json?: { message?: string } } } } }) => String(r.res.body?.error?.json?.message ?? "");
+    const countSql = async (q: string) => Number(((await sys.t.pool.query(q)) as unknown as [[{ n: unknown }]])[0]![0]!.n);
+    const seedSsoRows = async (n: number) => {
+      await sys.t.pool.query("DELETE FROM sso_role_mappings");
+      await sys.t.pool.query("DELETE FROM sso_saml_certificates");
+      await sys.t.pool.query("DELETE FROM sso_configuration");
+      for (let i = 0; i < n; i += 1) {
+        await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES (?, 'staff')", [`Synthetic.Role.${i}`]);
+      }
+    };
+
+    // 1. Over-limit at preview (ceiling = 3, rows = 4): refused with CONFIGURATION_GROUP_TOO_LARGE, nothing scheduled, 0 rows deleted.
+    // Mutation caught: removing the preview check allows preview to succeed when over-limit.
+    await seedSsoRows(4);
+    RUNNER_LIMITS.atomicGroupMaxRows = 3;
+    const prevOver = await admin.browser.mutate<{ previewToken: string }>("factoryReset.preview", {
+      options: { staff: false, backups: false, configuration: true },
+    });
+    expect(prevOver.error?.safe.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+    expect(errMsg(prevOver)).toContain("4 single sign-on records");
+    expect(errMsg(prevOver)).toContain("3");
+    expect(errMsg(prevOver)).toContain("one safe step");
+    expect(errMsg(prevOver)).toContain("Nothing was scheduled and nothing was erased.");
+    expect(errMsg(prevOver)).not.toContain("single-transaction");
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(4);
+    expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
+
+    // 2. Over-limit at confirm (preview taken at limit 3, then 1 row added before confirm):
+    // Mutation caught: removing the confirm check would return PREVIEW_STALE or schedule an oversized run instead of CONFIGURATION_GROUP_TOO_LARGE.
+    await seedSsoRows(3);
+    const prevAtLimit = Browser.ok(await admin.browser.mutate<{ previewToken: string; requiredAcknowledgements: string[] }>("factoryReset.preview", {
+      options: { staff: false, backups: false, configuration: true },
+    }));
+    await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES ('Synthetic.Role.Late', 'staff')");
+    await freshStepUp();
+    const confirmOver = await admin.browser.mutate<Run>("factoryReset.confirm", {
+      previewToken: prevAtLimit.previewToken,
+      confirmationHost: HOST,
+      acknowledgements: Object.fromEntries(prevAtLimit.requiredAcknowledgements.map((k) => [k, true])),
+    });
+    expect(confirmOver.error?.safe.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+    expect(errMsg(confirmOver)).toContain("Nothing was scheduled and nothing was erased.");
+    expect(errMsg(confirmOver)).not.toContain("single-transaction");
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(4);
+    expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
+
+    // 3. At-limit (rows === ceiling === 3) clears atomically.
+    // Mutation caught: off-by-one (>= instead of >) would refuse at-limit.
+    await seedSsoRows(3);
+    sys.clock.advance(5 * 60_000 + 1);
+    const runAtLimit = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    const startedAtLimit = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runAtLimit }));
+    const doneAtLimit = startedAtLimit.state === "running" ? await continueUntilDone(runAtLimit) : startedAtLimit;
+    expect(doneAtLimit.state).toBe("completed");
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(0);
+
+    // 4. Run-time defence in depth: confirm at limit (3 rows), then add 1 row AFTER confirm before configuration stage runs.
+    // Mutation caught: removing the run-time guard in atomicTablesBatch would delete the 4 rows instead of failing closed with 0 rows deleted.
+    await seedSsoRows(3);
+    sys.clock.advance(5 * 60_000 + 1);
+    const runRuntime = await confirmAndWait({ staff: false, backups: false, configuration: true });
+    await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES ('Synthetic.Role.AfterConfirm', 'staff')");
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    let cur = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runRuntime }));
+    while (cur.state === "running") {
+      cur = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runRuntime }));
+    }
+    expect(cur.state).toBe("failed");
+    expect(cur.lastReasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+    expect(cur.plainStatus).toContain("one safe step");
+    expect(cur.plainStatus).toContain("nothing in that group was erased");
+    expect(cur.plainStatus).toContain("Abandon this reset");
+    expect(cur.plainStatus).not.toContain("single-transaction");
+    // 0 rows deleted in the oversized SSO group.
+    expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(4);
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runRuntime, confirmationHost: HOST }));
+    await sys.t.pool.query("DELETE FROM sso_role_mappings");
+  });
+
+  it("Q25-14 / N-25co (LD-25-21/22/23): manifest-mismatched scheduled run hides start, shows reason, and cancels past windowEndsAt with step-up, audit, and gate release", async () => {
+    const heldCount = async () => Number(((await sys.t.pool.query(HELD_SQL, [sys.clock.now()])) as unknown as [[{ held: unknown }]])[0]![0]!.held);
+    const heldDbClock = async () => Number(((await sys.t.pool.query(HELD_SQL_DB_CLOCK)) as unknown as [[{ held: unknown }]])[0]![0]!.held);
+
+    // 1. Matching-manifest scheduled run past windowEndsAt keeps WINDOW_CLOSED, can.start === true, and can.cancel === false.
+    // Mutation caught: allowing late cancel for a matching manifest, or breaking can.start / plainStatus for matching manifests.
+    sys.clock.advance(5 * 60_000 + 1);
+    const runMatch = await confirmAndWait({ staff: false, backups: false, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    const matchView = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runMatch }));
+    expect(matchView.can.start).toBe(true);
+    expect(matchView.can.cancel).toBe(false);
+    expect(matchView.plainStatus).not.toContain("upgraded");
+    await freshStepUp();
+    const matchCancel = await admin.browser.mutate<Run>("factoryReset.cancel", { runId: runMatch });
+    expect(matchCancel.error?.safe.reasonCode).toBe("WINDOW_CLOSED");
+
+    // 2. Simulate an upgrade changing the manifest on the scheduled run past windowEndsAt.
+    // Mutations caught (N-25co): can.start still true on mismatched scheduled run; plainStatus missing MANIFEST_CHANGED guidance.
+    await sys.t.pool.query("UPDATE factory_reset_runs SET manifest_version = 'old-manifest-before-upgrade' WHERE public_id = ?", [runMatch]);
+    const mismatchView = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runMatch }));
+    expect(mismatchView.can.start).toBe(false);
+    expect(mismatchView.can.cancel).toBe(true);
+    expect(mismatchView.plainStatus).toContain("Cancel this scheduled reset");
+    // start() stays refuse-only with MANIFEST_CHANGED.
+    await freshStepUp();
+    const startRefused = await admin.browser.mutate<Run>("factoryReset.start", { runId: runMatch });
+    expect(startRefused.error?.safe.reasonCode).toBe("MANIFEST_CHANGED");
+    expect(String(startRefused.res.body?.error?.json?.message ?? "")).toContain("Cancel this scheduled reset");
+
+    // Mutation caught: skipping step-up on late cancel would succeed after step-up ages out.
+    sys.clock.advance(3 * 60_000);
+    const noStepUp = await admin.browser.mutate<Run>("factoryReset.cancel", { runId: runMatch });
+    expect(noStepUp.error?.safe.reasonCode).toBe("STEP_UP_REQUIRED");
+
+    // Cancel with fresh step-up succeeds, emits audited reason_code MANIFEST_CHANGED, and releases gate & upgrade SQL check.
+    const [[{ maxId: beforeAuditId }]] = (await sys.t.pool.query("SELECT COALESCE(MAX(id), 0) AS maxId FROM audit_events")) as unknown as [[{ maxId: number }]];
+    await freshStepUp();
+    const cancelled = Browser.ok(await admin.browser.mutate<Run>("factoryReset.cancel", { runId: runMatch }));
+    expect(cancelled.state).toBe("cancelled");
+    expect(cancelled.lastReasonCode).toBe("MANIFEST_CHANGED");
+
+    // Mutation caught: skipping the audit event or omitting reason_code MANIFEST_CHANGED.
+    const [auditRows] = (await sys.t.pool.query(
+      "SELECT reason_code, dropped_attributes FROM audit_events WHERE event_name = 'platform.factory_reset.cancelled' AND id > ?",
+      [beforeAuditId],
+    )) as unknown as [{ reason_code: string | null; dropped_attributes: number }[]];
+    expect(auditRows).toHaveLength(1);
+    expect(auditRows[0]!.reason_code).toBe("MANIFEST_CHANGED");
+    expect(auditRows[0]!.dropped_attributes).toBe(0);
+
+    // Mutation caught: gate or upgrade SQL query still seeing the cancelled run as held.
+    expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
+    expect(await heldCount()).toBe(0);
+    expect(await heldDbClock()).toBe(0);
+
+    // Immediate new preview succeeds without waiting up to 60 minutes.
+    const newPrev = Browser.ok(await admin.browser.mutate<{ previewToken: string }>("factoryReset.preview", {
+      options: { staff: false, backups: false, configuration: false },
+    }));
+    expect(newPrev.previewToken).toBeTruthy();
+
+    // 3. Started run with mismatched manifest CANNOT be cancelled (stays INVALID_STATE; must be abandoned).
+    // Mutation caught: allowing late cancel on a started run would cancel instead of INVALID_STATE.
+    sys.clock.advance(5 * 60_000 + 1);
+    const runStarted = await confirmAndWait({ staff: false, backups: false, configuration: false });
+    sys.clock.advance(11 * 60_000);
+    await freshStepUp();
+    RUNNER_LIMITS.stepBudgetMs = 0;
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runStarted }));
+    await sys.t.pool.query("UPDATE factory_reset_runs SET manifest_version = 'old-manifest-before-upgrade' WHERE public_id = ?", [runStarted]);
+    const startedView = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runStarted }));
+    expect(startedView.can.cancel).toBe(false);
+    await freshStepUp();
+    const cancelStarted = await admin.browser.mutate<Run>("factoryReset.cancel", { runId: runStarted });
+    expect(cancelStarted.error?.safe.reasonCode).toBe("INVALID_STATE");
+    await freshStepUp();
+    Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runStarted, confirmationHost: HOST }));
+  });
+
+  it("L-25cv (LD-25-25): atomic group limit enforces the sum across tables in the same group at preview, confirm, and run time", async () => {
+    const countSql = async (q: string) => Number(((await sys.t.pool.query(q)) as unknown as [[{ n: unknown }]])[0]![0]!.n);
+    const insertSamlCert = async (tag: string, hexChar: string) => {
+      await sys.t.pool.query(
+        `INSERT INTO sso_saml_certificates (public_id, fingerprint_sha256, certificate_pem, not_before, not_after, source)
+         VALUES (?, ?, ?, '2026-01-01 00:00:00', '2027-01-01 00:00:00', 'manual')`,
+        [ulid(), hexChar.repeat(64), `synthetic-cert-${tag}`],
+      );
+    };
+    const seedSplitSso = async (roleCount: number, certCount: number) => {
+      await sys.t.pool.query("DELETE FROM sso_role_mappings");
+      await sys.t.pool.query("DELETE FROM sso_saml_certificates");
+      await sys.t.pool.query("DELETE FROM sso_configuration");
+      for (let i = 0; i < roleCount; i += 1) {
+        await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES (?, 'staff')", [`Synthetic.SplitRole.${i}`]);
+      }
+      const hexChars = ["a", "b", "c", "d"];
+      for (let i = 0; i < certCount; i += 1) {
+        await insertSamlCert(`init-${i}`, hexChars[i]!);
+      }
+    };
+
+    try {
+      RUNNER_LIMITS.atomicGroupMaxRows = 3;
+
+      // 1. Preview: 2 rows in sso_role_mappings + 2 rows in sso_saml_certificates (each <= 3, sum 4 > 3).
+      // Mutation caught: checking count per table instead of group sum in inventory.ts findOversizedAtomicGroup.
+      await seedSplitSso(2, 2);
+      const prevOver = await admin.browser.mutate<{ previewToken: string }>("factoryReset.preview", {
+        options: { staff: false, backups: false, configuration: true },
+      });
+      expect(prevOver.error?.safe.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(2);
+      expect(await countSql("SELECT COUNT(*) AS n FROM sso_saml_certificates")).toBe(2);
+      expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
+
+      // 2. Confirm: preview at 2 + 1 = 3 (under limit), then add 1 cert so 2 + 2 = 4 > 3 before confirm.
+      // Mutation caught: checking count per table at confirm in inventory.ts.
+      await seedSplitSso(2, 1);
+      const prevAtLimit = Browser.ok(await admin.browser.mutate<{ previewToken: string; requiredAcknowledgements: string[] }>("factoryReset.preview", {
+        options: { staff: false, backups: false, configuration: true },
+      }));
+      await insertSamlCert("confirm-late", "e");
+      await freshStepUp();
+      const confirmOver = await admin.browser.mutate<Run>("factoryReset.confirm", {
+        previewToken: prevAtLimit.previewToken,
+        confirmationHost: HOST,
+        acknowledgements: Object.fromEntries(prevAtLimit.requiredAcknowledgements.map((k) => [k, true])),
+      });
+      expect(confirmOver.error?.safe.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(2);
+      expect(await countSql("SELECT COUNT(*) AS n FROM sso_saml_certificates")).toBe(2);
+      expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
+
+      // 3. Run time (atomicTablesBatch): confirm at 2 + 1 = 3, then add 1 cert AFTER confirm so 2 + 2 = 4 > 3.
+      // Mutation caught: checking count per table instead of group sum in runner.ts atomicTablesBatch.
+      await seedSplitSso(2, 1);
+      sys.clock.advance(5 * 60_000 + 1);
+      const runRuntime = await confirmAndWait({ staff: false, backups: false, configuration: true });
+      await insertSamlCert("runtime-late", "f");
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      let cur = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runRuntime }));
+      while (cur.state === "running") {
+        cur = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runRuntime }));
+      }
+      expect(cur.state).toBe("failed");
+      expect(cur.lastReasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(await countSql("SELECT COUNT(*) AS n FROM sso_role_mappings")).toBe(2);
+      expect(await countSql("SELECT COUNT(*) AS n FROM sso_saml_certificates")).toBe(2);
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runRuntime, confirmationHost: HOST }));
+      expect(await isHeld(sys.t.db, sys.clock.now())).toBe(false);
+    } finally {
+      await sys.t.pool.query("DELETE FROM sso_role_mappings");
+      await sys.t.pool.query("DELETE FROM sso_saml_certificates");
+      await sys.t.pool.query("DELETE FROM sso_configuration");
+    }
+  });
+
+  it("N-25cx (LD-25-25): CONFIGURATION_GROUP_TOO_LARGE wording reflects earlierErased in both runner DomainError and view plainStatus", async () => {
+    const runner = createRunner({
+      db: sys.t.db,
+      clock: sys.clock,
+      logger: silentLogger,
+      config: sys.config,
+      audit: sys.container.services.audit,
+      services: sys.container.services,
+    } as unknown as Parameters<typeof createRunner>[0]);
+    const seedSsoRoles = async (n: number) => {
+      await sys.t.pool.query("DELETE FROM sso_role_mappings");
+      await sys.t.pool.query("DELETE FROM sso_saml_certificates");
+      await sys.t.pool.query("DELETE FROM sso_configuration");
+      for (let i = 0; i < n; i += 1) {
+        await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES (?, 'staff')", [`Synthetic.BranchRole.${i}`]);
+      }
+    };
+    const invokeRunnerStepDirectly = async (runPublicId: string): Promise<DomainError> => {
+      const [[row]] = (await sys.t.pool.query(
+        "SELECT id, fencing_token AS token, lease_session_id AS keepSessionId FROM factory_reset_runs WHERE public_id = ?",
+        [runPublicId],
+      )) as unknown as [[{ id: number; token: number; keepSessionId: string | null }]];
+      const nextToken = Number(row!.token) + 1;
+      const owner = ulid();
+      await sys.t.pool.query(
+        "UPDATE factory_reset_runs SET state = 'running', fencing_token = ?, lease_owner = ?, lease_expires_at = ? WHERE id = ?",
+        [nextToken, owner, new Date(sys.clock.now().getTime() + LEASE_MS), row!.id],
+      );
+      try {
+        await runner.step({
+          runId: Number(row!.id),
+          runPublicId,
+          token: nextToken,
+          owner,
+          keepSessionId: String(row!.keepSessionId ?? ""),
+        });
+        throw new Error("expected runner.step to throw CONFIGURATION_GROUP_TOO_LARGE");
+      } catch (err) {
+        expect(err).toBeInstanceOf(DomainError);
+        return err as DomainError;
+      } finally {
+        await sys.t.pool.query(
+          "UPDATE factory_reset_runs SET state = 'failed', lease_expires_at = NULL WHERE id = ?",
+          [row!.id],
+        );
+      }
+    };
+
+    try {
+      RUNNER_LIMITS.atomicGroupMaxRows = 3;
+
+      // Branch 1: configuration-only run where earlier stages erased 0 non-session records.
+      // Mutations caught: swapping earlierErased ternary branches in runner.ts and in service.ts.
+      await seedSsoRoles(3);
+      sys.clock.advance(5 * 60_000 + 1);
+      const runConfigOnly = await confirmAndWait({ staff: false, backups: false, configuration: true });
+      await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES ('Synthetic.BranchRole.LateA', 'staff')");
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      RUNNER_LIMITS.stepBudgetMs = 0;
+      Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runConfigOnly }));
+      const configIdx = FACTORY_RESET_STAGES.indexOf("configuration");
+      await sys.t.pool.query(
+        "UPDATE factory_reset_runs SET stage = 'configuration', stage_index = ? WHERE public_id = ?",
+        [configIdx, runConfigOnly],
+      );
+      let curA = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runConfigOnly }));
+      while (curA.state === "running") {
+        curA = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runConfigOnly }));
+      }
+      RUNNER_LIMITS.stepBudgetMs = STEP_BUDGET_MS;
+      expect(curA.state).toBe("failed");
+      expect(curA.lastReasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(curA.removed.filter((r) => r.category !== "sessions" && r.count > 0)).toEqual([]);
+      expect(curA.plainStatus).toContain("earlier steps erased no records");
+      expect(curA.plainStatus).not.toContain("already erased data");
+      const viewA = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runConfigOnly }));
+      expect(viewA.plainStatus).toContain("earlier steps erased no records");
+      expect(viewA.plainStatus).not.toContain("already erased data");
+      const runnerErrA = await invokeRunnerStepDirectly(runConfigOnly);
+      expect(runnerErrA.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(runnerErrA.safeMessage).toContain("earlier steps erased no records");
+      expect(runnerErrA.safeMessage).not.toContain("already erased data");
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runConfigOnly, confirmationHost: HOST }));
+
+      // Branch 2: run where customers were removed before the configuration stage (earlierErased === true).
+      // Mutations caught: swapping earlierErased ternary branches in runner.ts and in service.ts.
+      const custPublicId = ulid();
+      await sys.t.pool.query(
+        `INSERT INTO users (public_id, role, status, email_enc, email_index, name_enc)
+         SELECT ?, 'customer', 'active', email_enc, REPEAT('d', 64), name_enc FROM users WHERE public_id = ?`,
+        [custPublicId, admin.publicId],
+      );
+      await seedSsoRoles(3);
+      sys.clock.advance(5 * 60_000 + 1);
+      const runWithCustomer = await confirmAndWait({ staff: false, backups: false, configuration: true });
+      await sys.t.pool.query("INSERT INTO sso_role_mappings (app_role_value, role) VALUES ('Synthetic.BranchRole.LateB', 'staff')");
+      sys.clock.advance(11 * 60_000);
+      await freshStepUp();
+      let curB = Browser.ok(await admin.browser.mutate<Run>("factoryReset.start", { runId: runWithCustomer }));
+      while (curB.state === "running") {
+        curB = Browser.ok(await admin.browser.mutate<Run>("factoryReset.continue", { runId: runWithCustomer }));
+      }
+      expect(curB.state).toBe("failed");
+      expect(curB.lastReasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(curB.removed.some((r) => r.category !== "sessions" && r.count > 0)).toBe(true);
+      expect(curB.plainStatus).toContain("already erased data");
+      expect(curB.plainStatus).not.toContain("earlier steps erased no records");
+      const viewB = Browser.ok(await admin.browser.query<Run>("factoryReset.report", { runId: runWithCustomer }));
+      expect(viewB.plainStatus).toContain("already erased data");
+      expect(viewB.plainStatus).not.toContain("earlier steps erased no records");
+      const runnerErrB = await invokeRunnerStepDirectly(runWithCustomer);
+      expect(runnerErrB.reasonCode).toBe("CONFIGURATION_GROUP_TOO_LARGE");
+      expect(runnerErrB.safeMessage).toContain("already erased data");
+      expect(runnerErrB.safeMessage).not.toContain("earlier steps erased no records");
+      await freshStepUp();
+      Browser.ok(await admin.browser.mutate<Run>("factoryReset.abandon", { runId: runWithCustomer, confirmationHost: HOST }));
+    } finally {
+      await sys.t.pool.query("DELETE FROM sso_role_mappings");
+      await sys.t.pool.query("DELETE FROM sso_saml_certificates");
+      await sys.t.pool.query("DELETE FROM sso_configuration");
+    }
   });
 });
