@@ -781,7 +781,7 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     const ackOverview = renderWorkspace(`/orders/${ORDER_ID}`);
     await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
     const ackTablist = screen.getByRole("tablist", { name: "Order sections" });
-    expect(within(ackTablist).getByRole("tab", { name: /Your tasks.*Action needed/i })).toBeInTheDocument();
+    expect(await within(ackTablist).findByRole("tab", { name: /Your tasks.*Action needed/i })).toBeInTheDocument();
     expect(screen.getByText("Your next step")).toBeInTheDocument();
     ackOverview.unmount();
   });
