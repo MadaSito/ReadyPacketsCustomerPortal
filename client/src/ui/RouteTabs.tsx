@@ -171,8 +171,11 @@ export function RouteTabs({ items, value, label, replace = true, idBase: idBaseP
     measure();
   };
 
-  const tabClass =
-    "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-t px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-selected:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-1 after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-selected:after:bg-action";
+  const tabClass = cn(
+    "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-t px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-selected:text-ink after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-selected:after:bg-action",
+    narrowMode === "scroll" &&
+      "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action focus-visible:ring-offset-1",
+  );
   const scrollButton = (direction: -1 | 1, visible: boolean): ReactNode => (
     <button
       type="button"

@@ -209,4 +209,14 @@ describe("RouteTabs", () => {
     expect(filesTab).toHaveFocus();
     expect(list.scrollLeft).toBeGreaterThan(0);
   });
+
+  it("default narrowMode='select' (R1): keeps rendered tab and wrapper classes byte-for-byte identical to main", () => {
+    renderUi(<Page />, { path: base });
+    const list = screen.getByRole("tablist", { name: "Order sections" });
+    expect(list.parentElement?.className).toBe("relative hidden min-[480px]:block");
+    const overviewTab = screen.getByRole("tab", { name: "Overview" });
+    expect(overviewTab.className).toBe(
+      "relative inline-flex min-h-11 shrink-0 items-center gap-2 rounded-t px-3 text-sm font-medium whitespace-nowrap text-muted hover:text-ink aria-selected:text-ink after:absolute after:inset-x-2 after:-bottom-px after:h-0.5 after:rounded-full aria-selected:after:bg-action",
+    );
+  });
 });
