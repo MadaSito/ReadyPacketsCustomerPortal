@@ -34,6 +34,8 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
+      - name: Role labels in tracked files
+        run: node scripts/ci/label-guard.mjs
       - run: pnpm install --frozen-lockfile
       - name: Typecheck (TypeScript 7 native compiler)
         run: pnpm typecheck

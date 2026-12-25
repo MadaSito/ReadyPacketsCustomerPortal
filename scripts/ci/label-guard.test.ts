@@ -1,0 +1,177 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+type Finding = { line: number; kind: string; text: string };
+const root = resolve(import.meta.dirname, "../..");
+const scriptPath = join(root, "scripts/ci/label-guard.mjs");
+const load = (file: string) => readFileSync(join(root, file), "utf8");
+const { scan, check, parseAllowlist } = (await import(scriptPath)) as {
+  scan: (text: string) => Finding[];
+  check: (input: { files: Record<string, string>; allowlist: string }) => { findings: string[]; allowed: number; unused: string[] };
+  parseAllowlist: (text: string) => { entries: { path: string; fragment: string | null; line: number }[]; errors: string[] };
+};
+
+// The texts the guard looks for are built here from parts, so this file does not trip the guard itself.
+const u = "_";
+const label = (...parts: string[]) => parts.join(u);
+const lead = ["", "root"].join("/");
+const kinds = (text: string) => scan(text).map((hit) => hit.kind);
+
+describe("label guard patterns", () => {
+  it("finds role labels, the reviewer label and bare area names", () => {
+    expect(kinds(`Owner: ${label("orders", "engineer")}.`)).toEqual(["label"]);
+    expect(kinds(`(${label("ui", "foundation", "builder")}, package A)`)).toEqual(["label"]);
+    expect(kinds(`checked by ${label("assurance", "tester")}`)).toEqual(["label"]);
+    expect(kinds(`read by ${label("mfa", "security", "reviewer")}`)).toEqual(["label"]);
+    expect(kinds(`Owner: ${label("Orders", "Engineer")}`)).toEqual(["label"]);
+    for (const area of [["ui", "foundation"], ["recovery", "ops"], ["portable", "ops"], ["http", "security"], ["portable", "contract"], ["storage", "sync"]]) {
+      expect(kinds(`owned by ${label(...area)} (L)`)).toEqual(["area"]);
+    }
+  });
+
+  it("finds the lead written as a path-like name", () => {
+    for (const text of [
+      `Owner: integrator (${lead}).`,
+      `ask ${lead} for changes`,
+      `Mounted by \`${lead}\` in registry.ts`,
+      `imported by ${lead}'s direction`,
+      `Approved by ${lead}.`,
+      `// ${lead} ruling (final)`,
+    ]) {
+      expect(kinds(text), text).toEqual(["lead"]);
+    }
+  });
+
+  it("leaves real paths, longer words and ordinary names alone", () => {
+    for (const text of [
+      `credentials=${lead}/readypackets-initial-admin.txt`,
+      `path: "/drives/d${lead}:/a.bin:/content"`,
+      `\`\${drive}${lead}\``,
+      `rest === "${lead}"`,
+      `import { appRouter } from "../trpc${lead}.js";`,
+      `cat "$work${lead}.crt"`,
+      `https://s3.example.test${lead}`,
+      `~${lead}`,
+      label("data", "engineering"),
+      label("rebuilder", "x"),
+      "orderBuilder, testerName, http security",
+    ]) {
+      expect(kinds(text), text).toEqual([]);
+    }
+  });
+
+  it("finds labels in string literals, identifiers and test names, not only in comments", () => {
+    for (const text of [
+      `const owner = "${label("orders", "engineer")}";`,
+      `const ${label("orders", "engineer")} = 1;`,
+      `describe("lock order (${label("http", "security")} findings)", () => {});`,
+      `it(\`asks ${lead} first\`, () => {});`,
+      `{ "owner": "${label("mfa", "security", "reviewer")}" }`,
+      `run: echo ${label("siem", "tester")}`,
+    ]) {
+      expect(scan(text), text).toHaveLength(1);
+    }
+  });
+
+  it("reports each kind once per line, with the line number", () => {
+    const text = ["clean", `${label("orders", "engineer")} and ${label("audit", "engineer")} (${lead})`].join("\n");
+    expect(scan(text).map(({ line, kind }) => [line, kind])).toEqual([
+      [2, "label"],
+      [2, "lead"],
+    ]);
+  });
+});
+
+describe("label guard allowlist", () => {
+  const files = {
+    "docs/spec.md": `by ${label("orders", "engineer")}`,
+    "docs/install.md": `outside \`/home\` and \`${lead}\``,
+    "src/a.ts": `// ${label("audit", "builder")}\nconst x = 1; // ${lead}`,
+  };
+
+  it("parses whole-file and fragment entries, ignoring comments and blank lines", () => {
+    expect(parseAllowlist("# note\n\ndocs/spec.md\ndocs/install.md :: and `/r\n")).toEqual({
+      entries: [
+        { path: "docs/spec.md", fragment: null, line: 3 },
+        { path: "docs/install.md", fragment: "and `/r", line: 4 },
+      ],
+      errors: [],
+    });
+  });
+
+  it("refuses an entry with an empty or whitespace-only fragment or path, which would allow every line", () => {
+    for (const bad of ["src/a.ts ::", "src/a.ts :: ", "src/a.ts ::    \t", "src/a.ts::", ":: const x", "  :: const x"]) {
+      expect(parseAllowlist(bad), JSON.stringify(bad)).toEqual({ entries: [], errors: ["allowlist line 1: empty path or fragment"] });
+      const result = check({ files, allowlist: bad });
+      expect(result.findings).toHaveLength(4);
+      expect(result.unused).toEqual(["allowlist line 1: empty path or fragment"]);
+    }
+  });
+
+  it("fails on every finding that is not allowed", () => {
+    expect(check({ files, allowlist: "" })).toEqual({
+      findings: ["docs/spec.md:1: label", "docs/install.md:1: lead", "src/a.ts:1: label", "src/a.ts:2: lead"],
+      allowed: 0,
+      unused: [],
+    });
+  });
+
+  it("allows a whole file or only the lines containing a fragment", () => {
+    const result = check({ files, allowlist: "docs/spec.md\ndocs/install.md :: outside `/home`\nsrc/a.ts :: const x" });
+    expect(result).toEqual({ findings: ["src/a.ts:1: label"], allowed: 3, unused: [] });
+  });
+
+  it("fails on a fragment entry that allows nothing, but not on an unused whole-file entry", () => {
+    const result = check({ files, allowlist: "docs/other.md\nsrc/a.ts :: no such text\ndocs/spec.md\ndocs/install.md\nsrc/a.ts" });
+    expect(result.findings).toEqual([]);
+    expect(result.unused).toEqual(["allowlist line 2: src/a.ts allows nothing"]);
+  });
+});
+
+describe("label guard command line", () => {
+  it("exits 1 on a finding in a tracked file, ignores untracked and binary files, and exits 0 once allowed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "label-guard-"));
+    const git = (...args: string[]) => execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
+    const write = (file: string, text: string | Buffer) => {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    };
+    const run = () => {
+      try {
+        return { code: 0, out: execFileSync(process.execPath, [scriptPath, dir, join(dir, "allow.txt")], { encoding: "utf8" }) };
+      } catch (error) {
+        const failed = error as { status: number; stdout: string };
+        return { code: failed.status, out: failed.stdout };
+      }
+    };
+    git("init", "-q");
+    write("src/a.ts", `// Owner: ${label("orders", "engineer")}\n`);
+    write("bin/blob.dat", Buffer.concat([Buffer.from(`${label("orders", "engineer")}`), Buffer.from([0])]));
+    write("untracked.ts", `// ${lead}\n`);
+    write("allow.txt", "");
+    git("add", "src/a.ts", "bin/blob.dat");
+    expect(run()).toEqual({ code: 1, out: "src/a.ts:1: label\nlabel guard: 1 finding(s), 0 allowed, 0 allowlist problem(s)\n" });
+    write("allow.txt", "src/a.ts :: // Owner:\n");
+    expect(run()).toEqual({ code: 0, out: "label guard: 0 finding(s), 1 allowed, 0 allowlist problem(s)\n" });
+    write("allow.txt", "src/a.ts :: // Owner:\nsrc/b.ts :: gone\n");
+    expect(run().code).toBe(1);
+    rmSync(dir, { recursive: true, force: true });
+  });
+});
+
+describe("label guard wiring", () => {
+  it("does not trip on its own files", () => {
+    for (const file of ["scripts/ci/label-guard.mjs", "scripts/ci/label-guard.test.ts", "scripts/ci/label-guard-allow.txt"]) {
+      expect(scan(load(file)), file).toEqual([]);
+    }
+  });
+
+  it("runs in the ci workflow, before the install, with the default allowlist", () => {
+    const ci = load(".github/workflows/ci.yml");
+    expect(ci).toContain("      - name: Role labels in tracked files\n        run: node scripts/ci/label-guard.mjs\n");
+    expect(ci.indexOf("node scripts/ci/label-guard.mjs")).toBeLessThan(ci.indexOf("run: pnpm install --frozen-lockfile"));
+  });
+});
