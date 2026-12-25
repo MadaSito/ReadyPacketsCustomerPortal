@@ -3,11 +3,12 @@
 // exit 75), for the workflows in WORKFLOWS. Used by .github/workflows/ci-preflight-retry.yml, which embeds an
 // identical copy of this file (scripts/ci/preflight-retry-decide.test.ts keeps the two equal).
 //
-//   node preflight-retry-decide.mjs <run.json> <jobs.json> <log-dir> <runs.json>
+//   node preflight-retry-decide.mjs <run.json> <jobs.json> <log-dir> <runs.json> [<jobs-attempt-1.json>]
 //
-// run.json is the run from the runs API, jobs.json the jobs of attempt 1 from the jobs API, <log-dir> holds
-// job-<id>.log for each failed job whose log was downloaded, and runs.json is the latest page of runs of the same
-// workflow from the workflow runs API. Prints one line per job that did not pass, then the last line:
+// run.json is the run from the runs API, jobs.json the jobs of the run's attempt from the jobs API, <log-dir> holds
+// job-<id>.log for each failed job whose log was downloaded (of both attempts on attempt 2), runs.json is the latest
+// page of runs of the same workflow from the workflow runs API, and on attempt 2 jobs-attempt-1.json is the jobs of
+// attempt 1. Prints one line per job that did not pass, then the last line:
 // "rerun=failed-jobs", "rerun=job:<id>" or "rerun=none". It decides only; the workflow reads only that last line
 // and makes the API call.
 //
@@ -15,7 +16,7 @@
 // that is not in the table is never re-run. The run must also still be the newest run of its workflow for its branch,
 // whatever the event (N-P51): both workflows cancel a run in progress for the same branch, so re-running an older
 // run could cancel a newer one. If a newer run exists, or the run is not on the page read, nothing is re-run. A failed job is eligible only when ALL of these hold: the run is
-// attempt 1, from this repository and not from Dependabot; the job is not the tests job, and is one of the table's
+// attempt 1 (attempt 2: below), from this repository and not from Dependabot; the job is not the tests job, and is one of the table's
 // jobs when the table names them; its only failed step is that workflow's pre-flight step (by name); every step
 // before it succeeded; every step after it was skipped, apart from that workflow's own always-run steps; and its
 // complete log has the marker line, followed in the same step by GitHub's exit 75 line. A missing, empty or
@@ -23,6 +24,14 @@
 //
 // If every failed job is eligible, all of them are re-run once ("rerun-failed-jobs"). If any failed job is not
 // eligible, only the first eligible job is re-run and the other eligible jobs are reported and left red.
+//
+// Attempt 2 (N-P50) gets one more automatic re-run, the second and last, so a run has at most 3 attempts. It is
+// decided only when the run's attempt is exactly 2; any other attempt (3 or more, 0, not an integer, missing) means no
+// re-run. On attempt 2 every failed job must be eligible by the rules above, applied to attempt 2, AND the job of the
+// same name in attempt 1 must have been eligible by the same rules on attempt 1, with its own complete log. Any other
+// failed job, or any gap in the attempt-1 evidence (list missing or incomplete, a name not found exactly once, a log
+// missing), means no re-run at all; there is no single-job re-run on attempt 2. The newest-run check applies again.
+//
 // GitHub's re-run endpoints also re-run any job that depends on a re-run job; neither workflow has one (no
 // "needs:"), and scripts/ci/preflight-retry-decide.test.ts pins that.
 import { readFileSync } from "node:fs";
@@ -92,13 +101,15 @@ export function decide(input) {
   return { ...result, lines: result.lines.map((line) => String(line).replace(/[\r\n]+/g, " ")) };
 }
 
-function decideLines({ run, jobs, logs, totalCount, runs }) {
+function decideLines({ run, jobs, logs, totalCount, runs, previous }) {
   const none = (why) => ({ mode: null, rerun: [], lines: [`run: no re-run (${why})`] });
   // Every input must be present and well-formed; anything else means no re-run (fail closed).
   if (!Array.isArray(jobs)) return none("job list missing");
   if (!Number.isInteger(totalCount)) return none("job count missing");
   if (totalCount !== jobs.length) return none(`job list incomplete (${jobs.length} of ${totalCount})`);
-  if (run?.run_attempt !== 1) return none(`attempt ${String(run?.run_attempt)}`);
+  // Only attempts 1 and 2 are acted on, so attempt 3 never leads to a fourth (N-P50).
+  const attempt = run?.run_attempt;
+  if (attempt !== 1 && attempt !== 2) return none(`attempt ${String(attempt)}`);
   const own = run.repository?.full_name;
   const head = run.head_repository?.full_name;
   if (typeof own !== "string" || own === "" || typeof head !== "string" || head === "") return none("repository missing");
@@ -116,9 +127,10 @@ function decideLines({ run, jobs, logs, totalCount, runs }) {
   // more than the eligible set.
   const failed = jobs.filter((job) => !["success", "skipped", "neutral"].includes(job.conclusion));
   if (failed.length === 0) return none("no failed job");
-  const verdicts = failed.map((job) => ({ job, why: ineligible(entry, job, logs[String(job.id)]) }));
-  const eligible = verdicts.filter((verdict) => verdict.why === null).map((verdict) => verdict.job);
   const label = (job) => `job ${job.id} (${String(job.name)})`;
+  if (attempt === 2) return decideSecond(entry, failed, jobs, logs, previous, label);
+  const verdicts = failed.map((job) => ({ job, why: ineligible(entry, job, logs[String(job.id)], 1) }));
+  const eligible = verdicts.filter((verdict) => verdict.why === null).map((verdict) => verdict.job);
   const lines = [];
 
   if (eligible.length === 0) {
@@ -136,6 +148,52 @@ function decideLines({ run, jobs, logs, totalCount, runs }) {
     else lines.push(`${label(job)}: eligible, left red (single job: another failure is not eligible)`);
   }
   return { mode: "job", rerun: [chosen.id], lines };
+}
+
+/**
+ * Attempt 2: re-run the failed jobs only when every one of them is a refusal on attempt 2 and the job of the same
+ * name was a refusal on attempt 1. Otherwise nothing is re-run. Names must be unique in both job lists.
+ */
+function decideSecond(entry, failed, jobs, logs, previous, label) {
+  const last = "the second and last automatic re-run";
+  const none = (lines, why) => ({ mode: null, rerun: [], lines: [...lines, `run: no re-run on attempt 2 (${why})`] });
+  const earlier = previous?.jobs;
+  if (!Array.isArray(earlier)) return none([], "attempt-1 job list missing");
+  if (!Number.isInteger(previous.totalCount) || previous.totalCount !== earlier.length) {
+    return none([], `attempt-1 job list incomplete (${earlier.length} of ${String(previous.totalCount)})`);
+  }
+  const lines = [];
+  let ok = true;
+  for (const job of failed) {
+    const why = ineligible(entry, job, logs[String(job.id)], 2);
+    if (why !== null) {
+      lines.push(`${label(job)}: not eligible on attempt 2, ${why}`);
+      ok = false;
+      continue;
+    }
+    const sameName = (list) => list.filter((other) => other?.name === job.name);
+    if (sameName(jobs).length !== 1) {
+      lines.push(`${label(job)}: not eligible on attempt 2, name not unique in attempt 2`);
+      ok = false;
+      continue;
+    }
+    const before = sameName(earlier);
+    if (before.length !== 1) {
+      lines.push(`${label(job)}: not eligible on attempt 2, ${before.length} jobs of this name in attempt 1`);
+      ok = false;
+      continue;
+    }
+    const whyBefore = ineligible(entry, before[0], logs[String(before[0].id)], 1);
+    if (whyBefore !== null) {
+      lines.push(`${label(job)}: not eligible on attempt 2, attempt-1 job ${String(before[0].id)} was not a refusal: ${whyBefore}`);
+      ok = false;
+      continue;
+    }
+    lines.push(`${label(job)}: re-run, pre-flight refusal on attempt 2 and on attempt 1 (job ${before[0].id}), ${last}`);
+  }
+  if (!ok) return none(lines, "every failed job must be a refusal on both attempts");
+  lines.push(`run: acting on attempt 2, re-run of the failed jobs, ${last}`);
+  return { mode: "failed-jobs", rerun: failed.map((job) => job.id), lines };
 }
 
 const isId = (value) => Number.isSafeInteger(value) && value > 0;
@@ -166,9 +224,9 @@ function notNewest(run, runs) {
   return null;
 }
 
-function ineligible(entry, job, log) {
+function ineligible(entry, job, log, attempt) {
   if (job.conclusion !== "failure") return `conclusion ${job.conclusion}`;
-  if (job.run_attempt !== 1) return `attempt ${job.run_attempt}`;
+  if (job.run_attempt !== attempt) return `attempt ${job.run_attempt}`;
   if (/^tests\b/.test(job.name)) return "tests job";
   if (entry.jobs !== null && !entry.jobs.includes(job.name)) return "not a job this workflow re-runs";
   const steps = [...(job.steps ?? [])].sort((a, b) => a.number - b.number);
@@ -185,13 +243,17 @@ function ineligible(entry, job, log) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [runFile, jobsFile, logDir, runsFile] = process.argv.slice(2);
+  const [runFile, jobsFile, logDir, runsFile, earlierFile] = process.argv.slice(2);
   const read = (file) => JSON.parse(readFileSync(file, "utf8"));
   const data = read(jobsFile);
   // A jobs.json without a jobs array still reaches decide(), which then prints "rerun=none".
   const jobs = Array.isArray(data?.jobs) ? data.jobs : null;
+  // On attempt 2, the jobs of attempt 1; without the file there is no attempt-1 evidence, so attempt 2 is not re-run.
+  const earlierData = earlierFile === undefined ? undefined : read(earlierFile);
+  const earlier = Array.isArray(earlierData?.jobs) ? earlierData.jobs : null;
+  const previous = earlierData === undefined ? undefined : { jobs: earlier, totalCount: earlierData?.total_count };
   const logs = {};
-  for (const job of jobs ?? []) {
+  for (const job of [...(jobs ?? []), ...(earlier ?? [])]) {
     // Read without a check first: a log that was not downloaded (ENOENT) is left out; any other error stops here.
     try {
       logs[String(job.id)] = readFileSync(join(logDir, `job-${job.id}.log`), "utf8");
@@ -201,7 +263,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   }
   // Without a runs file there is no list of newer runs, so decide() prints "rerun=none".
   const runs = runsFile === undefined ? undefined : read(runsFile);
-  const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount: data?.total_count, runs });
+  const { mode, rerun, lines } = decide({ run: read(runFile), jobs, logs, totalCount: data?.total_count, runs, previous });
   for (const line of lines) console.log(line);
   console.log(`rerun=${mode === "failed-jobs" ? "failed-jobs" : mode === "job" ? `job:${rerun[0]}` : "none"}`);
 }

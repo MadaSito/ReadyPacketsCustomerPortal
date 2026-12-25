@@ -12,7 +12,7 @@ type Run = {
   workflow_id?: number;
   event?: string;
   head_branch?: string;
-  run_attempt: number;
+  run_attempt: unknown;
   name?: string;
   path?: string;
   actor?: { login: string };
@@ -21,7 +21,8 @@ type Run = {
   head_repository?: { full_name: string };
 };
 type Runs = { total_count?: number; workflow_runs?: unknown };
-type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number; runs?: Runs }) => {
+type Previous = { jobs?: unknown; totalCount?: unknown };
+type Decide = (input: { run: Run; jobs: Job[]; logs: Record<string, string>; totalCount?: number; runs?: Runs; previous?: Previous }) => {
   mode: "failed-jobs" | "job" | null;
   rerun: number[];
   lines: string[];
@@ -125,8 +126,8 @@ describe("pre-flight retry decision (L-CI22 fixtures)", () => {
     expect(result.lines[0]).toContain("marker missing");
   });
 
-  it("does not re-run on attempt 2, for the run or for the job", () => {
-    expect(dec({ run: run({ run_attempt: 2 }), jobs: [job(15)], logs: logs(15) }).mode).toBeNull();
+  it("does not re-run attempt 2 without the attempt-1 evidence, or a job from another attempt", () => {
+    expect(dec({ run: run({ run_attempt: 2 }), jobs: [job(15, {}, { run_attempt: 2 })], logs: logs(15) }).mode).toBeNull();
     expect(dec({ run: run(), jobs: [job(15, {}, { run_attempt: 2 })], logs: logs(15) }).mode).toBeNull();
   });
 
@@ -380,7 +381,9 @@ describe("pre-flight retry wiring", () => {
     expect(workflow).not.toMatch(/^\s*-?\s*uses:/m);
     expect(workflow).not.toContain("secrets.");
     expect(workflow).toContain("group: preflight-retry-${{ github.event.workflow_run.id }}");
-    expect(workflow).toContain("github.event.workflow_run.run_attempt == 1");
+    expect(workflow).toContain(
+      "(github.event.workflow_run.run_attempt == 1 || github.event.workflow_run.run_attempt == 2) &&",
+    );
     expect(workflow).toContain("workflows: [native-install, container]");
     expect(workflow).toContain('"repos/$GH_REPO/actions/jobs/$id/rerun"');
     expect(workflow).toContain('"repos/$GH_REPO/actions/runs/$RUN_ID/rerun-failed-jobs"');
@@ -389,7 +392,9 @@ describe("pre-flight retry wiring", () => {
     expect(workflow).not.toContain("toJSON(");
     expect(workflow).toContain("rerun=$(tail -n 1 decision.txt | sed -n 's/^rerun=//p')");
     // The failed ids are read into a variable first, so a jq failure stops the step under set -e (L-CI30).
-    expect(workflow).toContain(`ids=$(jq -r '.jobs[]? | select(.conclusion == "failure") | .id' jobs.json)\n          for id in $ids; do\n`);
+    expect(workflow).toContain(
+      `ids=$(jq -r '.jobs[]? | select(.conclusion == "failure") | .id' jobs.json "\${earlier[@]}")\n          for id in $ids; do\n`,
+    );
     expect(workflow).not.toMatch(/for id in \$\(/);
   });
 
@@ -709,10 +714,125 @@ describe("pre-flight retry: only the newest run of the workflow for its branch (
         "          [[ $wid =~ ^[0-9]+$ ]] || { echo \"unexpected workflow id\" >&2; exit 1; }\n" +
         '          gh api "repos/$GH_REPO/actions/workflows/$wid/runs?per_page=100" > runs.json\n',
     );
-    expect(workflow).toContain("          node decide.mjs run.json jobs.json logs runs.json | tee decision.txt\n");
+    expect(workflow).toContain('          node decide.mjs run.json jobs.json logs runs.json "${earlier[@]}" | tee decision.txt\n');
     // No branch name or other run field is used by the shell of the step (the embedded script reads them as data).
     const shell = workflow.replace(/^ {10}cat > decide\.mjs <<'DECIDE'\n[\s\S]*?\n {10}DECIDE$/m, "");
     expect(shell).not.toContain("DECIDE");
     expect(shell).not.toMatch(/head_branch|head_sha|\.event\b(?!\.workflow_run\.(id|conclusion|run_attempt|head_repository\.full_name|actor\.login|triggering_actor\.login)\b)/);
+  });
+});
+
+describe("pre-flight retry: a second and last re-run after attempt 2 (N-P50)", () => {
+  const name = (id: number) => `upgrade cell ${id}`;
+  /** A refused job of attempt 1, and the job of the same name in attempt 2 (id + 100). */
+  const first = (id: number, over: Partial<Job> = {}) => job(id, {}, { name: name(id), ...over });
+  const second = (id: number, over: Partial<Job> = {}) => job(id + 100, {}, { name: name(id), run_attempt: 2, ...over });
+  const previousOf = (...jobs: Job[]) => ({ jobs, totalCount: jobs.length });
+  const two = (over: Partial<Run> = {}) => run({ run_attempt: 2, ...over });
+
+  it("re-runs the failed jobs when each was refused on attempt 2 and its namesake on attempt 1, and says so", () => {
+    const result = dec({ run: two(), jobs: [second(1), second(2)], logs: logs(1, 2, 101, 102), previous: previousOf(first(1), first(2)) });
+    expect(result).toMatchObject({ mode: "failed-jobs", rerun: [101, 102] });
+    expect(result.lines).toEqual([
+      `job 101 (${name(1)}): re-run, pre-flight refusal on attempt 2 and on attempt 1 (job 1), the second and last automatic re-run`,
+      `job 102 (${name(2)}): re-run, pre-flight refusal on attempt 2 and on attempt 1 (job 2), the second and last automatic re-run`,
+      "run: acting on attempt 2, re-run of the failed jobs, the second and last automatic re-run",
+    ]);
+    // A job that passed on attempt 1 and is copied into attempt 2 as a success does not count.
+    const passed = job(3, { [PREFLIGHT_STEP]: "success", [product]: "success" }, { name: name(3), conclusion: "success" });
+    const copied = { ...passed, id: 103, run_attempt: 2 };
+    expect(dec({ run: two(), jobs: [second(1), copied], logs: logs(1, 101), previous: previousOf(first(1), passed) }).mode).toBe("failed-jobs");
+  });
+
+  it.each([
+    ["3", 3],
+    ["4", 4],
+    ["0", 0],
+    ["a non-integer", 1.5],
+    ["a string", "2"],
+    ["null", null],
+    ["missing", undefined],
+  ])("never re-runs on attempt %s, even with full evidence of refusals", (_label, attempt) => {
+    const result = dec({ run: run({ run_attempt: attempt }), jobs: [second(1, { run_attempt: attempt as number })], logs: logs(1, 101), previous: previousOf(first(1)) });
+    expect(result).toEqual({ mode: null, rerun: [], lines: [`run: no re-run (attempt ${String(attempt)})`] });
+  });
+
+  it("does not re-run when another job failed on attempt 2 for any other reason, and never as a single job", () => {
+    for (const other of [
+      job(102, { [PREFLIGHT_STEP]: "success", [product]: "failure" }, { name: name(2), run_attempt: 2 }),
+      second(2, { conclusion: "cancelled" }),
+      second(2, { conclusion: "timed_out" }),
+    ]) {
+      const result = dec({ run: two(), jobs: [second(1), other], logs: logs(1, 2, 101, 102), previous: previousOf(first(1), first(2)) });
+      expect(result).toMatchObject({ mode: null, rerun: [] });
+      expect(result.lines.at(-1)).toBe("run: no re-run on attempt 2 (every failed job must be a refusal on both attempts)");
+    }
+    // The marker missing from the attempt-2 log.
+    const noMarker = dec({ run: two(), jobs: [second(1)], logs: { ...logs(1), "101": withoutMarker }, previous: previousOf(first(1)) });
+    expect(noMarker.mode).toBeNull();
+  });
+
+  it("does not re-run when the job of the same name was not a refusal on attempt 1", () => {
+    for (const before of [
+      job(1, { [PREFLIGHT_STEP]: "success", [product]: "failure" }, { name: name(1) }),
+      first(1, { run_attempt: 2 }),
+      first(1, { conclusion: "cancelled" }),
+    ]) {
+      const result = dec({ run: two(), jobs: [second(1)], logs: logs(1, 101), previous: previousOf(before) });
+      expect(result.mode).toBeNull();
+      expect(result.lines[0]).toContain("attempt-1 job 1 was not a refusal");
+    }
+    // Its attempt-1 log missing, or without the marker.
+    expect(dec({ run: two(), jobs: [second(1)], logs: logs(101), previous: previousOf(first(1)) }).mode).toBeNull();
+    expect(dec({ run: two(), jobs: [second(1)], logs: { ...logs(101), "1": withoutMarker }, previous: previousOf(first(1)) }).mode).toBeNull();
+  });
+
+  it("fails closed on any gap in the attempt-1 evidence", () => {
+    const base = { run: two(), jobs: [second(1)], logs: logs(1, 101) };
+    expect(dec({ ...base }).lines).toEqual(["run: no re-run on attempt 2 (attempt-1 job list missing)"]);
+    expect(dec({ ...base, previous: { jobs: null, totalCount: 1 } }).mode).toBeNull();
+    expect(dec({ ...base, previous: { jobs: [first(1)] } }).mode).toBeNull();
+    expect(dec({ ...base, previous: { jobs: [first(1)], totalCount: 2 } }).lines).toEqual([
+      "run: no re-run on attempt 2 (attempt-1 job list incomplete (1 of 2))",
+    ]);
+    // No job of that name in attempt 1, or two of them; or two of that name in attempt 2.
+    expect(dec({ ...base, previous: previousOf(first(9)) }).lines[0]).toContain("0 jobs of this name in attempt 1");
+    expect(dec({ ...base, previous: previousOf(first(1), job(5, {}, { name: name(1) })) }).lines[0]).toContain("2 jobs of this name in attempt 1");
+    const twin = second(1, { id: 150 });
+    expect(dec({ run: two(), jobs: [second(1), twin], logs: logs(1, 101, 150), previous: previousOf(first(1)) }).mode).toBeNull();
+  });
+
+  it("applies the newest-run check again on attempt 2", () => {
+    const one = two();
+    const result = decide({
+      run: one,
+      jobs: [second(1)],
+      logs: logs(1, 101),
+      totalCount: 1,
+      previous: previousOf(first(1)),
+      runs: { total_count: 2, workflow_runs: [listed(one, { id: 7001, run_number: 41 }), listed(one)] },
+    });
+    expect(result).toEqual({ mode: null, rerun: [], lines: ["run: no re-run (newer run 7001 (number 41) of this workflow for the same branch)"] });
+  });
+
+  it("reads the jobs of attempt 1 as a fifth argument on the command line, and without it re-runs nothing", () => {
+    const dir = mkdtempSync(join(tmpdir(), "preflight-retry-"));
+    writeFileSync(join(dir, "run.json"), JSON.stringify(two()));
+    writeFileSync(join(dir, "jobs.json"), JSON.stringify({ total_count: 1, jobs: [second(1)] }));
+    writeFileSync(join(dir, "jobs-attempt-1.json"), JSON.stringify({ total_count: 1, jobs: [first(1)] }));
+    writeFileSync(join(dir, "runs.json"), JSON.stringify({ total_count: 1, workflow_runs: [listed(two())] }));
+    mkdirSync(join(dir, "logs"));
+    writeFileSync(join(dir, "logs", "job-101.log"), refusalLog);
+    writeFileSync(join(dir, "logs", "job-1.log"), refusalLog);
+    const cli = (...extra: string[]) =>
+      execFileSync(process.execPath, [scriptPath, join(dir, "run.json"), join(dir, "jobs.json"), join(dir, "logs"), join(dir, "runs.json"), ...extra], { encoding: "utf8" })
+        .trim()
+        .split("\n")
+        .at(-1);
+    expect(cli(join(dir, "jobs-attempt-1.json"))).toBe("rerun=failed-jobs");
+    expect(cli()).toBe("rerun=none");
+    rmSync(join(dir, "logs", "job-1.log"));
+    expect(cli(join(dir, "jobs-attempt-1.json"))).toBe("rerun=none");
+    rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -73,6 +73,33 @@ function inputs(failed: FailedJob[], newer = false) {
   return dir;
 }
 
+/**
+ * Inputs for a run on attempt 2: jobs.json is attempt 1 and jobs-attempt-2.json attempt 2. Each job of attempt 1 has
+ * a job of the same name in attempt 2 with id + 100; `again` says how each one failed on attempt 2.
+ */
+function secondInputs(failed: (FailedJob & { again: "failure" | "success" })[], attempt = 2) {
+  const dir = inputs(failed);
+  const read = (file: string) => JSON.parse(readFileSync(join(dir, file), "utf8"));
+  const run = read("run.json");
+  writeFileSync(join(dir, "run.json"), JSON.stringify({ ...run, run_attempt: attempt }));
+  const first = read("jobs.json").jobs as ApiJob[];
+  const second = first.map((one, i) => {
+    const again = failed[i]!.again;
+    return {
+      ...one,
+      id: one.id + 100,
+      run_attempt: 2,
+      steps: one.steps.map((step) => ({
+        ...step,
+        conclusion: step.name === PREFLIGHT_STEP ? again : step.name === "Install and verify" ? (again === "failure" ? "skipped" : "failure") : step.conclusion,
+      })),
+    };
+  });
+  writeFileSync(join(dir, "jobs-attempt-2.json"), JSON.stringify({ total_count: second.length, jobs: second }));
+  for (const [i, one] of second.entries()) writeFileSync(join(dir, `job-${one.id}.log`), failed[i]!.again === "failure" ? rawLog : "plain\n");
+  return dir;
+}
+
 const containerLog = load("scripts/ci/fixtures/container-preflight-refusal-log-raw.txt");
 type ApiJob = { id: number; name: string; conclusion: string; run_attempt: number; steps: { number: number; name: string; conclusion: string }[] };
 /** The compose stack job of container.yml: refused at the pre-flight step, or failed in the end-to-end checks. */
@@ -149,9 +176,9 @@ describe("pre-flight retry step, run offline", () => {
     expect(uncommented).not.toContain("`");
     const substituted = [...uncommented.matchAll(/\$\(\s*([^\s)]*)/g)].map((m) => m[1] ?? "");
     expect(substituted.filter((word) => !allowed.has(word))).toEqual([]);
-    // The step has exactly two command substitutions, both unquoted assignments; anything else (a quoted one,
+    // The step has exactly these command substitutions, all unquoted assignments; anything else (a quoted one,
     // whose later commands would be blanked with the quotes, or a process substitution) must be reviewed here.
-    expect([...uncommented.matchAll(/\S*\$\(\S*/g)].map((m) => m[0])).toEqual(["wid=$(jq", "ids=$(jq", "rerun=$(tail"]);
+    expect([...uncommented.matchAll(/\S*\$\(\S*/g)].map((m) => m[0])).toEqual(["attempt=$(jq", "wid=$(jq", "ids=$(jq", "rerun=$(tail"]);
     expect(uncommented).not.toMatch(/[<>]\(/);
     const code = uncommented
       .replace(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"/g, "S")
@@ -168,7 +195,8 @@ describe("pre-flight retry step, run offline", () => {
       if (!first || /^\w+=/.test(first) || first === "[[" || first === ">") continue;
       // A quoted or expanded command word ("$x", "S/bin/x") is not allowed: the command must be named.
       words.add(first);
-      if (first === "node") expect(segment.trim()).toBe("node decide.mjs run.json jobs.json logs runs.json");
+      // The quoted "${earlier[@]}" (attempt 2: the jobs of attempt 1) is blanked to S with the other quotes.
+      if (first === "node") expect(segment.trim()).toBe("node decide.mjs run.json jobs.json logs runs.json S");
     }
     expect([...words].filter((word) => !allowed.has(word) && !/^(failed-jobs|job:\*|none|\*|id|rerun|ids|wid)$/.test(word))).toEqual([]);
     const decideImports = [...load("scripts/ci/preflight-retry-decide.mjs").matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]);
@@ -191,6 +219,48 @@ describe("pre-flight retry step, run offline", () => {
     expect(out.status).toBe(1);
     expect(out.summary).not.toContain(MARKER);
     expect(out.summary).not.toContain("\u001b");
+  });
+
+  it("attempt 2 (N-P50): a job refused on both attempts is re-run a second and last time; the POST is recorded and not served", () => {
+    const out = offline(secondInputs([{ id: 42, preflight: "failure", log: rawLog, again: "failure" }]));
+    expect(lastLine(out.decision)).toBe("rerun=failed-jobs");
+    expect(out.decision).toContain("run: acting on attempt 2, re-run of the failed jobs, the second and last automatic re-run");
+    expect(out.calls).toEqual([
+      `served gh api repos/${REPO}/actions/runs/7`,
+      `served gh api repos/${REPO}/actions/runs/7/attempts/2/jobs?per_page=100`,
+      `served gh api repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`,
+      `served gh api repos/${REPO}/actions/workflows/101/runs?per_page=100`,
+      `served gh api --allow-escape-sequences repos/${REPO}/actions/jobs/142/logs`,
+      `served gh api --allow-escape-sequences repos/${REPO}/actions/jobs/42/logs`,
+      `denied gh api -X POST repos/${REPO}/actions/runs/7/rerun-failed-jobs --silent`,
+    ]);
+    expect(out.status).toBe(1);
+    expect(out.summary).toContain("### Pre-flight refusal retry (run 7, attempt 2)");
+    expect(out.summary).not.toContain(MARKER);
+  });
+
+  it("attempt 2: a job that was not a refusal on attempt 1, or another failure on attempt 2, means no POST", () => {
+    for (const failed of [
+      [{ id: 42, preflight: "success" as const, log: "plain\n", again: "failure" as const }],
+      [
+        { id: 42, preflight: "failure" as const, log: rawLog, again: "failure" as const },
+        { id: 43, preflight: "failure" as const, log: rawLog, again: "success" as const },
+      ],
+    ]) {
+      const out = offline(secondInputs(failed));
+      expect(lastLine(out.decision)).toBe("rerun=none");
+      expect(out.calls.filter((c) => !c.startsWith("served "))).toEqual([]);
+      expect(out.status).toBe(0);
+    }
+  });
+
+  it("attempt 3: reads the jobs of attempt 1 only, and re-runs nothing", () => {
+    const out = offline(secondInputs([{ id: 42, preflight: "failure", log: rawLog, again: "failure" }], 3));
+    expect(lastLine(out.decision)).toBe("rerun=none");
+    expect(out.decision).toContain("run: no re-run (attempt 3)");
+    expect(out.calls.some((c) => c.includes("/attempts/2/") || c.includes("/attempts/3/"))).toBe(false);
+    expect(out.calls.filter((c) => !c.startsWith("served "))).toEqual([]);
+    expect(out.status).toBe(0);
   });
 
   it("one eligible job among other failures: the single-job POST is recorded and not served", () => {
@@ -300,6 +370,7 @@ describe("gh stub (default-deny)", () => {
   writeFileSync(join(dir, "run.json"), "{}\n");
   writeFileSync(join(dir, "jobs.json"), "{}\n");
   writeFileSync(join(dir, "runs.json"), "{}\n");
+  writeFileSync(join(dir, "jobs-attempt-2.json"), "{\"attempt\":2}\n");
   writeFileSync(join(dir, "job-5.log"), rawLog);
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const gh = (...args: string[]) => {
@@ -311,9 +382,10 @@ describe("gh stub (default-deny)", () => {
     return { status: r.status, out: r.stdout, call: readFileSync(join(dir, "calls.log"), "utf8").trim() };
   };
 
-  it("serves the four GET shapes only", () => {
+  it("serves the five GET shapes only", () => {
     expect(gh("api", `repos/${REPO}/actions/runs/7`)).toMatchObject({ status: 0, out: "{}\n" });
     expect(gh("api", `repos/${REPO}/actions/runs/7/attempts/1/jobs?per_page=100`)).toMatchObject({ status: 0, out: "{}\n" });
+    expect(gh("api", `repos/${REPO}/actions/runs/7/attempts/2/jobs?per_page=100`)).toMatchObject({ status: 0, out: '{"attempt":2}\n' });
     expect(gh("api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/5/logs`)).toMatchObject({ status: 0, out: rawLog });
     expect(gh("api", `repos/${REPO}/actions/workflows/101/runs?per_page=100`)).toMatchObject({ status: 0, out: "{}\n" });
   });
@@ -329,6 +401,8 @@ describe("gh stub (default-deny)", () => {
     [["api", `repos/${REPO}/actions/runs/7`, "--raw-field", "x=1"]],
     [["api", `repos/${REPO}/actions/runs/7`, "--input", "run.json"]],
     [["api", `repos/${REPO}/actions/runs/8`]],
+    [["api", `repos/${REPO}/actions/runs/7/attempts/3/jobs?per_page=100`]],
+    [["api", `repos/${REPO}/actions/runs/7/attempts/2/jobs`]],
     [["api", `repos/${REPO}/actions/workflows/101/runs`]],
     [["api", `repos/${REPO}/actions/workflows/101/runs?per_page=100&branch=main`]],
     [["api", `repos/${REPO}/actions/workflows/x/runs?per_page=100`]],
