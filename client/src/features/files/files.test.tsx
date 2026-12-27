@@ -487,21 +487,47 @@ describe("order file tab", () => {
     });
   });
 
-  it("groups a mixed file library by phase and custody and orders versions newest first", async () => {
+  it("renders one flat file library with Phase and Uploaded by columns, newest versions first, and reachable phase ZIP download (F1/F2/F3)", async () => {
+    const user = userEvent.setup();
     view.mockResolvedValue({ items: [
-      { ...sample, stageKey: "review", displayName: "Older version.pdf" },
-      { ...sample, publicId: `${sample.publicId.slice(0, -1)}2`, stageKey: "review", displayName: "Latest version.pdf", version: 2 },
-      { ...sample, publicId: `${sample.publicId.slice(0, -1)}3`, stageKey: "intake", displayName: "Team file.pdf", category: "deliverable" },
+      { ...sample, stageKey: "review", phaseLabel: "Final review", uploadedByLabel: "You", displayName: "Older version.pdf" },
+      { ...sample, publicId: `${sample.publicId.slice(0, -1)}2`, stageKey: "review", phaseLabel: "Final review", uploadedByLabel: "You", displayName: "Latest version.pdf", version: 2 },
+      { ...sample, publicId: `${sample.publicId.slice(0, -1)}3`, stageKey: "intake", phaseLabel: "Intake evidence", uploadedByLabel: "ReadyPackets team", displayName: "Team file.pdf", category: "deliverable" },
+      { ...sample, publicId: `${sample.publicId.slice(0, -1)}4`, logicalPublicId: `${sample.logicalPublicId.slice(0, -1)}4`, stageKey: null, phaseLabel: "No phase", uploadedByLabel: "Order member", displayName: "Shared note.pdf", category: "supporting" },
     ], nextCursor: null, canUpload: false, uploadPolicy: null,
     phases: [{ key: "intake", label: "Intake evidence" }, { key: "review", label: "Final review" }] });
     const { container } = renderUi(<><h1>Order</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
-    expect(await screen.findByRole("heading", { name: "Final review" })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Intake evidence" })).toBeInTheDocument();
+
+    const table = await screen.findByRole("table", { name: "Files for this order" });
+    expect(screen.getAllByRole("table")).toHaveLength(1);
+    expect(screen.queryByRole("heading", { level: 4 })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 5 })).not.toBeInTheDocument();
+
+    const headers = within(table).getAllByRole("columnheader").map((th) => th.textContent);
+    expect(headers).toEqual(["File name", "Phase", "Uploaded by", "Category", "Visibility", "Version", "Uploaded", "Actions"]);
+
+    expect(within(table).getByText("Intake evidence")).toBeInTheDocument();
+    expect(within(table).getAllByText("Final review").length).toBeGreaterThanOrEqual(2);
+    expect(within(table).getByText("No phase")).toBeInTheDocument();
+    expect(within(table).getByText("ReadyPackets team")).toBeInTheDocument();
+    expect(within(table).getByText("Order member")).toBeInTheDocument();
+    expect(within(table).getByText("Deliverable")).toBeInTheDocument();
+
+    const cardList = screen.getByRole("list", { name: "Files for this order" });
+    expect(within(cardList).getAllByText("Phase").length).toBe(4);
+    expect(within(cardList).getAllByText("Uploaded by").length).toBe(4);
+    expect(within(cardList).getByText("ReadyPackets team")).toBeInTheDocument();
+    expect(within(cardList).getByText("Intake evidence")).toBeInTheDocument();
+    expect(within(cardList).getByText("No phase")).toBeInTheDocument();
+
+    const phaseSelect = screen.getByRole("combobox", { name: "Phase for ZIP download" });
+    expect(screen.getByRole("button", { name: "Download Intake evidence files (ZIP)" })).toBeInTheDocument();
+    await user.selectOptions(phaseSelect, "review");
     expect(screen.getByRole("button", { name: "Download Final review files (ZIP)" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Download all files (ZIP)" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Deliverable · Customer-visible" })).toBeInTheDocument();
-    const latest = screen.getAllByText("Latest version.pdf")[0]!;
-    const older = screen.getAllByText("Older version.pdf")[0]!;
+
+    const latest = within(table).getByText("Latest version.pdf");
+    const older = within(table).getByText("Older version.pdf");
     expect(latest.compareDocumentPosition(older) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await expectNoAxeViolations(container);
   });
@@ -755,8 +781,8 @@ describe("order file tab", () => {
           data: {
             pages: [{
               items: [
-                { ...sample, uploadedByTeam: false, canRemove: false, removeBlockedReason: null, removedByCustomer: false },
-                { ...audioUpload, uploadedByTeam: false, canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+                { ...sample, uploadedByTeam: false, phaseLabel: "Initial intake", uploadedByLabel: "You", canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+                { ...audioUpload, uploadedByTeam: false, phaseLabel: "Initial intake", uploadedByLabel: "You", canRemove: false, removeBlockedReason: null, removedByCustomer: false },
               ],
             }],
           },
@@ -773,36 +799,84 @@ describe("order file tab", () => {
     expect(screen.getByRole("button", { name: `Listen to ${audioUpload.displayName}` })).toBeInTheDocument();
   });
 
-  it("puts the current phase first in Order details -> Files and marks it Current phase (R14)", async () => {
-    const phase0File: FileRecord & { uploadedByTeam?: boolean } = {
-      ...sample,
-      publicId: `01JTEST${"8".repeat(19)}`,
-      logicalPublicId: `01JTEST${"8".repeat(19)}`,
-      groupStageKey: "phase_0",
-      displayName: "phase-0-intake.pdf",
-    };
-    const phase1File: FileRecord & { uploadedByTeam?: boolean } = {
+  it("renders console flat file library with staff phase labels, uploader roles, container-1120px stacking, Uploaded date in cards, and direct single-phase ZIP action (F1/R-28.1-3)", async () => {
+    const phase1File: FileRecord & { uploadedByTeam?: boolean; phaseLabel?: string; uploadedByLabel?: string } = {
       ...sample,
       publicId: `01JTEST${"9".repeat(19)}`,
       logicalPublicId: `01JTEST${"9".repeat(19)}`,
       groupStageKey: "phase_1",
-      displayName: "phase-1-current.pdf",
+      phaseLabel: "Step 1 — Synthetic Long Phase Name Used To Verify Clean Wrapping Layout",
+      uploadedByLabel: "Zeus Greene (Customer)",
+      displayName: "very-long-synthetic-intake-evidence-packet-2026-final.pdf",
     };
     view.mockResolvedValue({
-      items: [phase0File, phase1File],
+      items: [phase1File],
       nextCursor: null,
       canUpload: false,
       uploadPolicy: policy,
       stageUploadsRequired: false,
       currentStageKey: "phase_1",
-      phases: [{ key: "phase_0", label: "Phase 0" }, { key: "phase_1", label: "Phase 1" }],
+      phases: [{ key: "phase_1", label: "Step 1 — Synthetic Long Phase Name Used To Verify Clean Wrapping Layout" }],
       uploadSlots: null,
     });
-    const { container } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="customer" /></>);
-    await screen.findByText("Current phase");
-    const phaseHeadings = screen.getAllByRole("heading", { level: 4 }).map((h) => h.textContent);
-    expect(phaseHeadings).toEqual(["Phase 1", "Phase 0"]);
+    const { container } = renderUi(<><h1>Ice Queen</h1><OrderFilesTab orderId={orderId} area="console" /></>);
+    const table = await screen.findByRole("table", { name: "Files for this order" });
+    expect(within(table).getByText("Step 1 — Synthetic Long Phase Name Used To Verify Clean Wrapping Layout")).toBeInTheDocument();
+    expect(within(table).getByText("Zeus Greene (Customer)")).toBeInTheDocument();
+    expect(screen.queryByRole("combobox", { name: "Phase for ZIP download" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Download Step 1 — Synthetic Long Phase Name Used To Verify Clean Wrapping Layout files (ZIP)" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Files for this order table" }).className).toContain("@[70rem]:block");
+    const cardList = screen.getByRole("list", { name: "Files for this order" });
+    expect(cardList.className).toContain("@[70rem]:hidden");
+    expect(within(cardList).getByText("Uploaded")).toBeInTheDocument();
+    expect(within(table).getByText(phase1File.displayName).className).not.toContain("break-all");
     await expectNoAxeViolations(container);
+  });
+
+  it("PhaseOverviewFiles shows See all files link always, preserves modifier-click open-in-new-tab, and adds other-phases sentence only when both groups are empty (R-28.1-2)", async () => {
+    const user = userEvent.setup();
+    const onSeeAllFiles = vi.fn();
+    view.mockResolvedValueOnce({ items: [], nextCursor: null, canUpload: false, uploadPolicy: null });
+    const { unmount } = renderUi(
+      <>
+        <h1>Ice Queen</h1>
+        <PhaseOverviewFiles
+          orderId={orderId}
+          stageKey="intake"
+          headingLevel={3}
+          allFilesHref={`/orders/${orderId}/files`}
+          onSeeAllFiles={onSeeAllFiles}
+        />
+      </>,
+    );
+    expect(await screen.findByText("Files from other phases are on the Files tab.")).toBeInTheDocument();
+    const emptyLink = screen.getByRole("link", { name: "See all files for this order" });
+    expect(emptyLink).toHaveAttribute("href", `/orders/${orderId}/files`);
+    // C9: modified clicks (e.g. Ctrl/Cmd+click to open in new tab) must not be intercepted.
+    const ctrlClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true });
+    emptyLink.dispatchEvent(ctrlClick);
+    expect(ctrlClick.defaultPrevented).toBe(false);
+    expect(onSeeAllFiles).not.toHaveBeenCalled();
+    await user.click(emptyLink);
+    expect(onSeeAllFiles).toHaveBeenCalledTimes(1);
+    unmount();
+
+    view.mockResolvedValueOnce({ items: [sample], nextCursor: null, canUpload: false, uploadPolicy: null });
+    renderUi(
+      <>
+        <h1>Ice Queen</h1>
+        <PhaseOverviewFiles
+          orderId={orderId}
+          stageKey="intake"
+          headingLevel={3}
+          allFilesHref={`/orders/${orderId}/files`}
+          onSeeAllFiles={onSeeAllFiles}
+        />
+      </>,
+    );
+    expect(await screen.findByText(sample.displayName)).toBeInTheDocument();
+    expect(screen.queryByText("Files from other phases are on the Files tab.")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "See all files for this order" })).toHaveAttribute("href", `/orders/${orderId}/files`);
   });
 
   it("removes a customer-removable file on PhaseUploadedFiles with exact R7 dialog, idempotencyKey, and fixed live region (R7/R29)", async () => {

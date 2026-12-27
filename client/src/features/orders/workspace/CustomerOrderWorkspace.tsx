@@ -399,6 +399,16 @@ export function CustomerOrderWorkspace({
             }
             invoicesLoaded={invoicesQuery.isSuccess}
           />
+          {!workspace?.progress.canceled && order.statusKind !== "terminal" ? (
+            <Card title="Order files" headingLevel={2}>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-sm text-body">View and download every file on this order.</p>
+                <Button asChild variant="secondary" className="min-h-11 shrink-0">
+                  <Link href={`${base}/${order.publicId}/files`}>View files</Link>
+                </Button>
+              </div>
+            </Card>
+          ) : null}
           {overviewContent}
         </div>
       );

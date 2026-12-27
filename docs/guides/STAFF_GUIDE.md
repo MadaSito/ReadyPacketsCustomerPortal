@@ -167,7 +167,14 @@ Both **Phase I intake (P101)** and **Phase II start (P201)** are **manual** oper
 - Upload files, including new versions, within the order's size and type rules.
 - Change a file's visibility between customer-visible and internal.
 - Remove a file (it moves to trash and is purged after the retention period) and restore it from trash. Tick
-  **Include trash** to see removed files.
+  **Include previous versions** or **Include trash** to inspect older versions or removed files.
+- **One file list** (increment 28.1): the **File library** lists every file on the order in a single table (or stacked
+  cards when the container is narrow) with **Phase** and **Uploaded by** columns. Staff see each uploader's display
+  name with a **(Customer)** or **(Team)** marker (and **Not recorded** when provenance is absent); customers never
+  receive staff names.
+- **Phase ZIP download** (increment 28.1): pick a phase from the selector above the list to download that phase's
+  current files as a ZIP; administrators with `files.archive.order` also keep the whole-order ZIP action in the panel
+  header.
 - Every upload, download, visibility change, removal and refused attempt is recorded in the audit log.
 - File rules and the storage overview (`/admin/files`) are for administrators.
 
