@@ -261,13 +261,13 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   function fileTable(items: LibraryFileRecord[], caption: string) {
     return <DataTable<LibraryFileRecord>
               caption={caption}
-              stackBelow="container-992px"
+              stackBelow="container-1120px"
               rowKey={(file) => file.publicId}
               rows={list.isPending ? undefined : items} loading={list.isPending} error={list.error} onRetry={() => { void list.refetch(); }}
               empty={<EmptyState icon={FileText} title="No files to show" description="Uploaded documents and deliverables will appear here when you have access to them." headingLevel={3} />}
               columns={[
                 { key: "name", header: "File name", primary: true, className: "min-w-36 px-3", cell: (file) => <div
-                  className="min-w-0 @[62rem]:max-w-48 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+                  className="min-w-0 @[70rem]:max-w-48 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
                   tabIndex={-1}
                   data-file-row={file.publicId}
                   data-file-name={file.displayName}
@@ -294,19 +294,19 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   {file.derivedFromPublicId ? <span className="block text-sm text-body">WebM/Opus audio</span> : null}
                 </div> },
                 { key: "phase", header: "Phase", className: "min-w-24 px-2.5", cell: (file) => (
-                  <span className="block min-w-0 @[62rem]:max-w-36 break-words">{file.phaseLabel ?? "No phase"}</span>
+                  <span className="block min-w-0 @[70rem]:max-w-36 break-words">{file.phaseLabel ?? "No phase"}</span>
                 ) },
                 { key: "uploadedBy", header: "Uploaded by", className: "min-w-24 px-2.5", cell: (file) => (
-                  <span className="block min-w-0 @[62rem]:max-w-28 break-words">{file.uploadedByLabel ?? "Not recorded"}</span>
+                  <span className="block min-w-0 @[70rem]:max-w-28 break-words">{file.uploadedByLabel ?? "Not recorded"}</span>
                 ) },
-                { key: "category", header: "Category", className: "min-w-24 px-2.5", cell: (file) => <div className="min-w-0 @[62rem]:max-w-28">
+                { key: "category", header: "Category", className: "min-w-24 px-2.5", cell: (file) => <div className="min-w-0 @[70rem]:max-w-28">
                   <span className="break-words">{categoryLabels[file.category]}</span>
                   {file.statusKey ? <span className="block break-words text-sm text-muted">Status: {file.statusKey.replace(/[_-]/gu, " ")}</span> : null}
                   {file.slotKey ? <span className="block break-words text-sm text-muted">Slot: {slots?.slots.find((slot) => slot.key === file.slotKey)?.label ?? file.slotKey.replace(/[_-]/gu, " ")}</span> : null}
                 </div> },
                 { key: "visibility", header: "Visibility", className: "whitespace-nowrap px-2.5", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{rowVisibilityLabels[file.visibility]}</Badge> },
                 { key: "version", header: "Version", className: "whitespace-nowrap px-2.5", cell: (file) => <span className="whitespace-nowrap tabular-nums">v{file.version}{file.deletedAt ? " · Trash" : file.supersededAt ? " · Previous" : ""}</span> },
-                { key: "created", header: "Uploaded", hideOnMobile: true, className: "whitespace-nowrap px-2.5", cell: (file) => <span className="whitespace-nowrap"><DateTime value={file.createdAt} format="date" /></span> },
+                { key: "created", header: "Uploaded", className: "whitespace-nowrap px-2.5", cell: (file) => <span className="whitespace-nowrap"><DateTime value={file.createdAt} format="date" /></span> },
               ]}
               rowActions={(file) => {
                 const canReplace = canChange && !!policy?.extensions.length && !file.deletedAt && !file.supersededAt && !file.derivedFromPublicId &&

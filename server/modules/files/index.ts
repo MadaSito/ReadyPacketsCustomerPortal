@@ -1,4 +1,4 @@
-import { and, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notExists, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/mysql-core";
 import type { Readable } from "node:stream";
 import type { ModuleDeps } from "../../container.js";
@@ -725,9 +725,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const removedByCustomer = staff && options.includeDeleted
       ? await customerRemoval.removedByCustomer(order.id, pageRows.filter((row) => row.deletedAt).map((row) => row.id), tx) : new Set<number>();
     const customerVersions = staff ? await customerVersionMarks(order.id, pageRows, tx) : null;
-    const stageLabels = new Map<string, string>(
-      (stages?.stages ?? []).map((entry) => [entry.key, staff ? entry.staffLabel : entry.customerLabel]),
-    );
+    const viewablePhases = stages?.stages
+      .filter((entry) => entry.viewable)
+      .map((entry) => ({ key: entry.key, label: staff ? entry.staffLabel : entry.customerLabel })) ?? [];
+    const stageLabels = new Map<string, string>(viewablePhases.map((entry) => [entry.key, entry.label]));
     return {
       items: pageRows.map((row) => {
         const groupStageKey = row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null);
@@ -744,20 +745,22 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }),
       nextCursor: rows.length > limit ? encodeCursor(rows[limit - 1]!.publicId) : null,
       canUpload,
-      phases: stages?.stages.filter((entry) => entry.viewable).map((entry) => ({ key: entry.key, label: staff ? entry.staffLabel : entry.customerLabel })) ?? [],
+      phases: viewablePhases,
       currentStageKey,
       stageUploadsRequired: stages?.format === 3,
       canArchiveOrder: principal.role === "admin" && roleHasCapability(principal.role, "files.archive.order"),
     };
   }
 
-  type UploadProvenance = { actorRole: string; actorUserId: number | null };
+  type UploadProvenance = { actorRole: string; actorUserId: number | null; uploadedByTeam: boolean };
 
   const isTeamActorRole = (role: string) => role === "staff" || role === "admin";
 
   async function uploadProvenance(orderPublicId: string, items: readonly FileRecord[], tx: Tx): Promise<Map<string, UploadProvenance>> {
     // The durable upload event captures the acting role and user at publication. Converted audio inherits the original's provenance.
     // Never infer provenance from a user's current role, ownership, or a category chosen by the uploader.
+    // Order by audit event id ASC so the primary label is deterministic (earliest event), while uploadedByTeam stays true if ANY
+    // matching durable completed file.uploaded event for the source file has a team actor role.
     const sourceIds = [...new Set(items.map((file) => file.derivedFromPublicId ?? file.publicId))];
     if (!sourceIds.length) return new Map();
     const rows = await tx.select({
@@ -768,34 +771,41 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       eq(auditEvents.orderPublicId, orderPublicId), eq(auditEvents.resourceType, "file"),
       eq(auditEvents.eventName, "file.uploaded"), eq(auditEvents.outcome, "completed"), eq(auditEvents.durability, "durable"),
       inArray(auditEvents.resourcePublicId, sourceIds),
-    ));
+    )).orderBy(asc(auditEvents.id));
     const map = new Map<string, UploadProvenance>();
     for (const row of rows) {
-      if (row.fileId && !map.has(row.fileId)) {
-        map.set(row.fileId, { actorRole: row.actorRole, actorUserId: row.actorUserId ?? null });
+      if (!row.fileId) continue;
+      const existing = map.get(row.fileId);
+      if (!existing) {
+        map.set(row.fileId, {
+          actorRole: row.actorRole,
+          actorUserId: row.actorUserId ?? null,
+          uploadedByTeam: isTeamActorRole(row.actorRole),
+        });
+      } else if (!existing.uploadedByTeam && isTeamActorRole(row.actorRole)) {
+        existing.uploadedByTeam = true;
       }
     }
     return map;
   }
 
-  async function resolveUploaderNames(userIds: readonly number[], tx: Tx): Promise<Map<number, string | null>> {
-    const names = new Map<number, string | null>();
+  async function resolveUploaderNames(orderPublicId: string, userIds: readonly number[], tx: Tx): Promise<Map<number, string>> {
+    const names = new Map<number, string>();
     if (!userIds.length) return names;
-    const identityUsers = (deps.services.identity as { users?: { displayNameInTx?: (db: Tx, userId: number) => Promise<string | null> } }).users;
-    for (const userId of userIds) {
-      try {
-        let name: string | null = null;
-        if (identityUsers?.displayNameInTx) {
-          name = await identityUsers.displayNameInTx(tx, userId);
-        } else {
-          const user = await deps.services.identity.getUser(userId, { tx });
-          name = user?.name ?? null;
-        }
-        const trimmed = name?.trim() ?? "";
-        names.set(userId, trimmed.length > 0 ? trimmed : null);
-      } catch {
-        names.set(userId, null);
+    try {
+      const resolved = await deps.services.identity.getUsersByIds(userIds, { tx });
+      for (const [id, user] of resolved) {
+        const trimmed = user.name.trim();
+        if (trimmed.length > 0) names.set(id, trimmed);
       }
+    } catch {
+      const ctx = getRequestContext();
+      logger.warn("Order file uploader display names could not be resolved", {
+        orderPublicId,
+        uploaderCount: userIds.length,
+        correlationId: ctx?.correlationId,
+        requestId: ctx?.requestId,
+      });
     }
     return names;
   }
@@ -804,23 +814,27 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     principal: SessionPrincipal,
     staff: boolean,
     provenance: UploadProvenance | undefined,
-    displayNames: ReadonlyMap<number, string | null>,
+    displayNames: ReadonlyMap<number, string>,
   ): string {
     if (!provenance) return "Not recorded";
     if (!staff) {
-      if (isTeamActorRole(provenance.actorRole)) return "ReadyPackets team";
+      if (isTeamActorRole(provenance.actorRole) || provenance.actorRole === "system" || provenance.actorRole === "api_key") {
+        return "ReadyPackets team";
+      }
       if (provenance.actorUserId !== null && provenance.actorUserId === principal.userId) return "You";
       if (provenance.actorRole === "customer") return "Order member";
       return "Not recorded";
     }
     if (isTeamActorRole(provenance.actorRole)) {
-      const name = provenance.actorUserId !== null ? displayNames.get(provenance.actorUserId) ?? null : null;
-      return name ? `${name} (Team)` : provenance.actorUserId !== null ? "Deleted account (Team)" : "Team";
+      const name = provenance.actorUserId !== null ? displayNames.get(provenance.actorUserId) : undefined;
+      return name ? `${name} (Team)` : "Team member";
     }
     if (provenance.actorRole === "customer") {
-      const name = provenance.actorUserId !== null ? displayNames.get(provenance.actorUserId) ?? null : null;
-      return name ? `${name} (Customer)` : provenance.actorUserId !== null ? "Deleted account (Customer)" : "Customer";
+      const name = provenance.actorUserId !== null ? displayNames.get(provenance.actorUserId) : undefined;
+      return name ? `${name} (Customer)` : "Customer";
     }
+    if (provenance.actorRole === "system") return "Automation";
+    if (provenance.actorRole === "api_key") return "API key";
     return "Not recorded";
   }
 
@@ -1898,15 +1912,16 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const provenance = await uploadProvenance(orderPublicId, page.items, tx);
         const displayNames = staff
           ? await resolveUploaderNames(
+            orderPublicId,
             [...new Set([...provenance.values()].flatMap((entry) => entry.actorUserId !== null ? [entry.actorUserId] : []))],
             tx,
           )
-          : new Map<number, string | null>();
+          : new Map<number, string>();
         const items = page.items.map((file) => {
           const prov = provenance.get(file.derivedFromPublicId ?? file.publicId);
           return {
             ...file,
-            uploadedByTeam: prov ? isTeamActorRole(prov.actorRole) : false,
+            uploadedByTeam: prov?.uploadedByTeam ?? false,
             uploadedByLabel: formatUploadedByLabel(principal, staff, prov, displayNames),
           };
         });

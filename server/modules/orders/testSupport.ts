@@ -1,7 +1,7 @@
 /**
  * Test-only helpers for the orders module (synthetic data; never imported by production code).
  */
-import { eq } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import { DomainError } from "../../core/errors.js";
 import { users } from "../identity/schema.js";
 import * as orderTables from "./schema.js";
@@ -73,6 +73,15 @@ export function fakeIdentity(h: TestHarness, db: Db) {
     async getUserByPublicId(publicId: string, opts?: { tx?: Db | Tx; forUpdate?: boolean }) {
       const [row] = (await lockQuery((opts?.tx ?? db).select().from(users).where(eq(users.publicId, publicId)).limit(1), opts?.forUpdate)) as (typeof users.$inferSelect)[];
       return row ? view(row) : null;
+    },
+    async getUsersByIds(userIds: readonly number[], opts?: { tx?: Db | Tx }) {
+      const unique = [...new Set(userIds)];
+      if (unique.length === 0) return new Map<number, OrdersUserView & { emailVerified: boolean }>();
+      const rows = await (opts?.tx ?? db)
+        .select()
+        .from(users)
+        .where(inArray(users.id, unique));
+      return new Map(rows.map((row) => [row.id, view(row)]));
     },
     /** Mirrors identity.sessions.assertCurrent: locks the users row, rejects stale sessions, returns PERSISTED authority. */
     sessions: {

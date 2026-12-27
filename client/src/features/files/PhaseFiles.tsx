@@ -221,7 +221,14 @@ export function PhaseOverviewFiles({ orderId, stageKey, headingLevel = 4, allFil
           <a
             href={allFilesHref ?? `/orders/${orderId}/files`}
             onClick={(event) => {
-              if (onSeeAllFiles) {
+              if (
+                onSeeAllFiles &&
+                event.button === 0 &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.shiftKey &&
+                !event.altKey
+              ) {
                 event.preventDefault();
                 onSeeAllFiles();
               }

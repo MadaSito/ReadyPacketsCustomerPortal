@@ -799,7 +799,7 @@ describe("order file tab", () => {
     expect(screen.getByRole("button", { name: `Listen to ${audioUpload.displayName}` })).toBeInTheDocument();
   });
 
-  it("renders console flat file library with staff phase labels, uploader roles, container-992px stacking, and direct single-phase ZIP action (F1/R-28.1-3)", async () => {
+  it("renders console flat file library with staff phase labels, uploader roles, container-1120px stacking, Uploaded date in cards, and direct single-phase ZIP action (F1/R-28.1-3)", async () => {
     const phase1File: FileRecord & { uploadedByTeam?: boolean; phaseLabel?: string; uploadedByLabel?: string } = {
       ...sample,
       publicId: `01JTEST${"9".repeat(19)}`,
@@ -825,13 +825,15 @@ describe("order file tab", () => {
     expect(within(table).getByText("Zeus Greene (Customer)")).toBeInTheDocument();
     expect(screen.queryByRole("combobox", { name: "Phase for ZIP download" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Download Step 1 — Synthetic Long Phase Name Used To Verify Clean Wrapping Layout files (ZIP)" })).toBeInTheDocument();
-    expect(screen.getByRole("region", { name: "Files for this order table" }).className).toContain("@[62rem]:block");
-    expect(screen.getByRole("list", { name: "Files for this order" }).className).toContain("@[62rem]:hidden");
+    expect(screen.getByRole("region", { name: "Files for this order table" }).className).toContain("@[70rem]:block");
+    const cardList = screen.getByRole("list", { name: "Files for this order" });
+    expect(cardList.className).toContain("@[70rem]:hidden");
+    expect(within(cardList).getByText("Uploaded")).toBeInTheDocument();
     expect(within(table).getByText(phase1File.displayName).className).not.toContain("break-all");
     await expectNoAxeViolations(container);
   });
 
-  it("PhaseOverviewFiles shows See all files link always and adds other-phases sentence only when both groups are empty (R-28.1-2)", async () => {
+  it("PhaseOverviewFiles shows See all files link always, preserves modifier-click open-in-new-tab, and adds other-phases sentence only when both groups are empty (R-28.1-2)", async () => {
     const user = userEvent.setup();
     const onSeeAllFiles = vi.fn();
     view.mockResolvedValueOnce({ items: [], nextCursor: null, canUpload: false, uploadPolicy: null });
@@ -850,6 +852,11 @@ describe("order file tab", () => {
     expect(await screen.findByText("Files from other phases are on the Files tab.")).toBeInTheDocument();
     const emptyLink = screen.getByRole("link", { name: "See all files for this order" });
     expect(emptyLink).toHaveAttribute("href", `/orders/${orderId}/files`);
+    // C9: modified clicks (e.g. Ctrl/Cmd+click to open in new tab) must not be intercepted.
+    const ctrlClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ctrlKey: true });
+    emptyLink.dispatchEvent(ctrlClick);
+    expect(ctrlClick.defaultPrevented).toBe(false);
+    expect(onSeeAllFiles).not.toHaveBeenCalled();
     await user.click(emptyLink);
     expect(onSeeAllFiles).toHaveBeenCalledTimes(1);
     unmount();

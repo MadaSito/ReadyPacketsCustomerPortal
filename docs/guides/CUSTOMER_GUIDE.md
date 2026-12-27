@@ -230,9 +230,9 @@ Orders organised into phases guide you through each step; see [Working through y
 - **Remove** (increment 18): before you submit a phase, you can remove a document or recording you uploaded yourself
   in that phase. See [Removing a file before you submit](./ORDER_PHASES_HELP.md#removing-a-file-before-you-submit).
 - **One file list** (increment 28.1): the **File library** lists every file you may see across the order in one list
-  with **Phase** and **Uploaded by** columns (and stacked cards on narrower containers). Your own uploads show **You**,
-  uploads from staff show **ReadyPackets team**, and uploads from another person on a shared order show **Order
-  member**. Files without a phase show **No phase**.
+  of cards with labelled **Phase**, **Uploaded by**, and **Uploaded** values. Your own uploads show **You**,
+  uploads from staff or ReadyPackets automation show **ReadyPackets team**, and uploads from another person on a
+  shared order show **Order member**. Files without a phase show **No phase**.
 - **Reaching all files** (increment 28.1): while an order is active, **Overview** includes an **Order files** card
   linking to the **Files** tab, and **Your tasks** includes a **See all files for this order** link under **Files for
   this phase**.

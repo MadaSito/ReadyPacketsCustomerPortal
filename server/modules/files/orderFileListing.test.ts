@@ -175,22 +175,25 @@ it("returns server-owned phaseLabel and per-caller uploadedByLabel with no staff
   const adminMember = await insertUser(h, db.db, { role: "admin" });
   for (const [u, label] of [
     [owner, "Zeus Greene"],
-    [contributor, "Hera Vance"],
-    [viewer, "Apollo Reid"],
-    [staffMember, "Morgan Cole"],
-    [adminMember, "Jordan Blake"],
+    [contributor, "Sample Contributor"],
+    [viewer, "Sample Viewer"],
+    [staffMember, "Sample Staff"],
+    [adminMember, "Sample Admin"],
   ] as const) {
     await db.db.update(users).set({ nameEnc: h.deps.crypto.encrypt(label, `users.name:${u.publicId}`) }).where(eq(users.id, u.id));
   }
 
+  const futureStageKey = (STANDARD_V3_DEFINITION.stages ?? []).at(-1)!.key;
   const customV3 = workflowDefinitionSchema.parse({
     ...STANDARD_V3_DEFINITION,
-    stages: (STANDARD_V3_DEFINITION.stages ?? []).map((s) => s.key === "phase_1_intake"
-      ? { ...s, staffLabel: "Staff Intake Desk", customerLabel: "Customer Initial Pitch" }
-      : s),
+    stages: (STANDARD_V3_DEFINITION.stages ?? []).map((s) => {
+      if (s.key === "phase_1_intake") return { ...s, staffLabel: "Staff Intake Desk", customerLabel: "Customer Initial Pitch" };
+      if (s.key === futureStageKey) return { ...s, staffLabel: "Hidden Future Staff Stage", customerLabel: "Hidden Future Customer Stage" };
+      return s;
+    }),
   });
   const [workflow] = await db.db.insert(orderWorkflows).values({
-    publicId: ulid(), workflowKey: "synthetic_f2_f3_v3", name: "Synthetic F2 F3",
+    publicId: ulid(), workflowKey: "order_files_list", name: "Order Files List Test",
   }).$returningId();
   const [pinned] = await db.db.insert(orderWorkflowVersions).values({
     publicId: ulid(), workflowId: workflow!.id, versionNumber: 1, definition: customV3,
@@ -277,9 +280,92 @@ it("returns server-owned phaseLabel and per-caller uploadedByLabel with no staff
     version: 1,
   });
 
+  // Non-viewable future stage file: customers must receive "No phase" (never the future stage's label), staff receive staffLabel (C2).
+  const futureFileId = ulid();
+  await db.db.insert(orderFiles).values({
+    publicId: futureFileId,
+    logicalPublicId: ulid(),
+    orderId: insertedOrder!.id,
+    orderPublicId: orderId,
+    ownerUserId: owner.id,
+    statusKey: "intake_open",
+    stageKey: futureStageKey,
+    uploadedByUserId: staffMember.id,
+    storageKey: `synthetic/${futureFileId}`,
+    displayNameEnc: h.deps.crypto.encrypt("future-stage.pdf", `order_files.display_name:${futureFileId}`),
+    category: "deliverable",
+    visibility: "customer_visible",
+    byteSize: 64,
+    sha256: "c".repeat(64),
+    contentType: "application/pdf",
+    extension: "pdf",
+    version: 1,
+  });
+
+  // Synthetic audit-event helpers for C3 (multi-event), C4 (unresolvable uploader name), and C5 (system + api_key actorRole).
+  const [templateAudit] = await db.db.select().from(auditEvents)
+    .where(eq(auditEvents.orderPublicId, orderId)).limit(1);
+  expect(templateAudit).toBeDefined();
+  const insertAuditUpload = async (filePublicId: string, actorRole: string, actorUserId: number | null) => {
+    const { id: _ignored, ...base } = templateAudit!;
+    const eid = ulid();
+    await db.db.insert(auditEvents).values({
+      ...base,
+      eventId: eid,
+      eventName: "file.uploaded",
+      outcome: "completed",
+      durability: "durable",
+      resourceType: "file",
+      resourcePublicId: filePublicId,
+      orderPublicId: orderId,
+      actorRole,
+      actorUserId,
+    });
+  };
+  const insertSyntheticFile = async (displayName: string, uploadedByUserId: number) => {
+    const pid = ulid();
+    await db.db.insert(orderFiles).values({
+      publicId: pid,
+      logicalPublicId: ulid(),
+      orderId: insertedOrder!.id,
+      orderPublicId: orderId,
+      ownerUserId: owner.id,
+      statusKey: "intake_open",
+      stageKey: "phase_1_intake",
+      uploadedByUserId,
+      storageKey: `synthetic/${pid}`,
+      displayNameEnc: h.deps.crypto.encrypt(displayName, `order_files.display_name:${pid}`),
+      category: "deliverable",
+      visibility: "customer_visible",
+      byteSize: 64,
+      sha256: "d".repeat(64),
+      contentType: "application/pdf",
+      extension: "pdf",
+      version: 1,
+    });
+    return pid;
+  };
+
+  // C3: multiple durable completed file.uploaded events for one file -> deterministic earliest label + uploadedByTeam=true if ANY is team.
+  const multiEventId = await insertSyntheticFile("multi-event.pdf", owner.id);
+  await insertAuditUpload(multiEventId, "customer", owner.id);
+  await insertAuditUpload(multiEventId, "staff", staffMember.id);
+
+  // C4: unresolvable uploader id -> truthful fallback "Team member" / "Customer" (never "Deleted account").
+  const missingStaffId = await insertSyntheticFile("unresolvable-team.pdf", staffMember.id);
+  await insertAuditUpload(missingStaffId, "staff", 999999);
+  const missingCustomerId = await insertSyntheticFile("unresolvable-customer.pdf", owner.id);
+  await insertAuditUpload(missingCustomerId, "customer", 999998);
+
+  // C5: non-human actor roles ("system" and "api_key") -> customer sees "ReadyPackets team", staff sees "Automation" / "API key", uploadedByTeam stays false.
+  const systemFileId = await insertSyntheticFile("automation-output.pdf", staffMember.id);
+  await insertAuditUpload(systemFileId, "system", null);
+  const apiKeyFileId = await insertSyntheticFile("api-key-output.pdf", staffMember.id);
+  await insertAuditUpload(apiKeyFileId, "api_key", null);
+
   const byName = (items: ListedFile[]) => new Map(items.map((item) => [item.displayName, item]));
 
-  // Owner view: customerLabel, "You" for own, "Order member" for contributor, "ReadyPackets team" for staff/admin/converted audio, "Not recorded" for missing provenance.
+  // Owner view: customerLabel, "You" for own, "Order member" for contributor, "ReadyPackets team" for staff/admin/converted audio/system/api_key, "Not recorded" for missing provenance.
   const ownerPage = await as(owner.principal).list({ orderId, limit: 50 });
   const ownerMap = byName(ownerPage.items);
   expect(ownerMap.get("owner-file.pdf")).toMatchObject({ phaseLabel: "Customer Initial Pitch", uploadedByLabel: "You", uploadedByTeam: false });
@@ -288,10 +374,19 @@ it("returns server-owned phaseLabel and per-caller uploadedByLabel with no staff
   expect(ownerMap.get("admin-deliverable.pdf")).toMatchObject({ phaseLabel: "Customer Initial Pitch", uploadedByLabel: "ReadyPackets team", uploadedByTeam: true });
   expect(ownerMap.get("team-note.webm")).toMatchObject({ phaseLabel: "Customer Initial Pitch", uploadedByLabel: "ReadyPackets team", uploadedByTeam: true });
   expect(ownerMap.get("legacy-import.pdf")).toMatchObject({ phaseLabel: "No phase", uploadedByLabel: "Not recorded", uploadedByTeam: false });
+  expect(ownerMap.get("future-stage.pdf")).toBeUndefined();
+  expect(ownerMap.get("multi-event.pdf")).toMatchObject({ uploadedByLabel: "You", uploadedByTeam: true });
+  expect(ownerMap.get("automation-output.pdf")).toMatchObject({ uploadedByLabel: "ReadyPackets team", uploadedByTeam: false });
+  expect(ownerMap.get("api-key-output.pdf")).toMatchObject({ uploadedByLabel: "ReadyPackets team", uploadedByTeam: false });
 
-  // Customer callers must NEVER receive staff/admin names, emails, or user ids anywhere in the list payload.
+  // Customer callers must NEVER receive staff/admin names, emails, user ids, or non-viewable stage labels anywhere in the list payload.
   const ownerSerialized = JSON.stringify(ownerPage.items);
-  for (const forbidden of ["Morgan Cole", staffMember.email, staffMember.publicId, "Jordan Blake", adminMember.email, adminMember.publicId, "Hera Vance", contributor.email]) {
+  for (const forbidden of [
+    "Sample Staff", staffMember.email, staffMember.publicId,
+    "Sample Admin", adminMember.email, adminMember.publicId,
+    "Sample Contributor", contributor.email,
+    "Hidden Future Staff Stage", "Hidden Future Customer Stage",
+  ]) {
     expect(ownerSerialized).not.toContain(forbidden);
   }
 
@@ -310,11 +405,84 @@ it("returns server-owned phaseLabel and per-caller uploadedByLabel with no staff
   // Staff view: staffLabel + display name with "(Customer)" / "(Team)" markers; converted audio follows original; unknown stays "Not recorded".
   const staffMap = byName((await as(staffMember.principal).list({ orderId, limit: 50 })).items);
   expect(staffMap.get("owner-file.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Zeus Greene (Customer)" });
-  expect(staffMap.get("contrib-file.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Hera Vance (Customer)" });
-  expect(staffMap.get("staff-file.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Morgan Cole (Team)" });
-  expect(staffMap.get("admin-deliverable.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Jordan Blake (Team)" });
-  expect(staffMap.get("team-note.webm")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Morgan Cole (Team)" });
+  expect(staffMap.get("contrib-file.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Sample Contributor (Customer)" });
+  expect(staffMap.get("staff-file.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Sample Staff (Team)" });
+  expect(staffMap.get("admin-deliverable.pdf")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Sample Admin (Team)" });
+  expect(staffMap.get("team-note.webm")).toMatchObject({ phaseLabel: "Staff Intake Desk", uploadedByLabel: "Sample Staff (Team)" });
   expect(staffMap.get("legacy-import.pdf")).toMatchObject({ phaseLabel: "No phase", uploadedByLabel: "Not recorded" });
+  expect(staffMap.get("future-stage.pdf")).toMatchObject({ phaseLabel: "Hidden Future Staff Stage" });
+  expect(staffMap.get("multi-event.pdf")).toMatchObject({ uploadedByLabel: "Zeus Greene (Customer)", uploadedByTeam: true });
+  expect(staffMap.get("unresolvable-team.pdf")).toMatchObject({ uploadedByLabel: "Team member", uploadedByTeam: true });
+  expect(staffMap.get("unresolvable-customer.pdf")).toMatchObject({ uploadedByLabel: "Customer", uploadedByTeam: false });
+  expect(staffMap.get("automation-output.pdf")).toMatchObject({ uploadedByLabel: "Automation", uploadedByTeam: false });
+  expect(staffMap.get("api-key-output.pdf")).toMatchObject({ uploadedByLabel: "API key", uploadedByTeam: false });
+
+  // C2: non-format-3 (status-mapped) file with stageKey=null resolves phaseLabel via statusStage from viewable stages,
+  // and a non-viewable future status-mapped stage never leaks its label to the customer.
+  const format2Def = workflowDefinitionSchema.parse({
+    states: [
+      { key: "draft", label: "Draft Intake", customerLabel: "Draft Intake", kind: "initial", tone: "info" },
+      { key: "done", label: "Completed", customerLabel: "Completed", kind: "terminal", tone: "success" },
+    ],
+    transitions: [{ from: "draft", to: "done", allowedBy: ["staff", "admin"], notifyCustomer: true }],
+  });
+  const [wf2] = await db.db.insert(orderWorkflows).values({
+    publicId: ulid(), workflowKey: "order_files_legacy", name: "Order Files Legacy Test",
+  }).$returningId();
+  const [pinned2] = await db.db.insert(orderWorkflowVersions).values({
+    publicId: ulid(), workflowId: wf2!.id, versionNumber: 1, definition: format2Def,
+  }).$returningId();
+  const legacyOrderId = ulid();
+  const [insertedLegacyOrder] = await db.db.insert(orders).values({
+    publicId: legacyOrderId, reference: "RP-F2F3-ZEUGRE-PROJB-002",
+    projectName: "Synthetic Format 2 Order", ownerUserId: owner.id, workflowVersionId: pinned2!.id,
+    statusKey: "draft", subtotalMinor: 0, totalMinor: 0, currency: "USD",
+  }).$returningId();
+  const statusMappedId = ulid();
+  await db.db.insert(orderFiles).values({
+    publicId: statusMappedId,
+    logicalPublicId: ulid(),
+    orderId: insertedLegacyOrder!.id,
+    orderPublicId: legacyOrderId,
+    ownerUserId: owner.id,
+    statusKey: "draft",
+    stageKey: null,
+    uploadedByUserId: owner.id,
+    storageKey: `synthetic/${statusMappedId}`,
+    displayNameEnc: h.deps.crypto.encrypt("status-mapped.pdf", `order_files.display_name:${statusMappedId}`),
+    category: "supporting",
+    visibility: "customer_visible",
+    byteSize: 64,
+    sha256: "e".repeat(64),
+    contentType: "application/pdf",
+    extension: "pdf",
+    version: 1,
+  });
+  const futureStatusMappedId = ulid();
+  await db.db.insert(orderFiles).values({
+    publicId: futureStatusMappedId,
+    logicalPublicId: ulid(),
+    orderId: insertedLegacyOrder!.id,
+    orderPublicId: legacyOrderId,
+    ownerUserId: owner.id,
+    statusKey: "done",
+    stageKey: null,
+    uploadedByUserId: staffMember.id,
+    storageKey: `synthetic/${futureStatusMappedId}`,
+    displayNameEnc: h.deps.crypto.encrypt("future-status-mapped.pdf", `order_files.display_name:${futureStatusMappedId}`),
+    category: "deliverable",
+    visibility: "customer_visible",
+    byteSize: 64,
+    sha256: "f".repeat(64),
+    contentType: "application/pdf",
+    extension: "pdf",
+    version: 1,
+  });
+  const legacyOwnerMap = byName((await as(owner.principal).list({ orderId: legacyOrderId, limit: 50 })).items);
+  expect(legacyOwnerMap.get("status-mapped.pdf")).toMatchObject({ phaseLabel: "Draft Intake" });
+  expect(legacyOwnerMap.get("future-status-mapped.pdf")).toMatchObject({ phaseLabel: "No phase" });
+  const legacyStaffMap = byName((await as(staffMember.principal).list({ orderId: legacyOrderId, limit: 50 })).items);
+  expect(legacyStaffMap.get("future-status-mapped.pdf")).toMatchObject({ phaseLabel: "Completed" });
 
   // Changing the uploader's current role after upload does NOT alter uploadedByLabel.
   await db.db.update(users).set({ role: "staff" }).where(eq(users.id, owner.id));

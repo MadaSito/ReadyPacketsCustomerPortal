@@ -2,9 +2,9 @@
  * Responsive data table. By default (`stackBelow = "md"`), ≥md renders a real <table> with caption,
  * column headers (scope=col) and optional sortable headers (aria-sort), and <md renders the same rows
  * as a list of stacked, labelled cards (<dl>), so nothing scrolls horizontally at 320 px.
- * Callers with wide multi-column tables inside narrower layouts may opt into `stackBelow="container-992px"`,
+ * Callers with wide multi-column tables inside narrower layouts may opt into `stackBelow="container-1120px"`,
  * which wraps the component in a CSS `@container` and switches between stacked cards and `<table>` at
- * 992 px (62rem) of container width instead of the `md` viewport breakpoint.
+ * 1120 px (70rem) of container width instead of the `md` viewport breakpoint.
  * Both renderings are in the DOM; CSS `display: none` hides the inactive one so assistive technology sees one.
  */
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Minus } from "lucide-react";
@@ -89,9 +89,9 @@ export interface DataTableProps<Row> {
   /**
    * Width below which rows render as stacked cards instead of a `<table>`.
    * - `"md"` (default): viewport `< md` (768 px). Leaves existing callers byte-identical.
-   * - `"container-992px"`: container `< 62rem` (992 px) via CSS `@container`, for wide tables inside narrower columns.
+   * - `"container-1120px"`: container `< 70rem` (1120 px) via CSS `@container`, for wide tables inside narrower columns.
    */
-  stackBelow?: "md" | "container-992px";
+  stackBelow?: "md" | "container-1120px";
 }
 
 function SortIcon({ active, direction }: { active: boolean; direction?: "asc" | "desc" }) {
@@ -140,16 +140,18 @@ export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, lo
       <SelectBox label={selection.rowLabel(row)} checked={selection.selectedKeys.has(rowKey(row))} disabled={!(selection.isSelectable?.(row) ?? true)} onChange={(on) => toggleRow(rowKey(row), on)} />
     ) : null;
 
-  const useContainer = stackBelow === "container-992px";
-  const showTableClass = useContainer ? "@[62rem]:block" : "md:block";
-  const hideCardsClass = useContainer ? "@[62rem]:hidden" : "md:hidden";
+  const useContainer = stackBelow === "container-1120px";
+  const tableRegionClass = useContainer
+    ? "relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] @[70rem]:block rp-forced-border"
+    : "relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] md:block rp-forced-border";
+  const hideCardsClass = useContainer ? "@[70rem]:hidden" : "md:hidden";
 
   return (
-    <div className={cn("min-w-0", useContainer && "@container", className)} aria-busy={loading || undefined}>
+    <div className={useContainer ? cn("min-w-0 @container", className) : cn("min-w-0", className)} aria-busy={loading || undefined}>
       {/* Desktop / tablet table */}
       {/* Focusable so keyboard users can scroll a wide table horizontally (WCAG 2.1.1; axe scrollable-region-focusable). */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div tabIndex={0} role="region" aria-label={`${caption} table`} className={cn("relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] rp-forced-border", showTableClass)}>
+      <div tabIndex={0} role="region" aria-label={`${caption} table`} className={tableRegionClass}>
         <table className="w-full border-collapse text-left text-sm">
           <caption className={cn(showCaption ? "px-4 py-3 text-left text-sm font-semibold text-ink" : "sr-only")}>{caption}</caption>
           <thead className="bg-surface-soft">
