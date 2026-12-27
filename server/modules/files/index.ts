@@ -168,6 +168,10 @@ export interface FilesModule extends ModuleLifecycle {
   saveEditedVersion(principal: SessionPrincipal, upload: UploadAuthorization, staged: StagedUpload): Promise<FileRecord>;
   list(principal: SessionPrincipal, orderPublicId: string, options: ListOptions): Promise<Page<FileRecord & {
     uploadedByTeam: boolean;
+    /** Increment 28.1 (F2): server-owned phase label for the caller (customerLabel / staffLabel, or "No phase"). */
+    phaseLabel: string;
+    /** Increment 28.1 (F3): server-owned per-caller uploader label derived only from durable upload provenance. */
+    uploadedByLabel: string;
     /** Increment 18 (R7/R28/R29): advisory, from the same predicate as `customerRemove`; always false for staff. */
     canRemove: boolean; removeBlockedReason: RemoveBlockedReason; removedByCustomer: boolean;
     /** Increment 21 (R22): staff only — whether customers see this row, and the pointer row's version (null = following the latest). */
@@ -721,13 +725,23 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const removedByCustomer = staff && options.includeDeleted
       ? await customerRemoval.removedByCustomer(order.id, pageRows.filter((row) => row.deletedAt).map((row) => row.id), tx) : new Set<number>();
     const customerVersions = staff ? await customerVersionMarks(order.id, pageRows, tx) : null;
+    const stageLabels = new Map<string, string>(
+      (stages?.stages ?? []).map((entry) => [entry.key, staff ? entry.staffLabel : entry.customerLabel]),
+    );
     return {
-      items: pageRows.map((row) => ({ ...output(row),
-        groupStageKey: row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null),
-        canRemove: removal.get(row.id)?.canRemove ?? false, removeBlockedReason: removal.get(row.id)?.removeBlockedReason ?? null,
-        removedByCustomer: removedByCustomer.has(row.id),
-        ...(customerVersions ? { isCustomerVersion: customerVersions.visible.has(row.id),
-          customerVersionLock: customerVersions.locks.get(row.logicalPublicId) ?? null } : {}) })),
+      items: pageRows.map((row) => {
+        const groupStageKey = row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null);
+        const phaseLabel = (groupStageKey ? stageLabels.get(groupStageKey) : undefined) ?? "No phase";
+        return {
+          ...output(row),
+          groupStageKey,
+          phaseLabel,
+          canRemove: removal.get(row.id)?.canRemove ?? false, removeBlockedReason: removal.get(row.id)?.removeBlockedReason ?? null,
+          removedByCustomer: removedByCustomer.has(row.id),
+          ...(customerVersions ? { isCustomerVersion: customerVersions.visible.has(row.id),
+            customerVersionLock: customerVersions.locks.get(row.logicalPublicId) ?? null } : {}),
+        };
+      }),
       nextCursor: rows.length > limit ? encodeCursor(rows[limit - 1]!.publicId) : null,
       canUpload,
       phases: stages?.stages.filter((entry) => entry.viewable).map((entry) => ({ key: entry.key, label: staff ? entry.staffLabel : entry.customerLabel })) ?? [],
@@ -737,17 +751,77 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     };
   }
 
-  async function teamUploadIds(orderPublicId: string, items: readonly FileRecord[], tx: Tx): Promise<Set<string | null>> {
-    // The durable upload event captures the acting role at publication. Converted audio inherits the original's provenance.
-    // Never infer team provenance from a user's current role, ownership, or a category chosen by the uploader.
+  type UploadProvenance = { actorRole: string; actorUserId: number | null };
+
+  const isTeamActorRole = (role: string) => role === "staff" || role === "admin";
+
+  async function uploadProvenance(orderPublicId: string, items: readonly FileRecord[], tx: Tx): Promise<Map<string, UploadProvenance>> {
+    // The durable upload event captures the acting role and user at publication. Converted audio inherits the original's provenance.
+    // Never infer provenance from a user's current role, ownership, or a category chosen by the uploader.
     const sourceIds = [...new Set(items.map((file) => file.derivedFromPublicId ?? file.publicId))];
-    if (!sourceIds.length) return new Set();
-    const rows = await tx.select({ fileId: auditEvents.resourcePublicId }).from(auditEvents).where(and(
+    if (!sourceIds.length) return new Map();
+    const rows = await tx.select({
+      fileId: auditEvents.resourcePublicId,
+      actorRole: auditEvents.actorRole,
+      actorUserId: auditEvents.actorUserId,
+    }).from(auditEvents).where(and(
       eq(auditEvents.orderPublicId, orderPublicId), eq(auditEvents.resourceType, "file"),
       eq(auditEvents.eventName, "file.uploaded"), eq(auditEvents.outcome, "completed"), eq(auditEvents.durability, "durable"),
-      inArray(auditEvents.resourcePublicId, sourceIds), inArray(auditEvents.actorRole, ["staff", "admin"]),
+      inArray(auditEvents.resourcePublicId, sourceIds),
     ));
-    return new Set(rows.map(({ fileId }) => fileId));
+    const map = new Map<string, UploadProvenance>();
+    for (const row of rows) {
+      if (row.fileId && !map.has(row.fileId)) {
+        map.set(row.fileId, { actorRole: row.actorRole, actorUserId: row.actorUserId ?? null });
+      }
+    }
+    return map;
+  }
+
+  async function resolveUploaderNames(userIds: readonly number[], tx: Tx): Promise<Map<number, string | null>> {
+    const names = new Map<number, string | null>();
+    if (!userIds.length) return names;
+    const identityUsers = (deps.services.identity as { users?: { displayNameInTx?: (db: Tx, userId: number) => Promise<string | null> } }).users;
+    for (const userId of userIds) {
+      try {
+        let name: string | null = null;
+        if (identityUsers?.displayNameInTx) {
+          name = await identityUsers.displayNameInTx(tx, userId);
+        } else {
+          const user = await deps.services.identity.getUser(userId, { tx });
+          name = user?.name ?? null;
+        }
+        const trimmed = name?.trim() ?? "";
+        names.set(userId, trimmed.length > 0 ? trimmed : null);
+      } catch {
+        names.set(userId, null);
+      }
+    }
+    return names;
+  }
+
+  function formatUploadedByLabel(
+    principal: SessionPrincipal,
+    staff: boolean,
+    provenance: UploadProvenance | undefined,
+    displayNames: ReadonlyMap<number, string | null>,
+  ): string {
+    if (!provenance) return "Not recorded";
+    if (!staff) {
+      if (isTeamActorRole(provenance.actorRole)) return "ReadyPackets team";
+      if (provenance.actorUserId !== null && provenance.actorUserId === principal.userId) return "You";
+      if (provenance.actorRole === "customer") return "Order member";
+      return "Not recorded";
+    }
+    if (isTeamActorRole(provenance.actorRole)) {
+      const name = provenance.actorUserId !== null ? displayNames.get(provenance.actorUserId) ?? null : null;
+      return name ? `${name} (Team)` : provenance.actorUserId !== null ? "Deleted account (Team)" : "Team";
+    }
+    if (provenance.actorRole === "customer") {
+      const name = provenance.actorUserId !== null ? displayNames.get(provenance.actorUserId) ?? null : null;
+      return name ? `${name} (Customer)` : provenance.actorUserId !== null ? "Deleted account (Customer)" : "Customer";
+    }
+    return "Not recorded";
   }
 
   async function classifyObject(info: StoredObjectInfo, displayName: string, options: FileRules) {
@@ -1820,8 +1894,22 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const [slots, policy, audio] = page.canUpload ? await Promise.all([
           deps.services.orders.getFileUploadSlots(principal, orderPublicId, tx), rules(tx), audioRules(tx),
         ]) : [null, null, null];
-        const teamIds = await teamUploadIds(orderPublicId, page.items, tx);
-        const items = page.items.map((file) => ({ ...file, uploadedByTeam: teamIds.has(file.derivedFromPublicId ?? file.publicId) }));
+        const staff = roleHasCapability(principal.role, "files.read_all");
+        const provenance = await uploadProvenance(orderPublicId, page.items, tx);
+        const displayNames = staff
+          ? await resolveUploaderNames(
+            [...new Set([...provenance.values()].flatMap((entry) => entry.actorUserId !== null ? [entry.actorUserId] : []))],
+            tx,
+          )
+          : new Map<number, string | null>();
+        const items = page.items.map((file) => {
+          const prov = provenance.get(file.derivedFromPublicId ?? file.publicId);
+          return {
+            ...file,
+            uploadedByTeam: prov ? isTeamActorRole(prov.actorRole) : false,
+            uploadedByLabel: formatUploadedByLabel(principal, staff, prov, displayNames),
+          };
+        });
         return { ...page, items, uploadSlots: slots ?? null, uploadPolicy: policy ? publicPolicy(policy) : null,
           audio: audio ? { enabled: audio.enabled, maxMinutes: audio.maxMinutes } : null };
       });

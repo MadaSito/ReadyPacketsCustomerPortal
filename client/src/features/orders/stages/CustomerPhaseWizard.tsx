@@ -319,9 +319,17 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       hasNextPhase={derivedHasNext}
       stageLabel={current?.customerLabel}
       decisionMessage={current?.decisionMessage ?? null}
-      overviewFiles={current ? <PhaseOverviewFiles orderId={orderId} stageKey={current.key} headingLevel={4} /> : undefined}
-      allFilesHref={allFilesHref}
-      onSeeAllFiles={onSeeAllFiles}
+      overviewFiles={current ? (
+        <PhaseOverviewFiles
+          orderId={orderId}
+          stageKey={current.key}
+          headingLevel={4}
+          allFilesHref={allFilesHref}
+          onSeeAllFiles={onSeeAllFiles}
+        />
+      ) : undefined}
+      allFilesHref={current ? undefined : allFilesHref}
+      onSeeAllFiles={current ? undefined : onSeeAllFiles}
       waitingAction={derivedKind === "payment" ? paymentAction : derivedKind === "delivered" ? completion : waitingAction?.(derivedKind, { derived: true })}
     />
   ) : undefined;
@@ -346,7 +354,15 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
       workspace={workspace}
       currentBody={derivedBody}
       renderAction={renderAction}
-      renderPhaseOverviewFiles={(stage) => <PhaseOverviewFiles orderId={orderId} stageKey={stage.key} headingLevel={4} />}
+      renderPhaseOverviewFiles={(stage) => (
+        <PhaseOverviewFiles
+          orderId={orderId}
+          stageKey={stage.key}
+          headingLevel={4}
+          allFilesHref={allFilesHref}
+          onSeeAllFiles={onSeeAllFiles}
+        />
+      )}
       renderReviewFiles={(kind, stage) => (
         <PhaseReviewFiles
           orderId={orderId}
@@ -355,8 +371,6 @@ export function CustomerPhaseWizard({ orderId, fallback, waitingAction, completi
           label={kind === "documents" ? "Upload documents: files" : "Record or upload audio: files"}
         />
       )}
-      allFilesHref={allFilesHref}
-      onSeeAllFiles={onSeeAllFiles}
       renderStageExtras={(stage) =>
         hasFileActions(stage) ? (
           <div className="border-t border-line pt-4">

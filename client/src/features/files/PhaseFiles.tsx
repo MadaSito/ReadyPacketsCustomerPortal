@@ -159,10 +159,12 @@ const isPhaseCustomerUpload = (file: ListedFileRecord) =>
  * Increment 18 (R12/R13): "Files for this phase" with two groups ("From our team" and "Your uploads"),
  * each with a count, Download or Listen, and Remove where allowed; plain empty state.
  */
-export function PhaseOverviewFiles({ orderId, stageKey, headingLevel = 4 }: {
+export function PhaseOverviewFiles({ orderId, stageKey, headingLevel = 4, allFilesHref, onSeeAllFiles }: {
   orderId: string;
   stageKey: string;
   headingLevel?: 3 | 4 | 5;
+  allFilesHref?: string;
+  onSeeAllFiles?: () => void;
 }) {
   const trpc = useTRPC();
   const files = useInfiniteQuery(trpc.files.list.infiniteQueryOptions(
@@ -211,6 +213,25 @@ export function PhaseOverviewFiles({ orderId, stageKey, headingLevel = 4 }: {
           <LoadMore hasMore={files.hasNextPage} loading={files.isFetchingNextPage} onLoadMore={() => { void files.fetchNextPage(); }} />
         </div>
       )}
+      {allFilesHref || onSeeAllFiles ? (
+        <div className="pt-1">
+          {!files.isPending && !files.isError && teamCount === 0 && uploadCount === 0 ? (
+            <p className="mb-1 text-sm text-body">Files from other phases are on the Files tab.</p>
+          ) : null}
+          <a
+            href={allFilesHref ?? `/orders/${orderId}/files`}
+            onClick={(event) => {
+              if (onSeeAllFiles) {
+                event.preventDefault();
+                onSeeAllFiles();
+              }
+            }}
+            className="inline-flex min-h-11 items-center rounded text-sm font-semibold text-action underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-action"
+          >
+            See all files for this order
+          </a>
+        </div>
+      ) : null}
     </div>
   );
 }

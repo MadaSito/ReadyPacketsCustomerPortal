@@ -159,6 +159,30 @@ describe("DataTable", () => {
     rerender(<DataTable caption="Orders" columns={columns} rows={undefined} loading rowKey={(r) => r.id} />);
     expect(screen.getAllByText("Loading Orders").length).toBeGreaterThan(0);
   });
+
+  it("keeps default md breakpoint classes identical and supports opt-in container-992px stacking (R-28.1-5)", () => {
+    const { container, rerender } = renderUi(<DataTable caption="Orders" columns={columns} rows={rows} rowKey={(r) => r.id} />);
+    const root = container.firstElementChild as HTMLElement;
+    const tableRegion = screen.getByRole("region", { name: "Orders table" });
+    const cardList = screen.getByRole("list", { name: "Orders" });
+    expect(root.className).toBe("min-w-0");
+    expect(tableRegion.className).toContain("hidden");
+    expect(tableRegion.className).toContain("md:block");
+    expect(tableRegion.className).not.toContain("@[62rem]:block");
+    expect(cardList.className).toContain("md:hidden");
+    expect(cardList.className).not.toContain("@[62rem]:hidden");
+
+    rerender(<DataTable caption="Orders" columns={columns} rows={rows} rowKey={(r) => r.id} stackBelow="container-992px" />);
+    const containerRoot = container.firstElementChild as HTMLElement;
+    const containerTableRegion = screen.getByRole("region", { name: "Orders table" });
+    const containerCardList = screen.getByRole("list", { name: "Orders" });
+    expect(containerRoot.className).toContain("@container");
+    expect(containerTableRegion.className).toContain("hidden");
+    expect(containerTableRegion.className).toContain("@[62rem]:block");
+    expect(containerTableRegion.className).not.toContain("md:block");
+    expect(containerCardList.className).toContain("@[62rem]:hidden");
+    expect(containerCardList.className).not.toContain("md:hidden");
+  });
 });
 
 describe("StatusBadge", () => {

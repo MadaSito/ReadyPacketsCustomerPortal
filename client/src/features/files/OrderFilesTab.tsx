@@ -19,7 +19,7 @@ import {
   FILE_REMOVED_ANNOUNCEMENT,
 } from "./CustomerFileRemoveDialog";
 import { FileAudioDialog } from "./FileAudioDialog";
-import { categoryLabels, FileUploadPanel, type UploadedFileSummary, visibilityLabels } from "./FileUploadPanel";
+import { categoryLabels, FileUploadPanel, type UploadedFileSummary } from "./FileUploadPanel";
 import { OrderArchiveAction, PhaseArchiveAction } from "./archives/ArchiveAction";
 import { PhaseUploadPanel } from "./PhaseFiles";
 import { formatBytes } from "./format";
@@ -29,7 +29,6 @@ import { audioFileExtensions } from "./recordingDevice";
 type Props = { orderId: string; area: "customer" | "console" };
 type LibraryFileRecord = inferRouterOutputs<AppRouter>["files"]["list"]["items"][number];
 type FileAction = { file: LibraryFileRecord; kind: "remove" | "restore" | "visibility" };
-type LibraryGroup = { category: string; visibility: string; items: LibraryFileRecord[] };
 
 const ORDER_FILE_LIBRARY_LIMIT = 100;
 const MAX_AUTO_UPLOAD_PAGES = 10;
@@ -75,6 +74,7 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const [playing, setPlaying] = useState<FileRecord | null>(null);
   const [showVersionConfirm, setShowVersionConfirm] = useState<LibraryFileRecord | null>(null);
   const [uploadPhaseKey, setUploadPhaseKey] = useState("");
+  const [archivePhaseKey, setArchivePhaseKey] = useState("");
   const [intent, setIntent] = useState<UploadIntent>("document");
   const [recentUploads, setRecentUploads] = useState<{ orderId: string; files: UploadedFileSummary[] } | null>(null);
   const listInput = {
@@ -115,43 +115,27 @@ export default function OrderFilesTab({ orderId, area }: Props) {
     if (record.deletedAt && !(consoleArea && trash)) return [];
     if (record.supersededAt && !versions) return [];
     const fallbackGroupStage = record.groupStageKey ?? record.stageKey ?? first?.currentStageKey ?? null;
+    const fallbackPhaseLabel = (fallbackGroupStage ? phases.find((phase) => phase.key === fallbackGroupStage)?.label : undefined) ?? "No phase";
     return [{
       ...record,
       groupStageKey: fallbackGroupStage,
+      phaseLabel: fallbackPhaseLabel,
       uploadedByTeam: consoleArea,
+      uploadedByLabel: consoleArea ? "Team" : "You",
       canRemove: false,
       removeBlockedReason: null,
       removedByCustomer: false,
     }];
   }) : [];
   const rows = fallbackUploadedRows.length ? [...loadedRows, ...fallbackUploadedRows] : loadedRows;
+  const sortedRows = [...rows].sort((a, b) => a.logicalPublicId.localeCompare(b.logicalPublicId) || b.version - a.version);
   const uploadPhase = phases.find((phase) => phase.key === (uploadPhaseKey || first?.currentStageKey)) ?? phases.at(-1);
-  const groupedRows = new Map<string, Map<string, LibraryGroup>>();
-  const knownPhases = new Set(phases.map(({ key }) => key));
-  for (const file of rows) {
-    const phaseKey = file.groupStageKey ?? file.stageKey ?? "";
-    const phase = knownPhases.has(phaseKey) ? phaseKey : "";
-    const groupKey = `${file.category}:${file.visibility}`;
-    const phaseGroups = groupedRows.get(phase) ?? new Map<string, LibraryGroup>();
-    const group = phaseGroups.get(groupKey) ?? {
-      category: categoryLabels[file.category], visibility: visibilityLabels[file.visibility], items: [],
-    };
-    group.items.push(file);
-    phaseGroups.set(groupKey, group);
-    groupedRows.set(phase, phaseGroups);
-  }
-  const currentStageKey = first?.currentStageKey ?? null;
-  const orderedPhases = currentStageKey
-    ? [
-      ...phases.filter((phase) => phase.key === currentStageKey),
-      ...phases.filter((phase) => phase.key !== currentStageKey),
-    ]
-    : phases;
-  const groups = phases.length > 0 ? [...orderedPhases, { key: "", label: "Other order files" }].flatMap((phase) => {
-    const items = [...(groupedRows.get(phase.key)?.entries() ?? [])].sort(([, a], [, b]) =>
-      a.category.localeCompare(b.category) || a.visibility.localeCompare(b.visibility));
-    return items.length ? [{ ...phase, isCurrent: Boolean(currentStageKey && phase.key === currentStageKey), items }] : [];
-  }) : [];
+  const rowPhaseKeys = new Set(rows.flatMap((file) => {
+    const key = file.groupStageKey ?? file.stageKey;
+    return key ? [key] : [];
+  }));
+  const archivePhases = phases.filter((phase) => rowPhaseKeys.has(phase.key));
+  const selectedArchivePhase = archivePhases.find((phase) => phase.key === archivePhaseKey) ?? archivePhases[0] ?? null;
   const policy = first?.uploadPolicy;
   const slots = first?.uploadSlots;
   const uploadSlots = slots?.slots.filter((slot) => slot.acceptsUpload !== false) ?? [];
@@ -277,18 +261,19 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   function fileTable(items: LibraryFileRecord[], caption: string) {
     return <DataTable<LibraryFileRecord>
               caption={caption}
+              stackBelow="container-992px"
               rowKey={(file) => file.publicId}
               rows={list.isPending ? undefined : items} loading={list.isPending} error={list.error} onRetry={() => { void list.refetch(); }}
               empty={<EmptyState icon={FileText} title="No files to show" description="Uploaded documents and deliverables will appear here when you have access to them." headingLevel={3} />}
               columns={[
-                { key: "name", header: "File name", primary: true, cell: (file) => <div
-                  className="min-w-0 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
+                { key: "name", header: "File name", primary: true, className: "min-w-36 px-3", cell: (file) => <div
+                  className="min-w-0 @[62rem]:max-w-48 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-action"
                   tabIndex={-1}
                   data-file-row={file.publicId}
                   data-file-name={file.displayName}
                 >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="block break-all font-medium text-ink">{file.displayName}</span>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <span className="block min-w-0 max-w-full break-words [overflow-wrap:anywhere] font-medium text-ink">{file.displayName}</span>
                     {isRecentlyUploaded(file) ? <Badge tone="success">Just uploaded</Badge> : null}
                     {consoleArea && file.isCustomerVersion === true ? (
                       <Badge tone="info">Shown to customer</Badge>
@@ -308,14 +293,20 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   </span> : null}
                   {file.derivedFromPublicId ? <span className="block text-sm text-body">WebM/Opus audio</span> : null}
                 </div> },
-                { key: "category", header: "Category", cell: (file) => <div className="min-w-0">
-                  <span>{categoryLabels[file.category]}</span>
-                  {file.statusKey ? <span className="block break-all text-sm text-muted">Status: {file.statusKey.replace(/[_-]/gu, " ")}</span> : null}
-                  {file.slotKey ? <span className="block break-all text-sm text-muted">Slot: {slots?.slots.find((slot) => slot.key === file.slotKey)?.label ?? file.slotKey.replace(/[_-]/gu, " ")}</span> : null}
+                { key: "phase", header: "Phase", className: "min-w-24 px-2.5", cell: (file) => (
+                  <span className="block min-w-0 @[62rem]:max-w-36 break-words">{file.phaseLabel ?? "No phase"}</span>
+                ) },
+                { key: "uploadedBy", header: "Uploaded by", className: "min-w-24 px-2.5", cell: (file) => (
+                  <span className="block min-w-0 @[62rem]:max-w-28 break-words">{file.uploadedByLabel ?? "Not recorded"}</span>
+                ) },
+                { key: "category", header: "Category", className: "min-w-24 px-2.5", cell: (file) => <div className="min-w-0 @[62rem]:max-w-28">
+                  <span className="break-words">{categoryLabels[file.category]}</span>
+                  {file.statusKey ? <span className="block break-words text-sm text-muted">Status: {file.statusKey.replace(/[_-]/gu, " ")}</span> : null}
+                  {file.slotKey ? <span className="block break-words text-sm text-muted">Slot: {slots?.slots.find((slot) => slot.key === file.slotKey)?.label ?? file.slotKey.replace(/[_-]/gu, " ")}</span> : null}
                 </div> },
-                { key: "visibility", header: "Visibility", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{rowVisibilityLabels[file.visibility]}</Badge> },
-                { key: "version", header: "Version", cell: (file) => <span className="tabular-nums">v{file.version}{file.deletedAt ? " · Trash" : file.supersededAt ? " · Previous" : ""}</span> },
-                { key: "created", header: "Uploaded", hideOnMobile: true, cell: (file) => <DateTime value={file.createdAt} format="date" /> },
+                { key: "visibility", header: "Visibility", className: "whitespace-nowrap px-2.5", cell: (file) => <Badge tone={file.visibility === "staff_only" ? "warning" : "neutral"}>{rowVisibilityLabels[file.visibility]}</Badge> },
+                { key: "version", header: "Version", className: "whitespace-nowrap px-2.5", cell: (file) => <span className="whitespace-nowrap tabular-nums">v{file.version}{file.deletedAt ? " · Trash" : file.supersededAt ? " · Previous" : ""}</span> },
+                { key: "created", header: "Uploaded", hideOnMobile: true, className: "whitespace-nowrap px-2.5", cell: (file) => <span className="whitespace-nowrap"><DateTime value={file.createdAt} format="date" /></span> },
               ]}
               rowActions={(file) => {
                 const canReplace = canChange && !!policy?.extensions.length && !file.deletedAt && !file.supersededAt && !file.derivedFromPublicId &&
@@ -466,24 +457,28 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                   {customerRemoveError}
                 </Callout>
               ) : null}
-              <div className="flex flex-wrap gap-x-6 gap-y-3">
-                <Checkbox label="Include previous versions" checked={versions} onCheckedChange={setVersions} />
-                {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
-              </div>
-              {groups.length > 0 && !list.isError ? groups.map((group) => <div key={group.key} className="grid min-w-0 gap-2">
-                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <h4 className="min-w-0 break-words text-base font-semibold text-ink">{group.label}</h4>
-                    {group.isCurrent ? <Badge tone="info">Current phase</Badge> : null}
-                  </div>
-                  {group.key ? <PhaseArchiveAction orderId={orderId} stageKey={group.key} phaseName={group.label} /> : null}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-x-6 gap-y-3">
+                  <Checkbox label="Include previous versions" checked={versions} onCheckedChange={setVersions} />
+                  {consoleArea ? <Checkbox label="Include trash" checked={trash} onCheckedChange={setTrash} /> : null}
                 </div>
-                {group.items.map(([key, section]) => <div key={key} className="grid min-w-0 gap-2 pb-2">
-                  <h5 className="break-words text-sm font-medium text-body">{section.category} · {section.visibility}</h5>
-                  {fileTable([...section.items].sort((a, b) => a.logicalPublicId.localeCompare(b.logicalPublicId) || b.version - a.version),
-                    `${group.label}: ${section.category}, ${section.visibility}`)}
-                </div>)}
-              </div>) : fileTable(rows, "Files for this order")}
+                {selectedArchivePhase && !list.isError ? (
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    {archivePhases.length > 1 ? (
+                      <div className="min-w-0 max-w-full sm:w-64">
+                        <Select
+                          aria-label="Phase for ZIP download"
+                          value={selectedArchivePhase.key}
+                          onChange={(event) => setArchivePhaseKey(event.target.value)}
+                          options={archivePhases.map((phase) => ({ value: phase.key, label: phase.label }))}
+                        />
+                      </div>
+                    ) : null}
+                    <PhaseArchiveAction orderId={orderId} stageKey={selectedArchivePhase.key} phaseName={selectedArchivePhase.label} />
+                  </div>
+                ) : null}
+              </div>
+              {fileTable(sortedRows, "Files for this order")}
               <LoadMore hasMore={list.hasNextPage} loading={list.isFetchingNextPage} onLoadMore={() => { void list.fetchNextPage(); }}
                 summary={rows.length ? `Showing ${rows.length} ${rows.length === 1 ? "file" : "files"}` : undefined} />
             </div>
