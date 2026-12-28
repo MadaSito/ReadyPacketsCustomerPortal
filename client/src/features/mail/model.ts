@@ -39,6 +39,8 @@ export const MAIL_SETTING_KEYS = {
   auditCopy: "jobs.mail.audit_copy",
   retainContent: "jobs.mail.retain_content",
   retentionDays: "jobs.mail.retention_days",
+  maxAttempts: "jobs.mail.max_attempts",
+  retryWindowHours: "jobs.mail.retry_window_hours",
   branding: "jobs.mail.branding",
 } as const;
 
@@ -267,6 +269,31 @@ export function readRetentionSettings(rows: readonly PlatformSettingRow[]): {
       ? daysRow.value
       : 30;
   return { retainRow, daysRow, retainContent, retentionDays };
+}
+
+export function readRetryPolicySettings(rows: readonly PlatformSettingRow[]): {
+  maxAttemptsRow?: PlatformSettingRow;
+  retryWindowRow?: PlatformSettingRow;
+  maxAttempts: number;
+  retryWindowHours: number;
+} {
+  const maxAttemptsRow = rows.find((item) => item.key === MAIL_SETTING_KEYS.maxAttempts);
+  const retryWindowRow = rows.find((item) => item.key === MAIL_SETTING_KEYS.retryWindowHours);
+  const maxAttempts =
+    typeof maxAttemptsRow?.value === "number"
+    && Number.isInteger(maxAttemptsRow.value)
+    && maxAttemptsRow.value >= 1
+    && maxAttemptsRow.value <= 15
+      ? maxAttemptsRow.value
+      : 8;
+  const retryWindowHours =
+    typeof retryWindowRow?.value === "number"
+    && Number.isInteger(retryWindowRow.value)
+    && retryWindowRow.value >= 24
+    && retryWindowRow.value <= 168
+      ? retryWindowRow.value
+      : 72;
+  return { maxAttemptsRow, retryWindowRow, maxAttempts, retryWindowHours };
 }
 
 export function readBrandingSetting(rows: readonly PlatformSettingRow[]): {

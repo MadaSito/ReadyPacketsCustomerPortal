@@ -14,7 +14,10 @@ import { brandMailContent, readDeliveryMailBranding } from "./mailBranding.js";
 import { brandingSample, MAIL_BRANDING_TEST_TEMPLATE, mailBrandingSampleSchema, type MailBrandingSample } from "./mailBrandingSamples.js";
 import { EMAIL_CODE_DELIVERY_JOB, type EmailCodeDeliveryGuard, type EmailCodeMailInput, type MailInlineImage, type MailSenderIdentity,
   type MailTemplateStore, type MailTransport, type MailTransportKey, type MailTransportResult, type PublishedMailTemplate } from "./mailPorts.js";
-import { HEADER_CONTROL, MAIL_AUDIT_COPY, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER, mailAddress as address } from "./mailSettings.js";
+import {
+  HEADER_CONTROL, MAIL_AUDIT_COPY, MAIL_MAX_ATTEMPTS, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS,
+  MAIL_RETRY_WINDOW_HOURS, MAIL_ROUTING, MAIL_SENDER, mailAddress as address,
+} from "./mailSettings.js";
 import { hasHiddenMailBinding, latestMailRelevantPurge, type createMailTrashGuard, type MailTrashScope } from "./mailTrash.js";
 import { currentCorrelation, JOB_TYPE, keyHash, validKey, type QueueDeps } from "./queue.js";
 import { POLICY_UPDATE_TEMPLATE, POLICY_WARNING_TEMPLATE } from "./policyNoticeJobs.js";
@@ -25,7 +28,11 @@ const DELIVER = "jobs.mail.deliver";
 const EXPIRE = "jobs.mail.expire";
 const MAX_TTL = 72 * 60 * 60_000;
 const CAPTURE_TTL = 15 * 60_000;
+const ONE_HOUR = 60 * 60_000;
 const ONE_DAY = 24 * 60 * 60_000;
+export const MAIL_RETRY_BASE_DELAY_MS = 60_000;
+export const MAIL_RETRY_MAX_DELAY_MS = 60 * 60_000;
+const NON_TRANSIENT_FAILOVER_ONLY_DETAILS = new Set(["graph_mail_payload_too_large"]);
 const VAR_NAME = /^[a-zA-Z][a-zA-Z0-9_]{0,63}$/;
 const VERIFY_AUDIT = "jobs.mail.verify_audit_copy";
 const VERIFY_TTL = 30 * 60_000;
@@ -56,6 +63,12 @@ type MailAttemptOutcome = "accepted" | "held" | "failed" | "unknown" | "captured
 type AttemptPurpose = typeof mailTransportAttempts.$inferSelect.purpose;
 type MailDeliveryResult = MailTransportResult | { outcome: "expired" | "suppressed"; retryable?: never };
 export type SmtpDeliveryResult = MailTransportResult;
+
+export function isAutoRetryableMailFailure(result: MailDeliveryResult): boolean {
+  return result.outcome === "rejected"
+    && result.retryable === true
+    && (result.safeDetail === undefined || !NON_TRANSIENT_FAILOVER_ONLY_DETAILS.has(result.safeDetail));
+}
 type MailDeps = QueueDeps & { jobs: JobQueue };
 type MailRecipient = { email: string; status: string; emailVerified: boolean; firstName?: string | null; preferredName?: string | null };
 type DeliveryDeps = {
@@ -258,7 +271,10 @@ export class MailEngine implements Mailer {
   registerDelivery(delivery: DeliveryDeps): void {
     this.#getLegacySender = delivery.getLegacySender;
     this.#trashGuard = delivery.trashGuard;
-    this.deps.jobs.register(DELIVER, (job) => this.#deliver(job, delivery));
+    this.deps.jobs.register(DELIVER, (job) => this.#deliver(job, delivery), {
+      retryBaseDelayMs: MAIL_RETRY_BASE_DELAY_MS,
+      retryMaxDelayMs: MAIL_RETRY_MAX_DELAY_MS,
+    });
     this.deps.jobs.register(EMAIL_CODE_DELIVERY_JOB, (job) => this.#deliverEmailCode(job, delivery));
     this.deps.jobs.register(EXPIRE, (job) => this.#expire(job), { retrySafe: true });
     this.deps.jobs.registerSchedule({ name: EXPIRE, type: EXPIRE, everyMs: 60_000 });
@@ -447,13 +463,18 @@ export class MailEngine implements Mailer {
     // Validate output before accepting the message, then validate again on delivery.
     this.#content(template, parsed.data.vars);
     const now = deps.clock.now();
-    const ttl = template.key !== PAYMENT_RECEIPT_TEMPLATE && template.sensitiveVars?.length ? VERIFY_TTL : ONE_DAY;
-    const requestedExpiry = mail.expiresAt?.getTime() ?? now.getTime() + ttl;
+    const isSensitive = template.key !== PAYMENT_RECEIPT_TEMPLATE && Boolean(template.sensitiveVars?.length);
+    const defaultTtl = emailCodeIssueId
+      ? EMAIL_CODE_MAX_TTL
+      : isSensitive
+        ? VERIFY_TTL
+        : (await readSetting(deps.settings, MAIL_RETRY_WINDOW_HOURS, tx)) * ONE_HOUR;
+    const requestedExpiry = mail.expiresAt?.getTime() ?? now.getTime() + defaultTtl;
     if (!Number.isFinite(requestedExpiry) || requestedExpiry <= now.getTime()
       || (emailCodeIssueId && requestedExpiry > now.getTime() + EMAIL_CODE_MAX_TTL)) {
       throw validation("INVALID_MAIL_EXPIRY", "The mail expiry is not valid.");
     }
-    const expiresAt = new Date(Math.min(now.getTime() + MAX_TTL, requestedExpiry));
+    const expiresAt = new Date(Math.min(now.getTime() + defaultTtl, requestedExpiry));
     const body = { ...parsed.data, sensitiveVars: template.sensitiveVars };
     const serializedBody = JSON.stringify(body);
     if (Buffer.byteLength(serializedBody) > 96 * 1024) throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
@@ -612,8 +633,11 @@ export class MailEngine implements Mailer {
 
   async #queue(tx: Tx, row: MailRow, generation: number): Promise<string> {
     const type = row.template === EMAIL_CODE_MAIL_TEMPLATE ? EMAIL_CODE_DELIVERY_JOB : DELIVER;
+    const maxAttempts = type === EMAIL_CODE_DELIVERY_JOB
+      ? 1
+      : await readSetting(this.deps.settings, MAIL_MAX_ATTEMPTS, tx);
     const { jobId } = await this.deps.jobs.enqueue(type, { mailId: row.publicId, generation }, {
-      idempotencyKey: `${row.publicId}:${generation}`, correlationId: row.correlationId, maxAttempts: 1,
+      idempotencyKey: `${row.publicId}:${generation}`, correlationId: row.correlationId, maxAttempts,
     }, tx);
     return jobId;
   }
@@ -914,7 +938,8 @@ export class MailEngine implements Mailer {
         result = await this.#send(job, key, sender, data, row.expiresAt, scope);
       }
     }
-    const { outcome, reasonCode } = await deps.db.transaction(async (tx) => {
+    const autoRetryable = isAutoRetryableMailFailure(result);
+    const settled = await deps.db.transaction(async (tx) => {
       const current = await this.#lockedMail(tx, job, ids, "sending");
       if (!current) throw new Error("MAIL_FENCE_INCONSISTENT");
       const status = await this.#finishAttempt(tx, current, key, purpose, result);
@@ -922,20 +947,34 @@ export class MailEngine implements Mailer {
       const expired = (status.outcome === "held" || status.outcome === "failed") && current.expiresAt <= now;
       const outcome = expired ? "expired" : status.outcome;
       const reasonCode = expired ? "MAIL_EXPIRED" : status.reasonCode;
+      const nextBaseDelayMs = Math.min(
+        MAIL_RETRY_MAX_DELAY_MS,
+        MAIL_RETRY_BASE_DELAY_MS * (2 ** Math.min(16, Math.max(0, job.attempt - 1))),
+      );
+      const willRetry = !expired
+        && outcome === "failed"
+        && autoRetryable
+        && job.attempt < (job.maxAttempts ?? 1)
+        && now.getTime() + nextBaseDelayMs < current.expiresAt.getTime();
       await tx.update(mailOutbox).set({
-        state: outcome, reasonCode, updatedAt: now,
+        state: willRetry ? "queued" : outcome, reasonCode, updatedAt: now,
         ...(result.outcome === "suppressed" ? { captureEnc: null, contentEnc: null, contentExpiresAt: null } : {}),
         ...(outcome === "accepted" || current.expiresAt <= now
-          || (outcome === "failed" && !result.retryable) ? { payloadEnc: null } : {}),
+          || (outcome === "failed" && !autoRetryable) ? { payloadEnc: null } : {}),
       }).where(eq(mailOutbox.id, current.id));
       await mailAudit(deps, tx, current, `job.mail.${outcome}`,
         outcome === "accepted" ? "completed" : outcome === "held" ? "refused" : outcome === "expired" ? "canceled" : outcome, reasonCode, true);
-      return { outcome, reasonCode };
+      return { outcome, reasonCode, willRetry, expiresAt: current.expiresAt };
     });
+    const { outcome, reasonCode, willRetry, expiresAt } = settled;
     if (outcome === "accepted" && redacted) await this.#auditCopy(job, ids, key, sender, redacted, scope);
     if (result.outcome === "suppressed") return { outcome: "canceled", reasonCode };
     if (outcome === "unknown") return { outcome: "unknown", reasonCode };
-    if (outcome === "failed") return { outcome: "failed", reasonCode, retryable: false };
+    if (outcome === "failed") {
+      return willRetry
+        ? { outcome: "failed", reasonCode, retryable: true, retryNotAfter: expiresAt }
+        : { outcome: "failed", reasonCode, retryable: false };
+    }
     if (outcome === "expired") return { outcome: "canceled", reasonCode };
     return { outcome: "completed" };
   }
@@ -965,8 +1004,11 @@ export class MailEngine implements Mailer {
   }
 
   async #startAttempt(tx: Tx, mail: MailRow, transport: MailTransportKey, purpose: AttemptPurpose): Promise<void> {
+    const now = this.deps.clock.now();
     await tx.insert(mailTransportAttempts).values({
-      mailId: mail.id, generation: mail.generation, transport, purpose, state: "sending", startedAt: this.deps.clock.now(),
+      mailId: mail.id, generation: mail.generation, transport, purpose, state: "sending", startedAt: now,
+    }).onDuplicateKeyUpdate({
+      set: { transport, state: "sending", reasonCode: null, startedAt: now, finishedAt: null },
     });
   }
 
@@ -977,7 +1019,8 @@ export class MailEngine implements Mailer {
     const reasonCode = outcome === "accepted" ? key === "smtp" ? "MAIL_SMTP_ACCEPTED" : "MAIL_GRAPH_ACCEPTED"
       : outcome === "held" ? "MAIL_NOT_CONFIGURED"
         : outcome === "unknown" ? "MAIL_PROVIDER_OUTCOME_UNKNOWN" : result.outcome === "expired" ? "MAIL_EXPIRED"
-          : result.outcome === "suppressed" ? "MAIL_SCOPE_UNAVAILABLE" : "MAIL_PROVIDER_REJECTED";
+          : result.outcome === "suppressed" ? "MAIL_SCOPE_UNAVAILABLE"
+            : isAutoRetryableMailFailure(result) ? "MAIL_PROVIDER_TRANSIENT_FAILURE" : "MAIL_PROVIDER_REJECTED";
     await tx.update(mailTransportAttempts).set({ state: outcome, reasonCode, finishedAt: this.deps.clock.now() }).where(and(
       eq(mailTransportAttempts.mailId, mail.id), eq(mailTransportAttempts.generation, mail.generation),
       eq(mailTransportAttempts.purpose, purpose), eq(mailTransportAttempts.state, "sending"),

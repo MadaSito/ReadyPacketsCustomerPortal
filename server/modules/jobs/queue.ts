@@ -30,7 +30,12 @@ export interface QueueDeps {
 }
 
 type JobRow = typeof jobRuns.$inferSelect;
-type Handler = { run: (job: ClaimedJob<unknown>) => Promise<JobResult>; retrySafe: boolean };
+type Handler = {
+  run: (job: ClaimedJob<unknown>) => Promise<JobResult>;
+  retrySafe: boolean;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+};
 type Schedule = Parameters<JobQueue["registerSchedule"]>[0];
 type Slot = { name: string; start: Date };
 /** A settled slot row of a listed schedule whose streak must be re-evaluated after commit (R12). */
@@ -62,10 +67,20 @@ export function currentCorrelation(fallback: string, explicit?: string): string 
   return CORRELATION.test(current) ? current : fallback;
 }
 
-const backoff = (now: Date, attempt: number) => {
-  const base = Math.min(60 * 60_000, 1000 * (2 ** Math.min(16, Math.max(0, attempt - 1))));
-  return new Date(now.getTime() + base + randomInt(0, Math.max(1, Math.floor(base / 4))));
-};
+export const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
+export const DEFAULT_RETRY_MAX_DELAY_MS = 60 * 60_000;
+
+export function computeRetryBackoff(
+  now: Date,
+  attempt: number,
+  options?: { retryBaseDelayMs?: number; retryMaxDelayMs?: number },
+  jitterFn: (maxExclusive: number) => number = (max) => randomInt(0, max),
+): Date {
+  const baseDelayMs = options?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+  const maxDelayMs = options?.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
+  const base = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.min(16, Math.max(0, attempt - 1))));
+  return new Date(now.getTime() + base + jitterFn(Math.max(1, Math.floor(base / 4))));
+}
 
 export async function ensureMaintenanceGate(deps: QueueDeps): Promise<void> {
   const [gate] = await deps.db.select({ id: jobMaintenance.id }).from(jobMaintenance)
@@ -157,10 +172,24 @@ export class JobEngine implements JobQueue {
   constructor(readonly deps: QueueDeps) {}
 
   register<P>(type: string, handler: (job: ClaimedJob<P>) => Promise<JobResult>, options?: JobHandlerOptions): void {
+    const retryBaseDelayMs = options?.retryBaseDelayMs;
+    const retryMaxDelayMs = options?.retryMaxDelayMs;
+    if (
+      (retryBaseDelayMs !== undefined && (!Number.isSafeInteger(retryBaseDelayMs) || retryBaseDelayMs < 1 || retryBaseDelayMs > 24 * 60 * 60_000))
+      || (retryMaxDelayMs !== undefined && (!Number.isSafeInteger(retryMaxDelayMs) || retryMaxDelayMs < 1 || retryMaxDelayMs > 24 * 60 * 60_000))
+      || (retryBaseDelayMs !== undefined && retryMaxDelayMs !== undefined && retryMaxDelayMs < retryBaseDelayMs)
+    ) {
+      throw new Error("INVALID_JOB_RETRY_POLICY");
+    }
     if (!JOB_TYPE.test(type) || type.length > 100 || this.#handlers.has(type) || this.#handlers.size >= 250) {
       throw new Error("INVALID_OR_DUPLICATE_JOB_HANDLER");
     }
-    this.#handlers.set(type, { run: (job) => handler(job as ClaimedJob<P>), retrySafe: options?.retrySafe === true });
+    this.#handlers.set(type, {
+      run: (job) => handler(job as ClaimedJob<P>),
+      retrySafe: options?.retrySafe === true,
+      retryBaseDelayMs,
+      retryMaxDelayMs,
+    });
     if (options?.retrySafe === true && SUPERSEDABLE_SCHEDULED_TYPES.has(type)) {
       // R13 boot assertion: log only. A retry-safe handler is queued as today and is never superseded.
       this.deps.logger.error("allow-listed housekeeping type registered retry-safe", { component: "jobs.queue", jobType: type });
@@ -274,7 +303,7 @@ export class JobEngine implements JobQueue {
     // Decryption occurs inside the handler run; an unreadable payload still has a truthful,
     // fenced disposition and cannot escape as an untracked claim.
     const job: ClaimedJob = {
-      jobId: row.publicId, type: row.type, attempt: row.attempt, fencingToken: row.fencingToken,
+      jobId: row.publicId, type: row.type, attempt: row.attempt, maxAttempts: row.maxAttempts, fencingToken: row.fencingToken,
       correlationId: row.correlationId, signal: controller.signal,
       get payload(): unknown {
         if (row.payloadEnc === null) throw new Error("JOB_PAYLOAD_UNAVAILABLE");
@@ -390,8 +419,9 @@ export class JobEngine implements JobQueue {
       const reason = result.outcome === "completed" ? undefined
         : SAFE_REASON.test(result.reasonCode) ? result.reasonCode : "JOB_RESULT_UNAVAILABLE";
       const retry = result.outcome === "failed" && result.retryable;
+      const retryNotAfter = result.outcome === "failed" && result.retryable ? result.retryNotAfter : undefined;
       const counts = result.outcome === "completed" ? safeCounts(result.safeCounts) : undefined;
-      const check = await this.#settle(tx, row, result.outcome, reason, retry, counts);
+      const check = await this.#settle(tx, row, result.outcome, reason, retry, counts, false, undefined, retryNotAfter);
       return { row, counts, check };
     }, { isolationLevel: "read committed" });
     if (!settled) return false;
@@ -617,11 +647,30 @@ export class JobEngine implements JobQueue {
   async #settle(
     tx: Tx, row: JobRow, outcome: "completed" | "failed" | "canceled" | "unknown" | "interrupted",
     reasonCode: string | undefined, safeToRetry: boolean, counts?: Record<string, number>, transientDatabaseError = false,
-    engineAbort?: EngineAbortReason,
+    engineAbort?: EngineAbortReason, retryNotAfter?: Date,
   ): Promise<StreakCheck | null> {
     const { deps } = this;
     const now = deps.clock.now();
-    const queued = safeToRetry && row.attempt < row.maxAttempts;
+    const handler = this.#handlers.get(row.type);
+    let queued = safeToRetry && row.attempt < row.maxAttempts;
+    let nextRunAt: Date | undefined;
+    if (queued) {
+      const candidateRunAt = computeRetryBackoff(now, row.attempt, handler);
+      if (retryNotAfter !== undefined) {
+        const baseDelayMs = handler?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
+        const maxDelayMs = handler?.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
+        const base = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.min(16, Math.max(0, row.attempt - 1))));
+        if (now.getTime() + base >= retryNotAfter.getTime()) {
+          queued = false;
+        } else {
+          nextRunAt = candidateRunAt.getTime() >= retryNotAfter.getTime()
+            ? new Date(retryNotAfter.getTime() - 1)
+            : candidateRunAt;
+        }
+      } else {
+        nextRunAt = candidateRunAt;
+      }
+    }
     // A later failed/canceled attempt may not establish what happened during an
     // earlier interrupted one. Only a definitive completion resolves it.
     const inheritedUnknown = row.interruptionPending && (outcome === "failed" || outcome === "canceled") && !queued;
@@ -634,7 +683,7 @@ export class JobEngine implements JobQueue {
       reasonCode: superseded ? JOB_INTERRUPTED_SUPERSEDED : inheritedUnknown ? "JOB_PRIOR_ATTEMPT_UNKNOWN" : reasonCode ?? null,
       interruptionPending: queued && (row.interruptionPending || outcome === "interrupted"),
       leaseUntil: null, updatedAt: now,
-      ...(queued ? { runAt: backoff(now, row.attempt) } : {}),
+      ...(queued && nextRunAt ? { runAt: nextRunAt } : {}),
       ...(state !== "queued" && !allowRetry && state !== "unknown" ? { payloadEnc: null } : {}),
     }).where(eq(jobRuns.id, row.id));
     await tx.update(jobAttempts).set({ state: outcome, reasonCode, safeCounts: counts, finishedAt: now })

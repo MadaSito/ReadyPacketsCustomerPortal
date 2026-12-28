@@ -287,6 +287,8 @@ export interface ClaimedJob<P = unknown> {
   type: string;
   payload: P;
   attempt: number;
+  /** Maximum attempts configured for this job run. */
+  maxAttempts?: number;
   /** Monotonic fencing token; pass to writers so stale claimants cannot publish. */
   fencingToken: number;
   correlationId: string;
@@ -300,7 +302,7 @@ export interface ClaimedJob<P = unknown> {
 
 export type JobResult =
   | { outcome: "completed"; safeCounts?: Record<string, number> }
-  | { outcome: "failed"; reasonCode: string; retryable: boolean }
+  | { outcome: "failed"; reasonCode: string; retryable: boolean; retryNotAfter?: Date }
   | { outcome: "unknown"; reasonCode: string }
   | { outcome: "canceled"; reasonCode: string };
 
@@ -311,6 +313,13 @@ export interface JobHandlerOptions {
    * becomes `unknown` and is never retried automatically.
    */
   retrySafe?: boolean;
+  /**
+   * Optional base retry delay in milliseconds for exponential backoff (`base * 2^(attempt - 1)`, capped at
+   * `retryMaxDelayMs` / 60 minutes, with the standard 0..25% jitter). Omit to keep the default 1 s base delay.
+   */
+  retryBaseDelayMs?: number;
+  /** Optional cap on the exponential backoff base delay in milliseconds (default 60 minutes). */
+  retryMaxDelayMs?: number;
 }
 
 export interface JobQueue {

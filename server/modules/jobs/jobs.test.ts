@@ -20,13 +20,16 @@ import { unfencedPurgeRunForTests } from "../trash/ports.js";
 import { createJobsAdmin } from "./admin.js";
 import { customerMaintenanceNotice } from "./customerMaintenance.js";
 import { createJobsModule } from "./index.js";
-import { MAIL_CAPTURE, mailEngineFor, type SmtpDeliveryResult } from "./mail.js";
+import { MAIL_CAPTURE, MAIL_RETRY_BASE_DELAY_MS, MAIL_RETRY_MAX_DELAY_MS, mailEngineFor, type SmtpDeliveryResult } from "./mail.js";
 import { loadMailPreviewLogo } from "./mailBranding.js";
 import { createMailTrashGuard, createMailTrashParticipant } from "./mailTrash.js";
 import { EMAIL_CODE_DELIVERY_JOB, type MailTransportMessage } from "./mailPorts.js";
-import { MAIL_AUDIT_COPY, MAIL_BRANDING, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS, MAIL_ROUTING, MAIL_SENDER } from "./mailSettings.js";
+import {
+  MAIL_AUDIT_COPY, MAIL_BRANDING, MAIL_MAX_ATTEMPTS, MAIL_RETAIN_CONTENT, MAIL_RETENTION_DAYS,
+  MAIL_RETRY_WINDOW_HOURS, MAIL_ROUTING, MAIL_SENDER,
+} from "./mailSettings.js";
 import { enqueuePolicyNoticeMail, policyNoticeMailKey, registerPolicyNoticeJobs } from "./policyNoticeJobs.js";
-import { createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JOB_TYPE, MAINTENANCE_ID } from "./queue.js";
+import { computeRetryBackoff, createJobQueue, createMailer, engineFor, ensureMaintenanceGate, JOB_TYPE, MAINTENANCE_ID } from "./queue.js";
 import { enqueuePaymentReceipt, PAYMENT_RECEIPT_TEMPLATE, RECEIPT_PDF_MAX_BYTES } from "./receiptMail.js";
 import {
   REFUND_NOTICE_TEMPLATE_KEY, REFUND_RECONCILE_JOB, REFUND_RECONCILE_MAX_ATTEMPTS,
@@ -1667,6 +1670,7 @@ describe("MySQL transactional mail outbox", () => {
 
   it("preserves automation origin through a failed submission and operator resend, suppressing only those tap events", async () => {
     const f = fixture({}, true);
+    await f.h.settings.set(MAIL_MAX_ATTEMPTS.key, 1);
     setDelivery(f, "rejected", true);
     const onRecorded = vi.fn(async () => undefined);
     const audit = f.durableAudit!;
@@ -1958,5 +1962,199 @@ describe("MySQL transactional mail outbox", () => {
     ]);
     await expect(f.admin.capture(f.operator, existing!.publicId)).rejects.toMatchObject({ reasonCode: "MAIL_CAPTURE_FORBIDDEN" });
     expect(ports.send).not.toHaveBeenCalled();
+  });
+
+  it("pins per-job-type retry backoff invariance: default job types stay 1s doubling while mail uses 1m doubling capped at 60m", async () => {
+    const now = new Date("2026-12-28T10:00:00.000Z");
+    const zeroJitter = () => 0;
+    const maxJitter = (maxExclusive: number) => maxExclusive - 1;
+
+    // Default job types: 1 s doubling, capped at 60 min, 0..25% jitter — byte-for-byte unchanged.
+    expect(computeRetryBackoff(now, 1, undefined, zeroJitter).getTime() - now.getTime()).toBe(1_000);
+    expect(computeRetryBackoff(now, 2, undefined, zeroJitter).getTime() - now.getTime()).toBe(2_000);
+    expect(computeRetryBackoff(now, 3, undefined, zeroJitter).getTime() - now.getTime()).toBe(4_000);
+    expect(computeRetryBackoff(now, 15, undefined, zeroJitter).getTime() - now.getTime()).toBe(60 * 60_000);
+    expect(computeRetryBackoff(now, 1, undefined, maxJitter).getTime() - now.getTime()).toBe(1_249);
+
+    // Mail job type: 1 min doubling, capped at 60 min, with existing 0..25% jitter.
+    const mailOpts = { retryBaseDelayMs: MAIL_RETRY_BASE_DELAY_MS, retryMaxDelayMs: MAIL_RETRY_MAX_DELAY_MS };
+    expect(computeRetryBackoff(now, 1, mailOpts, zeroJitter).getTime() - now.getTime()).toBe(60_000);
+    expect(computeRetryBackoff(now, 2, mailOpts, zeroJitter).getTime() - now.getTime()).toBe(120_000);
+    expect(computeRetryBackoff(now, 3, mailOpts, zeroJitter).getTime() - now.getTime()).toBe(240_000);
+    expect(computeRetryBackoff(now, 6, mailOpts, zeroJitter).getTime() - now.getTime()).toBe(32 * 60_000);
+    expect(computeRetryBackoff(now, 7, mailOpts, zeroJitter).getTime() - now.getTime()).toBe(60 * 60_000);
+    expect(computeRetryBackoff(now, 1, mailOpts, maxJitter).getTime() - now.getTime()).toBe(74_999);
+
+    // Verify through the real JobEngine that a generic job without per-type options keeps 1s backoff.
+    const f = fixture();
+    f.jobs.register("test.generic_retry", async () => ({ outcome: "failed", reasonCode: "TEMP", retryable: true }));
+    const { jobId } = await f.jobs.enqueue("test.generic_retry", {}, { maxAttempts: 3 });
+    const startMs = f.h.clock.now().getTime();
+    await f.engine.execute((await f.engine.claim())!);
+    const [genericJob] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, jobId));
+    expect(genericJob?.state).toBe("queued");
+    const genericDelay = genericJob!.runAt.getTime() - startMs;
+    expect(genericDelay).toBeGreaterThanOrEqual(1_000);
+    expect(genericDelay).toBeLessThan(1_250);
+  });
+
+  it("auto-retries ordinary mail on transient definite non-acceptance up to jobs.mail.max_attempts and stops at exhaustion", async () => {
+    expect(MAIL_MAX_ATTEMPTS.default).toBe(8);
+    expect(MAIL_MAX_ATTEMPTS.schema.safeParse(0).success).toBe(false);
+    expect(MAIL_MAX_ATTEMPTS.schema.safeParse(1).success).toBe(true);
+    expect(MAIL_MAX_ATTEMPTS.schema.safeParse(15).success).toBe(true);
+    expect(MAIL_MAX_ATTEMPTS.schema.safeParse(16).success).toBe(false);
+
+    const f = fixture();
+    const { send } = setDelivery(f, "rejected", true);
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+    await f.h.settings.set(MAIL_MAX_ATTEMPTS.key, 3);
+    let calls = 0;
+    send.mockImplementation(async (): Promise<SmtpDeliveryResult> => {
+      calls += 1;
+      if (calls < 3) return { outcome: "rejected", retryable: true };
+      return { outcome: "accepted" };
+    });
+
+    await f.mailer.enqueue({
+      template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" }, idempotencyKey: "retry-ordinary-3",
+    });
+    const t0 = f.h.clock.now().getTime();
+    await f.engine.execute((await f.engine.claim())!);
+    const [after1] = await t.db.select().from(mailOutbox);
+    const [job1] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, after1!.jobPublicId!));
+    expect(after1).toMatchObject({ state: "queued", reasonCode: "MAIL_PROVIDER_TRANSIENT_FAILURE" });
+    expect(after1?.payloadEnc).not.toBeNull();
+    expect(job1).toMatchObject({ state: "queued", attempt: 1, maxAttempts: 3, reasonCode: "MAIL_PROVIDER_TRANSIENT_FAILURE" });
+    expect(job1!.runAt.getTime() - t0).toBeGreaterThanOrEqual(60_000);
+    expect(job1!.runAt.getTime() - t0).toBeLessThan(75_000);
+
+    // Attempt 2 fails transiently -> 2 min doubling delay.
+    f.h.clock.advance(75_000);
+    const t1 = f.h.clock.now().getTime();
+    await f.engine.execute((await f.engine.claim())!);
+    const [job2] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, after1!.jobPublicId!));
+    expect(job2).toMatchObject({ state: "queued", attempt: 2, maxAttempts: 3 });
+    expect(job2!.runAt.getTime() - t1).toBeGreaterThanOrEqual(120_000);
+    expect(job2!.runAt.getTime() - t1).toBeLessThan(150_000);
+
+    // Attempt 3 succeeds -> accepted and payload purged.
+    f.h.clock.advance(150_000);
+    await f.engine.execute((await f.engine.claim())!);
+    const [after3] = await t.db.select().from(mailOutbox);
+    expect(after3).toMatchObject({ state: "accepted", payloadEnc: null });
+    expect(calls).toBe(3);
+  });
+
+  it("never auto-retries unknown, held/not_configured, permanent refusals, or deterministic Graph oversized payloads", async () => {
+    const cases: { name: string; result: SmtpDeliveryResult; expectedMailState: string; expectedJobState: string; payloadKept: boolean }[] = [
+      { name: "unknown", result: { outcome: "unknown" }, expectedMailState: "unknown", expectedJobState: "unknown", payloadKept: true },
+      { name: "not_configured", result: { outcome: "not_configured" }, expectedMailState: "held", expectedJobState: "completed", payloadKept: true },
+      { name: "permanent_refusal", result: { outcome: "rejected", retryable: false }, expectedMailState: "failed", expectedJobState: "failed", payloadKept: false },
+      {
+        name: "graph_payload_too_large",
+        result: { outcome: "rejected", retryable: true, safeDetail: "graph_mail_payload_too_large" },
+        expectedMailState: "failed",
+        expectedJobState: "failed",
+        payloadKept: false,
+      },
+    ];
+    for (const c of cases) {
+      const f = fixture();
+      const { send } = setDelivery(f, "accepted");
+      send.mockImplementation(async (): Promise<SmtpDeliveryResult> => c.result);
+      await f.mailer.enqueue({ ...input, idempotencyKey: `no-retry-${c.name}` });
+      await f.engine.execute((await f.engine.claim())!);
+      const rows = await t.db.select().from(mailOutbox);
+      const current = rows[rows.length - 1]!;
+      const [job] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, current.jobPublicId!));
+      expect(current.state, c.name).toBe(c.expectedMailState);
+      expect(current.payloadEnc !== null, c.name).toBe(c.payloadKept);
+      expect(job, c.name).toMatchObject({ state: c.expectedJobState, attempt: 1 });
+      f.h.clock.advance(120 * 60_000);
+      expect(await f.engine.claim(), c.name).toBeNull();
+      expect(send, c.name).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("stops automatic mail retries at expiresAt instead of scheduling past the validity window", async () => {
+    const f = fixture();
+    const { send } = setDelivery(f, "rejected", true);
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+    await f.h.settings.set(MAIL_MAX_ATTEMPTS.key, 8);
+    send.mockImplementation(async (): Promise<SmtpDeliveryResult> => ({ outcome: "rejected", retryable: true }));
+    const expiresAt = new Date(f.h.clock.now().getTime() + 90_000);
+    await f.mailer.enqueue({
+      template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" }, idempotencyKey: "stop-at-expiry", expiresAt,
+    });
+
+    // Attempt 1 fails at t=0 -> delay is 60s..75s (< 90s), so attempt 2 is queued.
+    await f.engine.execute((await f.engine.claim())!);
+    const [after1] = await t.db.select().from(mailOutbox);
+    const [job1] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, after1!.jobPublicId!));
+    expect(after1?.state).toBe("queued");
+    expect(job1?.state).toBe("queued");
+    expect(job1!.runAt.getTime()).toBeLessThan(expiresAt.getTime());
+
+    // Attempt 2 runs at t=75s -> next base delay (120s) exceeds expiresAt (90s), so retries stop immediately.
+    f.h.clock.advance(75_000);
+    await f.engine.execute((await f.engine.claim())!);
+    const [after2] = await t.db.select().from(mailOutbox);
+    const [job2] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, after2!.jobPublicId!));
+    expect(after2).toMatchObject({ state: "failed", reasonCode: "MAIL_PROVIDER_TRANSIENT_FAILURE" });
+    expect(after2?.payloadEnc).not.toBeNull();
+    expect(job2).toMatchObject({ state: "failed", attempt: 2, allowRetry: false });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("applies jobs.mail.retry_window_hours only to newly queued ordinary mail while keeping existing rows and shorter/sensitive/code caps fixed", async () => {
+    expect(MAIL_RETRY_WINDOW_HOURS.default).toBe(72);
+    expect(MAIL_RETRY_WINDOW_HOURS.schema.safeParse(23).success).toBe(false);
+    expect(MAIL_RETRY_WINDOW_HOURS.schema.safeParse(24).success).toBe(true);
+    expect(MAIL_RETRY_WINDOW_HOURS.schema.safeParse(168).success).toBe(true);
+    expect(MAIL_RETRY_WINDOW_HOURS.schema.safeParse(169).success).toBe(false);
+
+    const f = fixture();
+    setDelivery(f, "accepted");
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+    const ordinary = { template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" } };
+    const baseMs = f.h.clock.now().getTime();
+
+    // 1. Default 72h window for ordinary mail.
+    await f.mailer.enqueue({ ...ordinary, idempotencyKey: "win-default" });
+    const [defaultRow] = await t.db.select().from(mailOutbox);
+    expect(defaultRow!.expiresAt.getTime() - baseMs).toBe(72 * 60 * 60_000);
+
+    // 2. Changing setting to 120h leaves existing row untouched and applies to newly queued ordinary mail.
+    await f.h.settings.set(MAIL_RETRY_WINDOW_HOURS.key, 120);
+    await f.mailer.enqueue({ ...ordinary, idempotencyKey: "win-120h" });
+    const rowsAfter120 = await t.db.select().from(mailOutbox);
+    expect(rowsAfter120[0]!.expiresAt.getTime() - baseMs).toBe(72 * 60 * 60_000);
+    expect(rowsAfter120[1]!.expiresAt.getTime() - baseMs).toBe(120 * 60 * 60_000);
+
+    // 3. Explicit shorter TTL is preserved.
+    const shortTtl = new Date(baseMs + 6 * 60 * 60_000);
+    await f.mailer.enqueue({ ...ordinary, idempotencyKey: "win-short", expiresAt: shortTtl });
+    const rowsAfterShort = await t.db.select().from(mailOutbox);
+    expect(rowsAfterShort[2]!.expiresAt.getTime()).toBe(shortTtl.getTime());
+
+    // 4. Sensitive template stays capped at 30 min even with 168h setting or longer explicit expiresAt.
+    await f.h.settings.set(MAIL_RETRY_WINDOW_HOURS.key, 168);
+    await f.mailer.enqueue({
+      ...input,
+      idempotencyKey: "win-sensitive-cap",
+      expiresAt: new Date(baseMs + 48 * 60 * 60_000),
+    });
+    const rowsAfterSensitive = await t.db.select().from(mailOutbox);
+    expect(rowsAfterSensitive[3]!.expiresAt.getTime() - baseMs).toBe(30 * 60_000);
   });
 });

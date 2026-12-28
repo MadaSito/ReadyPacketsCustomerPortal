@@ -64,3 +64,17 @@ export const MAIL_RETENTION_DAYS = defineSetting({
   schema: z.number().int().min(0).max(90),
   default: 30,
 });
+
+export const MAIL_MAX_ATTEMPTS = defineSetting({
+  ...mailSetting, key: "jobs.mail.max_attempts", label: "Maximum delivery attempts",
+  description: "Total automatic attempts for ordinary outgoing mail when a transport definitively refuses a message for a temporary reason (1 to 15, default 8).",
+  schema: z.number().int().min(1).max(15),
+  default: 8,
+});
+
+export const MAIL_RETRY_WINDOW_HOURS = defineSetting({
+  ...mailSetting, key: "jobs.mail.retry_window_hours", label: "Retry validity window (hours)",
+  description: "Validity and retry window for newly queued ordinary mail (24 to 168 hours, default 72). Encrypted unsent content is kept up to this many hours before purge; shorter explicit windows, 30-minute sensitive caps, and 10-minute code caps stay fixed.",
+  schema: z.number().int().min(24).max(168),
+  default: 72,
+});

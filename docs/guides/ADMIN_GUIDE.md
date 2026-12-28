@@ -2706,9 +2706,18 @@ the delivery and ordering guarantees.
     `job.unknown.acknowledged` per reconciled job; each acknowledgement also keeps its job's own correlation ID. In a
     CEF SIEM destination, search by the trace ID (`cs2`) instead, because CEF carries no request ID.
 - **Schedules** (`/admin/schedules`): recurring jobs. Missed slots are skipped, not replayed.
-- **Mail** (`/admin/mail`): the outgoing queue and attempts without recipients or content. "Accepted" means the SMTP
-  server accepted the message, not that it was delivered. Held or refused messages can be resent while still valid.
-  **Captured mail** exists only in development and test; preview and production refuse capture.
+- **Mail** (`/admin/mail`): the outgoing queue and attempts without recipients or content. "Accepted" means the mail
+  transport accepted the message, not that it was delivered. Ordinary outgoing mail retries automatically on definite
+  transient transport refusals (waiting 1 minute and doubling up to 60 minutes, stopping when the validity window
+  expires); unknown outcomes, unconfigured/held transports, and permanent refusals are never retried automatically.
+  Queued and resendable messages show **Valid until** with their expiry time; an expired message states that it was not
+  sent within its validity window, its content was removed, and it cannot be resent. Administrators with `mail.manage`
+  can adjust **Maximum delivery attempts** (`1`–`15`, default `8`) and **Retry validity window (hours)** (`24`–`168`,
+  default `72`, applying only to newly queued ordinary mail while keeping existing rows, shorter explicit windows,
+  30-minute sensitive link caps, and 10-minute verification-code caps fixed) under **Automatic retries and validity
+  window** on **E-mail delivery** (`/admin/email-delivery`); note the privacy trade-off that encrypted unsent content
+  is kept for up to the configured number of hours until delivery succeeds or the window expires. **Captured mail**
+  exists only in development and test; preview and production refuse capture.
 - **Maintenance** (`/admin/maintenance`): pause new worker claims and watch the queue drain before an upgrade.
   "Drained" applies to this queue only. Follow the upgrade runbook in [INSTALL.md](../operations/INSTALL.md#upgrade-and-rollback).
 
