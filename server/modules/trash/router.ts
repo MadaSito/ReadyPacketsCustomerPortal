@@ -113,6 +113,19 @@ export const trashRouter = router({
     )
     .mutation(({ ctx, input }) => requireCoordinator(ctx.services.trash).moveToTrash(ctx.session, input)),
 
+  moveManyToTrash: trashManageProcedure
+    .input(
+      z
+        .object({
+          kind: z.literal("order"),
+          publicIds: z.array(publicIdSchema).min(1).max(100),
+          reason: z.string().max(240).optional(),
+          idempotencyKey: idempotencyKeySchema,
+        })
+        .strict(),
+    )
+    .mutation(({ ctx, input }) => requireCoordinator(ctx.services.trash).moveManyToTrash(ctx.session, input)),
+
   restore: trashManageProcedure
     .input(
       z

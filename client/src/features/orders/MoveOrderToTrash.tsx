@@ -21,6 +21,12 @@ export function useCanTrashOrders(): boolean {
   return role !== undefined && role !== "customer" && roleHasCapability(role, "trash.manage");
 }
 
+export function useCanReadTrash(): boolean {
+  const { me } = useSession();
+  const role = me?.user.role;
+  return role !== undefined && role !== "customer" && roleHasCapability(role, "trash.read");
+}
+
 export function MoveOrderToTrashButton({
   orderPublicId,
   reference,
