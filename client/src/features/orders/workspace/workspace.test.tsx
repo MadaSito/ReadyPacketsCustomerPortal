@@ -1009,4 +1009,37 @@ describe("Increment 28 Slice 3 — CustomerOrderWorkspace (E4, E5, E7, N-28c, N-
     });
     ownerStartTasks.unmount();
   });
+
+  it("R-28.1-2 (F5): Overview shows compact Order files card only on active orders, and status_action shows See all files link once", async () => {
+    handlers.set("orders.get", () => baseOrder({ statusKind: "active" }));
+    handlers.set("orders.stages.workspace", () => makeWorkspace());
+    const activeOverview = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("heading", { level: 1, name: "Synthetic Workspace Order" });
+    expect(screen.getByRole("heading", { level: 2, name: "Order files" })).toBeInTheDocument();
+    expect(screen.getByText("View and download every file on this order.")).toBeInTheDocument();
+    const viewFiles = screen.getByRole("link", { name: "View files" });
+    expect(viewFiles).toHaveAttribute("href", `/orders/${ORDER_ID}/files`);
+    activeOverview.unmount();
+
+    handlers.set("orders.get", () => baseOrder({ statusKind: "terminal" }));
+    const completedOverview = renderWorkspace(`/orders/${ORDER_ID}`);
+    await screen.findByRole("link", { name: /Download your deliverables/i });
+    expect(screen.queryByRole("heading", { level: 2, name: "Order files" })).not.toBeInTheDocument();
+    completedOverview.unmount();
+
+    const baseWs = makeWorkspace();
+    handlers.set("orders.get", () => baseOrder({ statusKind: "active" }));
+    handlers.set("orders.stages.workspace", () => ({
+      ...baseWs,
+      stages: baseWs.stages.map((s) =>
+        s.key === "intake"
+          ? { ...s, state: "submitted" as const, waitingOn: "status_action" as const, decisionMessage: "Confirm your next step." }
+          : s,
+      ),
+    }));
+    const statusActionTasks = renderWorkspace(`/orders/${ORDER_ID}/tasks`);
+    await screen.findByText("Confirm your next step.");
+    expect(screen.getAllByRole("link", { name: "See all files for this order" })).toHaveLength(1);
+    statusActionTasks.unmount();
+  });
 });

@@ -1,7 +1,11 @@
 /**
- * Responsive data table. ≥md: a real <table> with caption, column headers (scope=col) and optional
- * sortable headers (aria-sort). <md: the same rows as a list of stacked, labelled cards (<dl>), so nothing
- * scrolls horizontally at 320 px. Both renderings are in the DOM; CSS shows one (screen readers see one).
+ * Responsive data table. By default (`stackBelow = "md"`), ≥md renders a real <table> with caption,
+ * column headers (scope=col) and optional sortable headers (aria-sort), and <md renders the same rows
+ * as a list of stacked, labelled cards (<dl>), so nothing scrolls horizontally at 320 px.
+ * Callers with wide multi-column tables inside narrower layouts may opt into `stackBelow="container-1120px"`,
+ * which wraps the component in a CSS `@container` and switches between stacked cards and `<table>` at
+ * 1120 px (70rem) of container width instead of the `md` viewport breakpoint.
+ * Both renderings are in the DOM; CSS `display: none` hides the inactive one so assistive technology sees one.
  */
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Minus } from "lucide-react";
 import { Checkbox as RCheckbox } from "radix-ui";
@@ -82,6 +86,12 @@ export interface DataTableProps<Row> {
   selection?: DataTableSelection<Row>;
   /** Optional link-like primary action rendered by the primary column cell; keep cells focusable via <Link>. */
   className?: string;
+  /**
+   * Width below which rows render as stacked cards instead of a `<table>`.
+   * - `"md"` (default): viewport `< md` (768 px). Leaves existing callers byte-identical.
+   * - `"container-1120px"`: container `< 70rem` (1120 px) via CSS `@container`, for wide tables inside narrower columns.
+   */
+  stackBelow?: "md" | "container-1120px";
 }
 
 function SortIcon({ active, direction }: { active: boolean; direction?: "asc" | "desc" }) {
@@ -89,7 +99,7 @@ function SortIcon({ active, direction }: { active: boolean; direction?: "asc" | 
   return direction === "asc" ? <ArrowUp aria-hidden="true" className="size-3.5" /> : <ArrowDown aria-hidden="true" className="size-3.5" />;
 }
 
-export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, loading, error, onRetry, empty, sort, onSortChange, rowActions, selection, className }: DataTableProps<Row>) {
+export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, loading, error, onRetry, empty, sort, onSortChange, rowActions, selection, className, stackBelow = "md" }: DataTableProps<Row>) {
   if (error) return <ErrorState error={error} onRetry={onRetry} />;
   if (loading && !rows) {
     return (
@@ -130,12 +140,18 @@ export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, lo
       <SelectBox label={selection.rowLabel(row)} checked={selection.selectedKeys.has(rowKey(row))} disabled={!(selection.isSelectable?.(row) ?? true)} onChange={(on) => toggleRow(rowKey(row), on)} />
     ) : null;
 
+  const useContainer = stackBelow === "container-1120px";
+  const tableRegionClass = useContainer
+    ? "relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] @[70rem]:block rp-forced-border"
+    : "relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] md:block rp-forced-border";
+  const hideCardsClass = useContainer ? "@[70rem]:hidden" : "md:hidden";
+
   return (
-    <div className={cn("min-w-0", className)} aria-busy={loading || undefined}>
+    <div className={useContainer ? cn("min-w-0 @container", className) : cn("min-w-0", className)} aria-busy={loading || undefined}>
       {/* Desktop / tablet table */}
       {/* Focusable so keyboard users can scroll a wide table horizontally (WCAG 2.1.1; axe scrollable-region-focusable). */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div tabIndex={0} role="region" aria-label={`${caption} table`} className="relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] md:block rp-forced-border">
+      <div tabIndex={0} role="region" aria-label={`${caption} table`} className={tableRegionClass}>
         <table className="w-full border-collapse text-left text-sm">
           <caption className={cn(showCaption ? "px-4 py-3 text-left text-sm font-semibold text-ink" : "sr-only")}>{caption}</caption>
           <thead className="bg-surface-soft">
@@ -191,7 +207,7 @@ export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, lo
 
       {/* Mobile sort controls: same sort state as the desktop headers. */}
       {sortable.length > 0 && onSortChange ? (
-        <div className="mb-3 flex items-end gap-2 md:hidden">
+        <div className={cn("mb-3 flex items-end gap-2", hideCardsClass)}>
           <label className="flex min-w-0 flex-1 flex-col gap-1 text-sm font-medium text-ink">
             Sort by
             <select
@@ -222,7 +238,7 @@ export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, lo
 
       {selection ? (
         <>
-          <div className="mb-3 flex min-h-11 items-center gap-3 px-1 md:hidden">
+          <div className={cn("mb-3 flex min-h-11 items-center gap-3 px-1", hideCardsClass)}>
             <SelectBox label={allLabel} checked={allState} disabled={selectableKeys.length === 0} onChange={toggleAll} />
             <span aria-hidden="true" className="text-sm text-muted">
               Select all
@@ -235,7 +251,7 @@ export function DataTable<Row>({ caption, showCaption, columns, rows, rowKey, lo
       ) : null}
 
       {/* Mobile stacked cards */}
-      <ul aria-label={caption} className="flex flex-col gap-3 md:hidden">
+      <ul aria-label={caption} className={cn("flex flex-col gap-3", hideCardsClass)}>
         {list.map((row) => (
           <li key={rowKey(row)} className="rounded-[var(--radius-card)] border border-line bg-surface p-4 shadow-[var(--shadow-card)] rp-forced-border">
             {primary || selection ? (

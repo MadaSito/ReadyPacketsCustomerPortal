@@ -159,6 +159,28 @@ describe("DataTable", () => {
     rerender(<DataTable caption="Orders" columns={columns} rows={undefined} loading rowKey={(r) => r.id} />);
     expect(screen.getAllByText("Loading Orders").length).toBeGreaterThan(0);
   });
+
+  it("keeps default md breakpoint classes byte-identical and supports opt-in container-1120px stacking (R-28.1-5)", () => {
+    const { container, rerender } = renderUi(<DataTable caption="Orders" columns={columns} rows={rows} rowKey={(r) => r.id} />);
+    const root = container.firstElementChild as HTMLElement;
+    const tableRegion = screen.getByRole("region", { name: "Orders table" });
+    const cardList = screen.getByRole("list", { name: "Orders" });
+    expect(root.className).toBe("min-w-0");
+    expect(tableRegion.className).toBe(
+      "relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] md:block rp-forced-border",
+    );
+    expect(cardList.className).toBe("flex flex-col gap-3 md:hidden");
+
+    rerender(<DataTable caption="Orders" columns={columns} rows={rows} rowKey={(r) => r.id} stackBelow="container-1120px" />);
+    const containerRoot = container.firstElementChild as HTMLElement;
+    const containerTableRegion = screen.getByRole("region", { name: "Orders table" });
+    const containerCardList = screen.getByRole("list", { name: "Orders" });
+    expect(containerRoot.className).toBe("min-w-0 @container");
+    expect(containerTableRegion.className).toBe(
+      "relative hidden overflow-x-auto rounded-[var(--radius-card)] border border-line bg-surface shadow-[var(--shadow-card)] @[70rem]:block rp-forced-border",
+    );
+    expect(containerCardList.className).toBe("flex flex-col gap-3 @[70rem]:hidden");
+  });
 });
 
 describe("StatusBadge", () => {

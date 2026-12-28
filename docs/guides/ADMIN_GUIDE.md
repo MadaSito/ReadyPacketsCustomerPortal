@@ -457,7 +457,7 @@ These features have detailed guides from the teams that built them. The summarie
 
 ### Downloading files as a ZIP
 
-- **Who can download.** Customers and staff can download every current file of a phase they can see as one ZIP. Administrators can also download all files of an order. This needs a fresh identity check and is offered on the order's Files tab.
+- **Who can download.** Customers and staff can download every current file of a phase they can see as one ZIP. Administrators can also download all files of an order. This needs a fresh identity check and is offered on the order's Files tab (from increment 28.1, the File library is a single flat list with **Phase** and **Uploaded by** columns; per-phase ZIP download sits in the toolbar above the list and the whole-order ZIP button stays in the panel header).
 - **Limits.** Each archive holds at most 250 files and 500 MiB. It is built in the background, and the same person can download it for 30 minutes in the same session.
 - **What it contains.** Placeholders, removed files and older versions are never included. Audio is the WebM/Opus copy, not the original.
 - **If files change.** If files change after an archive is prepared, the download is refused and the archive must be prepared again.
