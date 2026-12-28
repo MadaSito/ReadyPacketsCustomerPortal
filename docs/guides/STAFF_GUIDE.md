@@ -195,8 +195,14 @@ Report anything that is not healthy to an administrator.
 | Message inbox | **Messages** (`/admin/messages`, `messages.read_all`) and the order **Messages** tab | `engagement.messages.adminInbox`, `messages.send` with customer or internal visibility |
 | Support tickets | **Support queue** (`/admin/tickets`, `/admin/tickets/:ticketId`, `tickets.read_all`) | `engagement.tickets.admin.*`: reply (optionally internal), set status, assign, set priority |
 | Intake review | **Intake review** (`/admin/intake/submissions`, `intake.review`) | `compliance.intake.review`: accept or return for changes, with a feedback note |
-| Invoices | **Invoices** (`/admin/invoices`, `/admin/invoices/:invoiceId`, `invoices.read_all` / `invoices.manage`) | `compliance.invoices.admin.*`: create/issue/void invoices and record manual payment or refund evidence (step-up required for writes) |
+| Invoices | **Invoices** (`/admin/invoices`, `/admin/invoices/:invoiceId`, `invoices.read_all` / `invoices.manage`) | `compliance.invoices.admin.*`: create/issue/void invoices, settle payment on unpaid orders from the order **Automation** tab (`settleOrderPayment`), and record manual payment or refund evidence (step-up required for writes) |
 | Online card payment | — | **Disabled in this release**; record offline payments manually |
+
+## Order Automation tab notes (increment 28.6)
+
+- **Payment not confirmed callout.** When an unpaid order has no invoice, the order **Automation** tab shows a **Payment not confirmed** callout. Staff with `invoices.manage` can issue an invoice, record payment received outside the portal, or mark the order as no charge; if an invoice already exists, the callout links to it.
+- **Production check overrides.** Only administrators can override `PAYMENT_NOT_CONFIRMED` (P101) or `PHASE1_INTAKE_NOT_LOCKED` (P201). In pipeline dispatch history, staff see that a check was overridden, while the override reason text is restricted to administrators.
+- **Order completion percentage.** A phase's **Completion percentage** applies automatically when that phase completes on any forward path (capped at 99% until the order reaches a `done` status). Other phase actions (status change, e-mail, dashboard alert, webhook) still run only when a team member runs that phase on an order after a preview. The order header displays the pinned workflow name and version.
 
 ## Good practice
 

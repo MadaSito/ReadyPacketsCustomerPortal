@@ -12,7 +12,7 @@ import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Logger, Mailer, Sess
 import type { Services } from "../../container.js";
 import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
-import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusCatalog, orderStatusHistory } from "./schema.js";
+import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusCatalog, orderStatusHistory, orderWorkflows } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
 import { compliancePort, engagementPort, filesPort, identityPort, orderInvoiceSummaryPort, orderOwnerRefInTx, orderPaymentSettlementPort, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
@@ -232,8 +232,20 @@ export function createOrderService(deps: OrderServiceDeps) {
     principal: SessionPrincipal,
     order: { publicId: string; ownerUserId: number; totalMinor: number; paymentState: string },
     cancelled: boolean,
+    bound: BoundWorkflow,
   ) {
     const owner = await identityPort(deps.services).getUser(order.ownerUserId, { tx });
+    const [wfRow] = await tx
+      .select({ name: orderWorkflows.name })
+      .from(orderWorkflows)
+      .where(eq(orderWorkflows.id, bound.workflowId))
+      .limit(1);
+    const workflowName = wfRow?.name ?? bound.workflowKey;
+    const workflow = {
+      name: workflowName,
+      versionNumber: bound.versionNumber,
+      label: `${workflowName} (version ${bound.versionNumber})`,
+    };
     let payment: { state: OrderPaymentState; totalMinor: number; currency: string } | null = null;
     const provider = deps.paymentSummary();
     if (provider) {
@@ -272,6 +284,7 @@ export function createOrderService(deps: OrderServiceDeps) {
       customer: owner ? { publicId: owner.publicId, name: owner.name, customerRef: owner.customerRef } : null,
       payment,
       paymentSettlement,
+      workflow,
     };
   }
 
@@ -1395,6 +1408,7 @@ export function createOrderService(deps: OrderServiceDeps) {
                 paymentState: order.paymentState,
               },
               Boolean(state && isCancelState(state)),
+              bound,
             )
           : null,
       };
@@ -1776,7 +1790,13 @@ export function createOrderService(deps: OrderServiceDeps) {
         );
       }
       await emitChange(tx, { orderId: row.id, orderPublicId: row.publicId, kind: "status_changed" });
-      const passedApply = await deps.stageRuntime?.afterStatusChangeInTx(tx, { orderId: row.id, bound, fromStatus: row.statusKey, toStatus: input.toStatus });
+      const passedApply = await deps.stageRuntime?.afterStatusChangeInTx(tx, {
+        orderId: row.id,
+        bound,
+        fromStatus: row.statusKey,
+        toStatus: input.toStatus,
+        completionTrigger: input.mode === "override" ? "stage_override" : "stage_transition",
+      });
       await auditPassedByStatus(tx, passedApply?.passedWithoutSubmission, { actor, orderPublicId: row.publicId, fromStatus: row.statusKey, toStatus: input.toStatus, reasonCode: input.reasonCode });
       return { fromStatus: row.statusKey, toStatus: input.toStatus, version: row.version + 1, notify, view: { ...view, statusKey: input.toStatus, version: row.version + 1 }, bound };
     },

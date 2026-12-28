@@ -801,3 +801,13 @@ export interface AcceptanceLogExportResult {
   - An available copy read is audited as `policy.accepted_copy.viewed` (`viewer_role` customer|staff, `copy_sequence` = the sequence of the copy read).
   - Session responses are `Cache-Control: no-store` (http/app.ts).
   - `myStatus.acceptances[].acceptedCopy` is `"available"`, `"erased"` or `null` (S23), taken from the latest copy (highest sequence).
+
+## Increment 28.6 — order payment settlement (`compliance.invoices.admin.settleOrderPayment`)
+
+- `compliance.invoices.admin.settleOrderPayment` (`invoices.manage` + fresh MFA step-up) settles an existing unpaid order that has no active invoice in one transaction:
+  - `settlement: "invoice_customer"`: creates and issues an invoice for the order.
+  - `settlement: "paid_outside"`: creates and issues an invoice and records manual offline payment (`method`, optional `reference`, optional `note`), marking the order paid.
+  - `settlement: "no_charge"`: sets `paymentState = "not_required"` via `services.orders.payments.markNoChargeInTx` without creating an invoice.
+- Refuses when the order is already paid or zero-charge (`ORDER_ALREADY_SETTLED`), already has an invoice (`INVOICE_ALREADY_EXISTS`), or is canceled/trashed (`ORDER_NOT_SETTLEABLE`).
+- Trusted in-tx helper `invoices.settleOrderPaymentInTx` is shared with `orders.admin.createForCustomer` so creation and settlement share one transaction and one `correlationId`.
+

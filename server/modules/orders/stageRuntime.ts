@@ -202,19 +202,92 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
     return { progressPercent: percent, previousPercent: previous, canceled, attention };
   }
 
+  /**
+   * Increment 28.6 (B1/B6): automatically apply `stageActions.completion` for each newly completed phase,
+   * in phase order (last wins). Only the completion action runs — status, e-mail, dashboard alert, and
+   * webhook actions remain manual.
+   */
+  async function applyStageCompletionInTx(
+    tx: Tx,
+    input: {
+      orderId: number;
+      bound: BoundWorkflow;
+      stages: readonly WorkflowStage[];
+      trigger: "stage_submit" | "stage_next" | "stage_review" | "stage_transition" | "stage_override" | "stage_payment";
+    },
+  ): Promise<void> {
+    const withCompletion = input.stages.filter(
+      (stage) => stage.disabled !== true && stage.stageActions?.completion !== undefined,
+    );
+    if (withCompletion.length === 0) return;
+
+    const port = (
+      deps.services as unknown as {
+        automations?: {
+          applyStageCompletionInTx?: (
+            tx: Tx,
+            args: {
+              orderId: number;
+              orderPublicId: string;
+              workflowVersionId: number;
+              stageKey: string;
+              policy: NonNullable<NonNullable<WorkflowStage["stageActions"]>["completion"]>;
+              trigger: string;
+            },
+          ) => Promise<unknown>;
+        };
+      }
+    ).automations?.applyStageCompletionInTx;
+    if (typeof port !== "function") return;
+
+    const [orderRow] = await tx
+      .select({ publicId: orders.publicId, statusKey: orders.statusKey, lockState: orders.lockState })
+      .from(orders)
+      .where(eq(orders.id, input.orderId))
+      .limit(1);
+    if (!orderRow || orderRow.lockState !== "none") return;
+
+    const lookup = await statusLookup(tx, input.bound, orderRow.statusKey);
+    if (isCanceledStatus(orderRow.statusKey, lookup)) return;
+
+    for (const stage of withCompletion) {
+      const policy = stage.stageActions?.completion;
+      if (!policy) continue;
+      await port(tx, {
+        orderId: input.orderId,
+        orderPublicId: orderRow.publicId,
+        workflowVersionId: input.bound.versionId,
+        stageKey: stage.key,
+        policy,
+        trigger: input.trigger,
+      });
+    }
+  }
+
   return {
     statusLookup,
     progressRows,
     openStage,
     markAccepted,
     recalcInTx,
+    applyStageCompletionInTx,
 
     /** Same tx as every status write (transition, system transition, create, stage moves, overrides, payment). */
-    async afterStatusChangeInTx(tx: Tx, input: { orderId: number; bound: BoundWorkflow; fromStatus: string | null; toStatus: string }): Promise<RecalcResult & { passedWithoutSubmission: string[] }> {
+    async afterStatusChangeInTx(
+      tx: Tx,
+      input: {
+        orderId: number;
+        bound: BoundWorkflow;
+        fromStatus: string | null;
+        toStatus: string;
+        completionTrigger?: "stage_transition" | "stage_override";
+      },
+    ): Promise<RecalcResult & { passedWithoutSubmission: string[] }> {
       const model = stageModelOf(input.bound.definition);
       // Lead QA: phases with customer work that a status change passes before the customer submitted or finished them
       // (the caller audits `order.stage.passed_by_status` with its actor in the same transaction).
       const passedWithoutSubmission: string[] = [];
+      const newlyCompletedStages: WorkflowStage[] = [];
       if (!model.derived) {
         const rows = await progressRows(tx, input.orderId, input.bound.versionId, true);
         const toIndex = stageIndexOfStatus(model, input.toStatus);
@@ -222,9 +295,20 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
         if (fromIndex >= 0 && toIndex > fromIndex) {
           for (const stage of model.stages.slice(fromIndex, toIndex)) {
             const row = rows.find((candidate) => candidate.stageKey === stage.key);
+            if (!row || row.state !== "accepted") {
+              newlyCompletedStages.push(stage);
+            }
             if (row && row.state !== "accepted" && !row.submittedAt && stageHasCustomerWork(stage)) passedWithoutSubmission.push(stage.key);
             if (row) await markAccepted(tx, row, "status");
           }
+        }
+        if (newlyCompletedStages.length > 0) {
+          await applyStageCompletionInTx(tx, {
+            orderId: input.orderId,
+            bound: input.bound,
+            stages: newlyCompletedStages,
+            trigger: input.completionTrigger ?? "stage_transition",
+          });
         }
         if (toIndex >= 0) {
           await openStage(tx, input.orderId, input.bound.versionId, model.stages[toIndex]!, rows);

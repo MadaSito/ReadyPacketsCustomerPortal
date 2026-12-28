@@ -596,7 +596,8 @@ export function computeProgress(input: {
   const total = activeStages.reduce((sum, stage) => sum + stage.weight, 0);
   const done = activeStages.filter((stage) => input.completedStageKeys.has(stage.key)).reduce((sum, stage) => sum + stage.weight, 0);
   const derived = input.statusCategory === "done" ? 100 : total === 0 ? 0 : Math.min(99, Math.floor((done * 100) / total));
-  const explicit = input.explicitPercent === null ? 0 : Math.max(0, Math.min(100, Math.trunc(input.explicitPercent)));
+  const explicitCap = input.statusCategory === "done" ? 100 : 99;
+  const explicit = input.explicitPercent === null ? 0 : Math.max(0, Math.min(explicitCap, Math.trunc(input.explicitPercent)));
   return { derived, shown: Math.max(derived, explicit) };
 }
 

@@ -1213,6 +1213,24 @@ export interface AutomationsModule extends ModuleLifecycle {
     input: EnqueueEmbeddedActionsInput,
     tx: Tx,
   ): Promise<EnqueueEmbeddedActionsResult>;
+
+  /**
+   * Increment 28.6 (B1/B6): trusted in-tx port called by `orders` when a phase is completed on any
+   * forward path. Applies ONLY `stageActions.completion` (immediate when delay === 0, delayed via the
+   * existing completion job fenced by `completionRevision`).
+   */
+  applyStageCompletionInTx(
+    tx: Tx,
+    input: {
+      orderId: number;
+      orderPublicId: string;
+      workflowVersionId: number;
+      stageKey: string;
+      policy: StageCompletion;
+      trigger: string;
+      correlationId?: string;
+    },
+  ): Promise<unknown>;
 }
 
 /* ------------------------------------------------------------------ shared static registry backing */

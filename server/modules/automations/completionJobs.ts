@@ -238,6 +238,9 @@ export interface AdmitOrderCompletionInput {
   idempotencyKey: string;
   correlationId: string;
   createdByUserId: number | null;
+  /** Increment 28.6 (B6): forward completion trigger when applied automatically on phase completion. */
+  trigger?: string;
+  automatic?: boolean;
 }
 
 export interface AdmitOrderCompletionResult {
@@ -372,6 +375,9 @@ export async function admitOrderCompletionInTx(
             policy_kind: resolved.policyKind,
             resolved_percent: resolved.resolvedPercent,
             delay_minutes: 0,
+            delayed: false,
+            ...(input.trigger ? { trigger: input.trigger } : {}),
+            ...(input.automatic ? { automatic: true } : {}),
             expected_revision: input.expectedRevision,
             applied_revision: applyRes.revision,
           },
@@ -488,6 +494,9 @@ export async function admitOrderCompletionInTx(
         policy_kind: resolved.policyKind,
         resolved_percent: resolved.resolvedPercent,
         delay_minutes: resolved.delayMinutes,
+        delayed: true,
+        ...(input.trigger ? { trigger: input.trigger } : {}),
+        ...(input.automatic ? { automatic: true } : {}),
         due_at_iso: dueAt.toISOString(),
         expected_revision: input.expectedRevision,
       },
@@ -503,6 +512,12 @@ export async function admitOrderCompletionInTx(
     currentProgressPercent: null,
     currentRevision: input.expectedRevision,
   };
+}
+
+export const AUTO_STAGE_COMPLETION_IDEMPOTENCY_PREFIX = "auto-stage-completion:";
+
+function isAutoStageCompletionJob(row: { idempotencyKey: string }): boolean {
+  return row.idempotencyKey.startsWith(AUTO_STAGE_COMPLETION_IDEMPOTENCY_PREFIX);
 }
 
 export async function handleOrderChangeForCompletionJobs(
@@ -549,7 +564,7 @@ export async function handleOrderChangeForCompletionJobs(
       reason = "ORDER_CANCELED";
     } else if (ctx.completionRevision !== row.expectedRevision) {
       reason = "REVISION_CHANGED";
-    } else if (row.stageKey !== null && ctx.currentStageKey !== row.stageKey) {
+    } else if (!isAutoStageCompletionJob(row) && row.stageKey !== null && ctx.currentStageKey !== row.stageKey) {
       reason = "STAGE_CHANGED";
     }
     if (reason) {
@@ -658,7 +673,7 @@ export async function handleApplyCompletionJob(
         await markSuperseded("ORDER_CANCELED");
         return;
       }
-      if (locked.stageKey !== null && ctx.currentStageKey !== locked.stageKey) {
+      if (!isAutoStageCompletionJob(locked) && locked.stageKey !== null && ctx.currentStageKey !== locked.stageKey) {
         await markSuperseded("STAGE_CHANGED");
         return;
       }
@@ -715,6 +730,8 @@ export async function handleApplyCompletionJob(
             policy_kind: locked.policyKind,
             resolved_percent: locked.resolvedPercent,
             delay_minutes: locked.delayMinutes,
+            delayed: true,
+            ...(isAutoStageCompletionJob(locked) ? { automatic: true } : {}),
             expected_revision: locked.expectedRevision,
             applied_revision: applyRes.revision,
           },

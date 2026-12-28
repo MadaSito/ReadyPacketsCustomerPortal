@@ -3,7 +3,7 @@
  * A missing method fails closed (UNAVAILABLE) instead of silently skipping a security step.
  */
 import { DomainError } from "../../core/errors.js";
-import type { DbOrTx, Logger, Tx } from "../../core/types.js";
+import type { DbOrTx, Logger, SessionPrincipal, Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { UserRole } from "../../../shared/domain.js";
 
@@ -166,7 +166,7 @@ export function paymentExposurePort(services: Services): OrderPaymentExposurePor
 
 export type OrderPaymentSettlementInTxPort = (
   tx: Tx,
-  principal: import("../../core/types.js").SessionPrincipal,
+  principal: SessionPrincipal,
   input: {
     orderPublicId: string;
     settlement: "invoice_customer" | "paid_outside" | "no_charge";

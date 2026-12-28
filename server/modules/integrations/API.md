@@ -513,4 +513,15 @@ All `admin.*` queries require `adminProcedure`. Step-up mutations re-validate se
 - **On restore (`onRestoredInTx`)**: unsent dispatches stopped solely due to `ORDER_TRASHED` do not block fresh phase triggers once the order is live again.
 - **On permanent purge (`purge`)**: erases all `integration_production_dispatches` rows and order-bound `integration_webhook_deliveries` / `integration_webhook_delivery_attempts` payload copies (`productionPayloadCopies`, `webhookPayloadCopies`).
 
+## Increment 28.6 — P101 zero-charge eligibility, unpaid settlement flag, and admin check overrides
+
+- **Migration `0025_increment_28_6_production_override.sql`**: adds `overridden_check` (`varchar(64)`), `override_reason_enc` (`text`), and `overridden_by_user_id` (`bigint unsigned`) to `integration_production_dispatches`.
+- **P101 zero-charge check**: `paymentState === "not_required"` satisfies the P101 payment check in both workflow shapes (including workflows with a payment phase).
+- **Preview additions (`integrations.production.order.preview`)**:
+  - `paymentSettlement`: server-owned flag describing whether the order is unpaid without an invoice (or links to the existing invoice) for the Automation tab callout.
+  - `overridableChecks` (`P101`: `["PAYMENT_NOT_CONFIRMED"]`; `P201`: `["PHASE1_INTAKE_NOT_LOCKED"]`) and `canOverride` (true only for administrators when every blocking reason is in the allowlist and no non-overridable block applies).
+- **Override mutation (`integrations.production.order.startWithOverride`)**: administrator only (`adminProcedure` + `integrations.production.trigger` + fresh MFA step-up); requires `phase: "P101" | "P201"`, `overrideCheck`, `reason` (10..500 chars, stored AES-GCM encrypted in `override_reason_enc`), and `confirm: true`. Refuses with `OVERRIDE_NOT_NEEDED` when no check fails, `OVERRIDE_CHECK_NOT_ALLOWED` for non-overridable checks, and `ORDER_CANCELED` / `ORDER_TRASHED` / prerequisite / active-dispatch conflicts as usual.
+- **Role-scoped read & audit**: `overrideReason` is decrypted only for administrators; staff see `overriddenCheck` with `overrideReason: null`. Audit events (`integration.production.dispatch.overridden` / `queued`) record `overridden_check` and `override_reason_length` without reason text.
+
+
 
