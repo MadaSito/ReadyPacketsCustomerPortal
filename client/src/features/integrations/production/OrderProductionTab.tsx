@@ -1137,10 +1137,12 @@ function ConsoleOrderAutomationPanel({
                                     )
                                   </>
                                 ) : null}{" "}
-                                and records the payment so the order is marked paid. It does not send an
-                                invoice-issued notice to the customer. Recording payment may move the
-                                order past a payment phase or queue Phase I (P101) automatically when
-                                enabled. Re-authentication is required.
+                                and records the payment so the order is marked paid. The customer
+                                receives a payment-received e-mail and in-app notification (plus a
+                                payment receipt e-mail when receipt e-mails are enabled), not an
+                                invoice-issued notice. Recording payment may move the order past a
+                                payment phase or queue Phase I (P101) automatically when enabled.
+                                Re-authentication is required.
                               </p>
                               <div className="flex flex-wrap items-center gap-2">
                                 <Button
@@ -1863,10 +1865,11 @@ function ConsoleOrderAutomationPanel({
                   )
                 </>
               ) : null}{" "}
-              and records a full waiver so the order is marked paid. It does not send an
-              invoice-issued notice to the customer. Recording payment may move the order past a
-              payment phase or queue Phase I (P101) automatically when enabled. Re-authentication
-              is required.
+              and records a full waiver so the order is marked paid. The customer receives no
+              invoice-issued or payment-received notification (only a payment receipt e-mail when
+              receipt e-mails are enabled). Recording payment may move the order past a payment
+              phase or queue Phase I (P101) automatically when enabled. Re-authentication is
+              required.
             </p>
           )}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">

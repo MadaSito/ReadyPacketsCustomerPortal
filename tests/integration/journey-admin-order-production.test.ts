@@ -525,17 +525,12 @@ describe("Increment 28.6 Item A — admin order payment choices, settlement, A3 
       const mails = await sys.t.db
         .select({ template: mailOutbox.template })
         .from(mailOutbox)
-        .where(and(eq(mailOutbox.orderId, inv!.orderId), eq(mailOutbox.template, "compliance.invoice_issued")));
+        .where(eq(mailOutbox.orderId, inv!.orderId));
 
       const notifs = await sys.t.db
         .select({ kind: engagementNotifications.kind, link: engagementNotifications.link })
         .from(engagementNotifications)
-        .where(
-          and(
-            eq(engagementNotifications.kind, "order.invoice_issued"),
-            eq(engagementNotifications.link, `/invoices/${inv!.publicId}`),
-          ),
-        );
+        .where(eq(engagementNotifications.link, `/invoices/${inv!.publicId}`));
 
       const audits = await sys.t.db
         .select({ eventName: auditEvents.eventName, attributes: auditEvents.attributes })
@@ -547,9 +542,15 @@ describe("Increment 28.6 Item A — admin order payment choices, settlement, A3 
           ),
         );
 
+      const countMail = (tpl: string) => mails.filter((m) => m.template === tpl).length;
+      const countNotif = (kind: string) => notifs.filter((n) => n.kind === kind).length;
+
       return {
-        issuedMailCount: mails.length,
-        issuedNotifCount: notifs.length,
+        issuedMailCount: countMail("compliance.invoice_issued"),
+        issuedNotifCount: countNotif("order.invoice_issued"),
+        paidMailCount: countMail("compliance.invoice_paid"),
+        paidNotifCount: countNotif("order.invoice_paid"),
+        receiptMailCount: countMail("payment_receipt"),
         issuedAuditAttrs: (audits[0]?.attributes ?? {}) as Record<string, unknown>,
       };
     };
@@ -557,16 +558,25 @@ describe("Increment 28.6 Item A — admin order payment choices, settlement, A3 
     const invState = await lookupNoticeState(invoiced.publicId);
     expect(invState.issuedMailCount).toBe(1);
     expect(invState.issuedNotifCount).toBe(1);
+    expect(invState.paidMailCount).toBe(0);
+    expect(invState.paidNotifCount).toBe(0);
+    expect(invState.receiptMailCount).toBe(0);
     expect(invState.issuedAuditAttrs.customer_notice).toBeUndefined();
 
     const paidState = await lookupNoticeState(paidOutside.publicId);
     expect(paidState.issuedMailCount).toBe(0);
     expect(paidState.issuedNotifCount).toBe(0);
+    expect(paidState.paidMailCount).toBe(1);
+    expect(paidState.paidNotifCount).toBe(1);
+    expect(paidState.receiptMailCount).toBe(1);
     expect(paidState.issuedAuditAttrs.customer_notice).toBe("suppressed_settled");
 
     const waiverState = await lookupNoticeState(waived.publicId);
     expect(waiverState.issuedMailCount).toBe(0);
     expect(waiverState.issuedNotifCount).toBe(0);
+    expect(waiverState.paidMailCount).toBe(0);
+    expect(waiverState.paidNotifCount).toBe(0);
+    expect(waiverState.receiptMailCount).toBe(1);
     expect(waiverState.issuedAuditAttrs.customer_notice).toBe("suppressed_settled");
   });
 

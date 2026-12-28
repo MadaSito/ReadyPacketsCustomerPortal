@@ -271,25 +271,25 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
                   value: "decide_later",
                   label: "Decide later (leave unpaid)",
                   description:
-                    "Leaves the order unpaid with no invoice and sends no invoice notice. Phase I (P101) stays blocked until payment is confirmed or overridden.",
+                    "Leaves the order unpaid with no invoice. The customer receives no invoice or payment notice. Phase I (P101) stays blocked until payment is confirmed or overridden.",
                 },
                 {
                   value: "invoice_customer",
                   label: "Invoice the customer",
                   description:
-                    "Creates and issues an invoice now and notifies the customer by e-mail and in-app notification so they can pay in the portal. Requires re-authentication.",
+                    "Creates and issues an invoice now. The customer receives an invoice-issued e-mail and in-app notification so they can pay in the portal. Requires re-authentication.",
                 },
                 {
                   value: "paid_outside",
                   label: "Payment received outside the portal",
                   description:
-                    "Issues an invoice and records the payment now (does not send an invoice-issued notice to the customer). May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
+                    "Issues an invoice and records the payment now. The customer receives a payment-received e-mail and in-app notification (plus a payment receipt e-mail when receipt e-mails are enabled), not an invoice-issued notice. May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
                 },
                 {
                   value: "no_charge",
                   label: "Mark as no charge (waiver)",
                   description:
-                    "Issues an invoice and records a full waiver now so the order is marked paid (does not send an invoice-issued notice to the customer). May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
+                    "Issues an invoice and records a full waiver now so the order is marked paid. The customer receives no invoice-issued or payment-received notification (only a payment receipt e-mail when receipt e-mails are enabled). May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
                 },
               ]}
             />
