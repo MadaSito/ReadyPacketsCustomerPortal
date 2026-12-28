@@ -74,7 +74,7 @@ export const MAIL_MAX_ATTEMPTS = defineSetting({
 
 export const MAIL_RETRY_WINDOW_HOURS = defineSetting({
   ...mailSetting, key: "jobs.mail.retry_window_hours", label: "Retry validity window (hours)",
-  description: "Validity and retry window for newly queued ordinary mail (24 to 168 hours, default 72). Encrypted unsent content is kept up to this many hours before purge; shorter explicit windows, 30-minute sensitive caps, and 10-minute code caps stay fixed.",
+  description: "Validity and retry window for newly queued ordinary mail (24 to 168 hours, default 72). Encrypted unsent content for ordinary mail is kept up to this many hours before purge; shorter explicit windows, sensitive-link mail, and one-time codes keep their own existing limits.",
   schema: z.number().int().min(24).max(168),
   default: 72,
 });

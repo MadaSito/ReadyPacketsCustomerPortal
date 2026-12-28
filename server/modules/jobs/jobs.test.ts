@@ -2049,6 +2049,64 @@ describe("MySQL transactional mail outbox", () => {
     expect(calls).toBe(3);
   });
 
+  it("stops automatic retries at exhaustion leaving row failed, payload kept, resendable, and no further job claimable", async () => {
+    const f = fixture();
+    const { send } = setDelivery(f, "rejected", true);
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+    await f.h.settings.set(MAIL_MAX_ATTEMPTS.key, 2);
+    send.mockImplementation(async (): Promise<SmtpDeliveryResult> => ({ outcome: "rejected", retryable: true }));
+
+    await f.mailer.enqueue({
+      template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" }, idempotencyKey: "retry-exhausted",
+    });
+
+    // Attempt 1 fails transiently -> queued for attempt 2.
+    await f.engine.execute((await f.engine.claim())!);
+    f.h.clock.advance(75_000);
+
+    // Attempt 2 fails transiently -> exhausted, row failed with payload kept and no further job claimable.
+    await f.engine.execute((await f.engine.claim())!);
+    const [exhausted] = await t.db.select().from(mailOutbox);
+    const [job] = await t.db.select().from(jobRuns).where(eq(jobRuns.publicId, exhausted!.jobPublicId!));
+    expect(exhausted).toMatchObject({ state: "failed", reasonCode: "MAIL_PROVIDER_TRANSIENT_FAILURE" });
+    expect(exhausted?.payloadEnc).not.toBeNull();
+    expect(job).toMatchObject({ state: "failed", attempt: 2, maxAttempts: 2, allowRetry: false });
+    f.h.clock.advance(120 * 60_000);
+    expect(await f.engine.claim()).toBeNull();
+    expect(send).toHaveBeenCalledTimes(2);
+
+    // Operator manual resend succeeds and delivers on the new generation.
+    send.mockImplementation(async (): Promise<SmtpDeliveryResult> => ({ outcome: "accepted" }));
+    await f.admin.resend({ ...f.operator, stepUpAt: f.h.clock.now() }, exhausted!.publicId);
+    await f.engine.execute((await f.engine.claim())!);
+    const [resent] = await t.db.select().from(mailOutbox).where(eq(mailOutbox.publicId, exhausted!.publicId));
+    expect(resent).toMatchObject({ state: "accepted", generation: 2, payloadEnc: null });
+  });
+
+  it("refuses to overwrite a pre-existing unknown attempt row for the same generation", async () => {
+    const f = fixture();
+    const { send } = setDelivery(f, "accepted");
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+    await f.mailer.enqueue({
+      template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" }, idempotencyKey: "attempt-fence-unknown",
+    });
+    const [row] = await t.db.select().from(mailOutbox);
+    await t.db.insert(mailTransportAttempts).values({
+      mailId: row!.id, generation: 1, transport: "smtp", purpose: "primary",
+      state: "unknown", reasonCode: "MAIL_OUTCOME_UNKNOWN", startedAt: f.h.clock.now(), finishedAt: f.h.clock.now(),
+    });
+    await f.engine.execute((await f.engine.claim())!);
+    expect(send).not.toHaveBeenCalled();
+    const [attemptRow] = await t.db.select().from(mailTransportAttempts).where(eq(mailTransportAttempts.mailId, row!.id));
+    expect(attemptRow).toMatchObject({ state: "unknown", reasonCode: "MAIL_OUTCOME_UNKNOWN" });
+  });
+
   it("never auto-retries unknown, held/not_configured, permanent refusals, or deterministic Graph oversized payloads", async () => {
     const cases: { name: string; result: SmtpDeliveryResult; expectedMailState: string; expectedJobState: string; payloadKept: boolean }[] = [
       { name: "unknown", result: { outcome: "unknown" }, expectedMailState: "unknown", expectedJobState: "unknown", payloadKept: true },
@@ -2059,7 +2117,7 @@ describe("MySQL transactional mail outbox", () => {
         result: { outcome: "rejected", retryable: true, safeDetail: "graph_mail_payload_too_large" },
         expectedMailState: "failed",
         expectedJobState: "failed",
-        payloadKept: false,
+        payloadKept: true,
       },
     ];
     for (const c of cases) {
@@ -2147,14 +2205,22 @@ describe("MySQL transactional mail outbox", () => {
     const rowsAfterShort = await t.db.select().from(mailOutbox);
     expect(rowsAfterShort[2]!.expiresAt.getTime()).toBe(shortTtl.getTime());
 
-    // 4. Sensitive template stays capped at 30 min even with 168h setting or longer explicit expiresAt.
+    // 4. Sensitive template keeps main's behaviour: 30 min default, explicit expiresAt honoured up to 72h (not affected by 168h ordinary setting).
     await f.h.settings.set(MAIL_RETRY_WINDOW_HOURS.key, 168);
+    await f.mailer.enqueue({ ...input, idempotencyKey: "win-sensitive-default" });
     await f.mailer.enqueue({
       ...input,
-      idempotencyKey: "win-sensitive-cap",
+      idempotencyKey: "win-sensitive-explicit-48h",
       expiresAt: new Date(baseMs + 48 * 60 * 60_000),
+    });
+    await f.mailer.enqueue({
+      ...input,
+      idempotencyKey: "win-sensitive-explicit-cap-72h",
+      expiresAt: new Date(baseMs + 120 * 60 * 60_000),
     });
     const rowsAfterSensitive = await t.db.select().from(mailOutbox);
     expect(rowsAfterSensitive[3]!.expiresAt.getTime() - baseMs).toBe(30 * 60_000);
+    expect(rowsAfterSensitive[4]!.expiresAt.getTime() - baseMs).toBe(48 * 60 * 60_000);
+    expect(rowsAfterSensitive[5]!.expiresAt.getTime() - baseMs).toBe(72 * 60 * 60_000);
   });
 });

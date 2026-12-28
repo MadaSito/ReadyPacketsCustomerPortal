@@ -2712,11 +2712,13 @@ the delivery and ordering guarantees.
   expires); unknown outcomes, unconfigured/held transports, and permanent refusals are never retried automatically.
   Queued and resendable messages show **Valid until** with their expiry time; an expired message states that it was not
   sent within its validity window, its content was removed, and it cannot be resent. Administrators with `mail.manage`
-  can adjust **Maximum delivery attempts** (`1`–`15`, default `8`) and **Retry validity window (hours)** (`24`–`168`,
-  default `72`, applying only to newly queued ordinary mail while keeping existing rows, shorter explicit windows,
-  30-minute sensitive link caps, and 10-minute verification-code caps fixed) under **Automatic retries and validity
-  window** on **E-mail delivery** (`/admin/email-delivery`); note the privacy trade-off that encrypted unsent content
-  is kept for up to the configured number of hours until delivery succeeds or the window expires. **Captured mail**
+  can adjust **Maximum delivery attempts** (`1`–`15`, default `8`, covering about 2 hours at default or about 9 hours
+  at 15 attempts, after which a failed message stays available for manual **Resend** until **Valid until**) and **Retry
+  validity window (hours)** (`24`–`168`, default `72`, applying only to newly queued ordinary mail while keeping
+  existing rows, shorter explicit windows, sensitive-link mail, and one-time codes on their own existing limits) under
+  **Automatic retries and validity window** on **E-mail delivery** (`/admin/email-delivery`); note the privacy
+  trade-off that encrypted unsent content for ordinary mail is kept for up to the configured number of hours until
+  delivery succeeds or the window expires. **Captured mail**
   exists only in development and test; preview and production refuse capture.
 - **Maintenance** (`/admin/maintenance`): pause new worker claims and watch the queue drain before an upgrade.
   "Drained" applies to this queue only. Follow the upgrade runbook in [INSTALL.md](../operations/INSTALL.md#upgrade-and-rollback).

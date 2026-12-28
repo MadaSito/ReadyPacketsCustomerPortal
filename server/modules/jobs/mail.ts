@@ -464,17 +464,16 @@ export class MailEngine implements Mailer {
     this.#content(template, parsed.data.vars);
     const now = deps.clock.now();
     const isSensitive = template.key !== PAYMENT_RECEIPT_TEMPLATE && Boolean(template.sensitiveVars?.length);
-    const defaultTtl = emailCodeIssueId
-      ? EMAIL_CODE_MAX_TTL
-      : isSensitive
-        ? VERIFY_TTL
-        : (await readSetting(deps.settings, MAIL_RETRY_WINDOW_HOURS, tx)) * ONE_HOUR;
+    const isOrdinary = !emailCodeIssueId && !isSensitive;
+    const windowMs = isOrdinary ? (await readSetting(deps.settings, MAIL_RETRY_WINDOW_HOURS, tx)) * ONE_HOUR : MAX_TTL;
+    const defaultTtl = emailCodeIssueId ? EMAIL_CODE_MAX_TTL : isSensitive ? VERIFY_TTL : windowMs;
+    const maxTtl = emailCodeIssueId ? EMAIL_CODE_MAX_TTL : isSensitive ? MAX_TTL : windowMs;
     const requestedExpiry = mail.expiresAt?.getTime() ?? now.getTime() + defaultTtl;
     if (!Number.isFinite(requestedExpiry) || requestedExpiry <= now.getTime()
       || (emailCodeIssueId && requestedExpiry > now.getTime() + EMAIL_CODE_MAX_TTL)) {
       throw validation("INVALID_MAIL_EXPIRY", "The mail expiry is not valid.");
     }
-    const expiresAt = new Date(Math.min(now.getTime() + defaultTtl, requestedExpiry));
+    const expiresAt = new Date(Math.min(now.getTime() + maxTtl, requestedExpiry));
     const body = { ...parsed.data, sensitiveVars: template.sensitiveVars };
     const serializedBody = JSON.stringify(body);
     if (Buffer.byteLength(serializedBody) > 96 * 1024) throw validation("INVALID_MAIL_INPUT", "The mail input is not valid.");
@@ -960,7 +959,7 @@ export class MailEngine implements Mailer {
         state: willRetry ? "queued" : outcome, reasonCode, updatedAt: now,
         ...(result.outcome === "suppressed" ? { captureEnc: null, contentEnc: null, contentExpiresAt: null } : {}),
         ...(outcome === "accepted" || current.expiresAt <= now
-          || (outcome === "failed" && !autoRetryable) ? { payloadEnc: null } : {}),
+          || (outcome === "failed" && !result.retryable) ? { payloadEnc: null } : {}),
       }).where(eq(mailOutbox.id, current.id));
       await mailAudit(deps, tx, current, `job.mail.${outcome}`,
         outcome === "accepted" ? "completed" : outcome === "held" ? "refused" : outcome === "expired" ? "canceled" : outcome, reasonCode, true);
@@ -1005,10 +1004,26 @@ export class MailEngine implements Mailer {
 
   async #startAttempt(tx: Tx, mail: MailRow, transport: MailTransportKey, purpose: AttemptPurpose): Promise<void> {
     const now = this.deps.clock.now();
+    const [existing] = await tx.select({
+      id: mailTransportAttempts.id,
+      state: mailTransportAttempts.state,
+      reasonCode: mailTransportAttempts.reasonCode,
+    }).from(mailTransportAttempts).where(and(
+      eq(mailTransportAttempts.mailId, mail.id),
+      eq(mailTransportAttempts.generation, mail.generation),
+      eq(mailTransportAttempts.purpose, purpose),
+    )).limit(1).for("update");
+    if (existing) {
+      if (existing.state !== "failed" || existing.reasonCode !== "MAIL_PROVIDER_TRANSIENT_FAILURE") {
+        throw new Error("MAIL_FENCE_INCONSISTENT");
+      }
+      await tx.update(mailTransportAttempts).set({
+        transport, state: "sending", reasonCode: null, startedAt: now, finishedAt: null,
+      }).where(eq(mailTransportAttempts.id, existing.id));
+      return;
+    }
     await tx.insert(mailTransportAttempts).values({
       mailId: mail.id, generation: mail.generation, transport, purpose, state: "sending", startedAt: now,
-    }).onDuplicateKeyUpdate({
-      set: { transport, state: "sending", reasonCode: null, startedAt: now, finishedAt: null },
     });
   }
 

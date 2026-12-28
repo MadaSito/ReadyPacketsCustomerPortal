@@ -33,6 +33,7 @@ import {
 } from "@/ui";
 import { useMailClient, useMailTRPC } from "./api";
 import {
+  describeMailRetrySpan,
   EMAIL_BRANDING_PATH,
   hasControlChars,
   isValidEmailAddress,
@@ -257,6 +258,11 @@ export default function EmailDeliveryPage() {
     maxAttempts: String(retryPolicySetting.maxAttempts),
     retryWindowHours: String(retryPolicySetting.retryWindowHours),
   };
+  const parsedMaxAttempts = Number(currentRetry.maxAttempts.trim());
+  const displayMaxAttempts =
+    Number.isInteger(parsedMaxAttempts) && parsedMaxAttempts >= 1 && parsedMaxAttempts <= 15
+      ? parsedMaxAttempts
+      : retryPolicySetting.maxAttempts;
   const parsedWindowHours = Number(currentRetry.retryWindowHours.trim());
   const displayWindowHours =
     Number.isInteger(parsedWindowHours) && parsedWindowHours >= 24 && parsedWindowHours <= 168
@@ -1485,7 +1491,7 @@ export default function EmailDeliveryPage() {
 
               <Field
                 label="Maximum delivery attempts"
-                hint="Whole number from 1 to 15 (default 8). Automatic retries run only after definite non-acceptance for a temporary cause, waiting 1 minute and doubling up to 60 minutes. Unknown outcomes, unconfigured transports, and permanent refusals are never retried automatically."
+                hint={`Whole number from 1 to 15 (default 8). Automatic retries run only after definite non-acceptance for a temporary cause, waiting 1 minute and doubling up to 60 minutes (${displayMaxAttempts} ${displayMaxAttempts === 1 ? "attempt" : "attempts"}: ${describeMailRetrySpan(displayMaxAttempts)}). Afterwards the message stays available for manual Resend until its "Valid until" time. Unknown outcomes, unconfigured transports, and permanent refusals are never retried automatically.`}
                 error={retryErrors.maxAttempts}
               >
                 <Input
@@ -1501,7 +1507,7 @@ export default function EmailDeliveryPage() {
 
               <Field
                 label="Retry validity window (hours)"
-                hint={`Whole hours from 24 to 168 (default 72). Applies only to ordinary mail queued after saving; existing rows, shorter explicit windows, 30-minute sensitive link caps, and 10-minute code caps stay fixed. Privacy trade-off: encrypted unsent content is kept up to ${displayWindowHours} hours until delivery succeeds or the window expires.`}
+                hint={`Whole hours from 24 to 168 (default 72). Applies only to ordinary mail queued after saving; existing rows, shorter explicit windows, sensitive-link mail, and one-time codes keep their own existing limits and are not affected by this setting. Privacy trade-off: encrypted unsent content for ordinary mail is kept up to ${displayWindowHours} hours until delivery succeeds or the window expires.`}
                 error={retryErrors.retryWindowHours}
               >
                 <Input

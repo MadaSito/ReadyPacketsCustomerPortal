@@ -622,7 +622,9 @@ describe("E-mail delivery administration UI", () => {
     });
 
     expect(await screen.findByText("Automatic retries and validity window")).toBeTruthy();
-    expect(screen.getByText(/encrypted unsent content is kept up to 72 hours/i)).toBeTruthy();
+    expect(screen.getByText(/8 attempts: about 2 hours/)).toBeTruthy();
+    expect(screen.getByText(/manual Resend until its "Valid until" time/)).toBeTruthy();
+    expect(screen.getByText(/encrypted unsent content for ordinary mail is kept up to 72 hours/i)).toBeTruthy();
 
     fireEvent.change(screen.getByLabelText("Maximum delivery attempts"), { target: { value: "20" } });
     fireEvent.click(screen.getByRole("button", { name: "Save retry settings" }));
@@ -636,7 +638,7 @@ describe("E-mail delivery administration UI", () => {
     expect(updatePlatformSetting).not.toHaveBeenCalled();
 
     fireEvent.change(screen.getByLabelText("Retry validity window (hours)"), { target: { value: "120" } });
-    expect(screen.getByText(/encrypted unsent content is kept up to 120 hours/i)).toBeTruthy();
+    expect(screen.getByText(/encrypted unsent content for ordinary mail is kept up to 120 hours/i)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Save retry settings" }));
     await completeStepUpDialog();
 

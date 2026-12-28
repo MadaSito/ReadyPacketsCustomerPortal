@@ -381,3 +381,16 @@ export function validateMailBrandingDraft(
 
   return { ok: true, value: parsed.data };
 }
+
+/** Approximate automatic retry span for `attempts` total tries (1 min doubling capped at 60 min). */
+export function describeMailRetrySpan(attempts: number): string {
+  const n = Math.min(15, Math.max(1, Math.trunc(attempts)));
+  if (n <= 1) return "no automatic retries";
+  let minutes = 0;
+  for (let i = 0; i < n - 1; i += 1) {
+    minutes += Math.min(60, 2 ** i);
+  }
+  if (minutes < 60) return `about ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
+  const hours = Math.round(minutes / 60);
+  return `about ${hours} ${hours === 1 ? "hour" : "hours"}`;
+}

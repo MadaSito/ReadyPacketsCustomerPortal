@@ -657,10 +657,7 @@ export class JobEngine implements JobQueue {
     if (queued) {
       const candidateRunAt = computeRetryBackoff(now, row.attempt, handler);
       if (retryNotAfter !== undefined) {
-        const baseDelayMs = handler?.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
-        const maxDelayMs = handler?.retryMaxDelayMs ?? DEFAULT_RETRY_MAX_DELAY_MS;
-        const base = Math.min(maxDelayMs, baseDelayMs * (2 ** Math.min(16, Math.max(0, row.attempt - 1))));
-        if (now.getTime() + base >= retryNotAfter.getTime()) {
+        if (now.getTime() >= retryNotAfter.getTime()) {
           queued = false;
         } else {
           nextRunAt = candidateRunAt.getTime() >= retryNotAfter.getTime()
