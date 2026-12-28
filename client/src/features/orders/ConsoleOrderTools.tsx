@@ -115,7 +115,7 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
   const [projectName, setProjectName] = useState("");
   const [note, setNote] = useState("");
   const [quantities, setQuantities] = useState<Record<string, string>>({});
-  const [paymentChoice, setPaymentChoice] = useState<AdminOrderPaymentChoice | "">("");
+  const [paymentChoice, setPaymentChoice] = useState<AdminOrderPaymentChoice>("decide_later");
   const [paymentMethod, setPaymentMethod] = useState<OutsidePaymentMethod | "">("");
   const [paymentReference, setPaymentReference] = useState("");
   const [error, setError] = useState<string | null>(null);

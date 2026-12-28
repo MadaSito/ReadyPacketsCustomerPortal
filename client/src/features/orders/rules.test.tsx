@@ -385,7 +385,8 @@ describe("console order tools", () => {
     await waitFor(() => expect(location.history?.at(-1)).toBe(`/admin/orders/${ORDER_ID}`));
     const sent = calls.filter((c) => c.path === "orders.admin.createForCustomer");
     expect(sent).toHaveLength(1);
-    expect(sent[0]!.input).toMatchObject({ customerPublicId: CUSTOMER_ID, projectName: "Synthetic console order", items: [{ productPublicId: "01JTESTPROD000000000000A1", quantity: 2 }] });
+    expect(sent[0]!.input).toMatchObject({ customerPublicId: CUSTOMER_ID, projectName: "Synthetic console order", items: [{ productPublicId: "01JTESTPROD000000000000A1", quantity: 2 }], paymentChoice: "decide_later" });
+    expect(calls.some((c) => c.path === "assurance.stepUp")).toBe(false);
     expect((sent[0]!.input as { idempotencyKey: string }).idempotencyKey).toMatch(/^[A-Za-z0-9_-]{16,80}$/);
   });
 

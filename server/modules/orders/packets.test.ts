@@ -274,6 +274,9 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
         { packetNumber: 42, tier: "Basic" },
       ],
       otherItemCount: 1,
+      totalMinor: row!.totalMinor,
+      currency: row!.currency,
+      paymentState: row!.paymentState,
     });
     expect(await mod.getProductionScope(999_999)).toBeNull();
     const stored = await t.db.select().from(orderLineItems).where(eq(orderLineItems.orderId, row!.id));
