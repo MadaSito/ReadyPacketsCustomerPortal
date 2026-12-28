@@ -2368,6 +2368,7 @@ export function createOrderService(deps: OrderServiceDeps) {
           lockState: orders.lockState,
           origin: orders.origin,
           totalMinor: orders.totalMinor,
+          currency: orders.currency,
           paymentState: orders.paymentState,
         })
         .from(orders)
@@ -2395,6 +2396,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         packets,
         otherItemCount: items.length - packets.length,
         totalMinor: order.totalMinor,
+        currency: order.currency,
         paymentState: order.paymentState,
       };
     },

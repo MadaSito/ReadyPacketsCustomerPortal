@@ -143,6 +143,9 @@ export interface ProductionPaymentSettlementView {
   existingInvoicePublicId: string | null;
   existingInvoiceNumber: string | null;
   canSettle: boolean;
+  orderReference?: string | null;
+  amountMinor?: number | null;
+  currency?: string | null;
 }
 
 export interface ProductionDispatchItem {

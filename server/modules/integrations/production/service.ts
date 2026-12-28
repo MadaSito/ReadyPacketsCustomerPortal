@@ -22,6 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, like, lte, or, sql, type SQL } from "drizzle-orm";
+import { roleHasCapability } from "../../../../shared/capabilities.js";
 import { stageCustomerSubmits } from "../../../../shared/workflowStages.js";
 import type { ModuleDeps } from "../../../container.js";
 import { DomainError, conflict, forbidden, notFound, validation } from "../../../core/errors.js";
@@ -266,6 +267,9 @@ export interface ProductionPaymentSettlementView {
   existingInvoicePublicId: string | null;
   existingInvoiceNumber: string | null;
   canSettle: boolean;
+  orderReference?: string | null;
+  amountMinor?: number | null;
+  currency?: string | null;
 }
 
 export interface ProductionOrderPreview {
@@ -4800,12 +4804,15 @@ export function createProductionWebhookService(
           p201Errors.length > 0 &&
           p201OverridableChecks.length === p201Errors.length;
 
-        const canSettle = principal.role === "admin";
+        const canSettle = roleHasCapability(principal.role, "invoices.manage");
         let paymentSettlement: ProductionPaymentSettlementView = {
           needsSettlement: false,
           existingInvoicePublicId: null,
           existingInvoiceNumber: null,
           canSettle,
+          orderReference: candidate.scope.reference,
+          amountMinor: null,
+          currency: candidate.scope.currency ?? null,
         };
         const invoiceSummaryFn = deps.services.compliance?.getOrderInvoiceSummaryInTx;
         if (
@@ -4815,11 +4822,23 @@ export function createProductionWebhookService(
           !isOrderCanceledStatus(candidate.scope)
         ) {
           const summary = await invoiceSummaryFn(access.publicId, tx);
+          const needsSettlement = !summary.hasNonVoidInvoice;
+          const subtotalAfterDiscountMinor = candidate.scope.totalMinor ?? 0;
+          const currency = candidate.scope.currency ?? "USD";
+          let amountMinor = subtotalAfterDiscountMinor;
+          const quoteTaxFn = deps.services.compliance?.quoteTaxMinor;
+          if (needsSettlement && quoteTaxFn) {
+            const quoted = await quoteTaxFn({ subtotalAfterDiscountMinor, currency }, tx);
+            amountMinor = subtotalAfterDiscountMinor + quoted.taxMinor;
+          }
           paymentSettlement = {
-            needsSettlement: !summary.hasNonVoidInvoice,
+            needsSettlement,
             existingInvoicePublicId: summary.latestInvoicePublicId,
             existingInvoiceNumber: summary.latestInvoiceNumber,
             canSettle,
+            orderReference: candidate.scope.reference,
+            amountMinor: needsSettlement ? amountMinor : null,
+            currency,
           };
         }
 

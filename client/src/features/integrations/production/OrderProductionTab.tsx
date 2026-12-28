@@ -23,6 +23,7 @@ import {
   type ReactNode,
 } from "react";
 import { Link } from "wouter";
+import { createIdempotencyKey } from "@/lib/idempotencyKey";
 import { useSession } from "@/lib/session";
 import { errorMessage, useTRPC, useTRPCClient } from "@/lib/trpc";
 import {
@@ -40,6 +41,7 @@ import {
   ErrorState,
   Field,
   Input,
+  Money,
   Section,
   Select,
   Skeleton,
@@ -243,6 +245,7 @@ function ConsoleOrderAutomationPanel({
 
   // Increment 28.6 (A2): inline payment settlement state for unpaid orders with no invoice
   const [settleMode, setSettleMode] = useState<"paid_outside" | null>(null);
+  const [settleConfirm, setSettleConfirm] = useState<"invoice_customer" | "no_charge" | null>(null);
   const [settleMethod, setSettleMethod] = useState<
     "cash" | "check" | "bank_transfer" | "card_offline" | "other" | ""
   >("");
@@ -801,19 +804,25 @@ function ConsoleOrderAutomationPanel({
       return;
     }
     setSettling(true);
+    const idempotencyKey = createIdempotencyKey();
+    const payload = {
+      orderPublicId: orderId,
+      settlement,
+      ...(settlement === "paid_outside" && settleMethod
+        ? {
+            method: settleMethod,
+            ...(settleReference.trim() ? { reference: settleReference.trim() } : {}),
+          }
+        : {}),
+      idempotencyKey,
+    };
     try {
-      const idempotencyKey = `settle-${orderId}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      const res = await trpcClient.compliance.invoices.admin.settleOrderPayment.mutate({
-        orderPublicId: orderId,
-        settlement,
-        ...(settlement === "paid_outside" && settleMethod
-          ? {
-              method: settleMethod,
-              ...(settleReference.trim() ? { reference: settleReference.trim() } : {}),
-            }
-          : {}),
-        idempotencyKey,
-      });
+      const res = await stepUp.run(
+        () => trpcClient.compliance.invoices.admin.settleOrderPayment.mutate(payload),
+        {
+          reason: "Issuing an invoice or recording payment requires verifying your identity.",
+        },
+      );
       toast.show({
         tone: "success",
         title:
@@ -823,6 +832,7 @@ function ConsoleOrderAutomationPanel({
               ? `Order marked as no charge (${res.invoiceNumber})`
               : `Payment recorded (${res.invoiceNumber})`,
       });
+      setSettleConfirm(null);
       setSettleMode(null);
       setSettleMethod("");
       setSettleReference("");
@@ -831,6 +841,7 @@ function ConsoleOrderAutomationPanel({
         queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey() }),
       ]);
     } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
       setSettleError(errorMessage(err, "Could not update payment for this order."));
     } finally {
       setSettling(false);
@@ -1026,8 +1037,8 @@ function ConsoleOrderAutomationPanel({
                       <p>
                         This order is unpaid and has no invoice yet.
                         {paymentSettlement.canSettle
-                          ? " Choose how to handle payment below."
-                          : " An administrator can issue an invoice or record payment for this order."}
+                          ? " Choose how to handle payment below. Re-authentication is required."
+                          : " A team member with invoice permission can issue an invoice or record payment for this order."}
                       </p>
                       {settleError ? (
                         <p className="text-sm font-medium text-danger" role="alert">
@@ -1041,7 +1052,10 @@ function ConsoleOrderAutomationPanel({
                               size="sm"
                               variant="secondary"
                               disabled={settling}
-                              onClick={() => void runSettleOrderPayment("invoice_customer")}
+                              onClick={() => {
+                                setSettleError(undefined);
+                                setSettleConfirm("invoice_customer");
+                              }}
                             >
                               Invoice the customer
                             </Button>
@@ -1060,7 +1074,10 @@ function ConsoleOrderAutomationPanel({
                               size="sm"
                               variant="secondary"
                               disabled={settling}
-                              onClick={() => void runSettleOrderPayment("no_charge")}
+                              onClick={() => {
+                                setSettleError(undefined);
+                                setSettleConfirm("no_charge");
+                              }}
                             >
                               Mark as no charge
                             </Button>
@@ -1102,6 +1119,29 @@ function ConsoleOrderAutomationPanel({
                                   />
                                 </Field>
                               </div>
+                              <p className="text-xs text-muted">
+                                This issues an invoice for order{" "}
+                                <span className="font-medium text-ink">
+                                  {paymentSettlement.orderReference ?? orderId}
+                                </span>
+                                {typeof paymentSettlement.amountMinor === "number" && paymentSettlement.currency ? (
+                                  <>
+                                    {" "}
+                                    (
+                                    <Money
+                                      value={{
+                                        amountMinor: paymentSettlement.amountMinor,
+                                        currency: paymentSettlement.currency,
+                                      }}
+                                    />
+                                    )
+                                  </>
+                                ) : null}{" "}
+                                and records the payment so the order is marked paid. It does not send an
+                                invoice-issued notice to the customer. Recording payment may move the
+                                order past a payment phase or queue Phase I (P101) automatically when
+                                enabled. Re-authentication is required.
+                              </p>
                               <div className="flex flex-wrap items-center gap-2">
                                 <Button
                                   size="sm"
@@ -1773,6 +1813,82 @@ function ConsoleOrderAutomationPanel({
         </form>
       </Dialog>
 
+      {/* Increment 28.6 (C3): Confirmation dialogs for single-click payment settlement actions */}
+      <Dialog
+        open={settleConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && !settling) setSettleConfirm(null);
+        }}
+        title={
+          settleConfirm === "invoice_customer"
+            ? "Invoice the customer?"
+            : "Mark this order as no charge?"
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {settleConfirm === "invoice_customer" ? (
+            <p className="text-sm text-ink">
+              This creates and issues an invoice for order{" "}
+              <span className="font-medium">{paymentSettlement?.orderReference ?? orderId}</span>
+              {typeof paymentSettlement?.amountMinor === "number" && paymentSettlement.currency ? (
+                <>
+                  {" "}
+                  (
+                  <Money
+                    value={{
+                      amountMinor: paymentSettlement.amountMinor,
+                      currency: paymentSettlement.currency,
+                    }}
+                  />
+                  )
+                </>
+              ) : null}{" "}
+              and notifies the customer by e-mail and in-app notification so they can pay in the
+              portal. Re-authentication is required.
+            </p>
+          ) : (
+            <p className="text-sm text-ink">
+              This creates and issues an invoice for order{" "}
+              <span className="font-medium">{paymentSettlement?.orderReference ?? orderId}</span>
+              {typeof paymentSettlement?.amountMinor === "number" && paymentSettlement.currency ? (
+                <>
+                  {" "}
+                  (
+                  <Money
+                    value={{
+                      amountMinor: paymentSettlement.amountMinor,
+                      currency: paymentSettlement.currency,
+                    }}
+                  />
+                  )
+                </>
+              ) : null}{" "}
+              and records a full waiver so the order is marked paid. It does not send an
+              invoice-issued notice to the customer. Recording payment may move the order past a
+              payment phase or queue Phase I (P101) automatically when enabled. Re-authentication
+              is required.
+            </p>
+          )}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              variant="secondary"
+              onClick={() => setSettleConfirm(null)}
+              disabled={settling}
+            >
+              Cancel
+            </Button>
+            <Button
+              loading={settling}
+              onClick={() => {
+                if (settleConfirm) void runSettleOrderPayment(settleConfirm);
+              }}
+            >
+              {settleConfirm === "invoice_customer" ? "Issue invoice" : "Confirm no charge"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
       {/* Increment 28.6 (A4): Administrator step-up Start with override dialog */}
       <Dialog
         open={overridePhase !== null}
@@ -1784,7 +1900,7 @@ function ConsoleOrderAutomationPanel({
             ? `Start ${PHASE_LABELS[overridePhase]} with override`
             : "Start with override"
         }
-        description="Overrides an allowlisted prerequisite check for this run. The override, actor, timestamp, and encrypted reason are recorded."
+        description="Starts this phase even though the check below has not passed. Who started it, when, and your reason are recorded."
       >
         <form onSubmit={(e) => void onSubmitOverride(e)} className="flex flex-col gap-4">
           <Callout tone="warning" title="Overridden check">

@@ -105,6 +105,7 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const stepUp = useStepUp();
   const [, navigate] = useLocation();
   const { me } = useSession();
   const canManageInvoices = me?.user.role ? roleHasCapability(me.user.role, "invoices.manage") : false;
@@ -152,31 +153,38 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
     if (requiresPaymentChoice && paymentChoice === "paid_outside" && !paymentMethod) {
       return setError("Choose how the payment was received.");
     }
+    const payload = {
+      customerPublicId: customer.publicId,
+      projectName: projectName.trim(),
+      items,
+      note: note.trim() || undefined,
+      idempotencyKey,
+      ...(activePromo ? { promoCode: activePromo.code } : {}),
+      ...(requiresPaymentChoice && paymentChoice
+        ? {
+            paymentChoice,
+            ...(paymentChoice === "paid_outside" && paymentMethod
+              ? {
+                  paymentMethod,
+                  ...(paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
+                }
+              : {}),
+          }
+        : {}),
+    };
+    const needsStepUp = Boolean(requiresPaymentChoice && paymentChoice && paymentChoice !== "decide_later");
     try {
-      const order = await create.mutateAsync({
-        customerPublicId: customer.publicId,
-        projectName: projectName.trim(),
-        items,
-        note: note.trim() || undefined,
-        idempotencyKey,
-        ...(activePromo ? { promoCode: activePromo.code } : {}),
-        ...(requiresPaymentChoice && paymentChoice
-          ? {
-              paymentChoice,
-              ...(paymentChoice === "paid_outside" && paymentMethod
-                ? {
-                    paymentMethod,
-                    ...(paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
-                  }
-                : {}),
-            }
-          : {}),
-      });
+      const order = needsStepUp
+        ? await stepUp.run(() => create.mutateAsync(payload), {
+            reason: "Issuing an invoice or recording payment requires verifying your identity.",
+          })
+        : await create.mutateAsync(payload);
       await queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey() });
       toast.show({ tone: "success", title: "Order created" });
       onClose();
       navigate(`/admin/orders/${order.publicId}`);
     } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
       setError(errorMessage(err));
     }
   };
@@ -263,25 +271,25 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
                   value: "decide_later",
                   label: "Decide later (leave unpaid)",
                   description:
-                    "Leaves the order unpaid with no invoice. Phase I (P101) stays blocked until payment is confirmed or overridden.",
+                    "Leaves the order unpaid with no invoice and sends no invoice notice. Phase I (P101) stays blocked until payment is confirmed or overridden.",
                 },
                 {
                   value: "invoice_customer",
                   label: "Invoice the customer",
                   description:
-                    "Creates and issues an invoice now and notifies the customer so they can pay in the portal.",
+                    "Creates and issues an invoice now and notifies the customer by e-mail and in-app notification so they can pay in the portal. Requires re-authentication.",
                 },
                 {
                   value: "paid_outside",
                   label: "Payment received outside the portal",
                   description:
-                    "Issues an invoice and records the payment now. Recording a payment may queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase.",
+                    "Issues an invoice and records the payment now (does not send an invoice-issued notice to the customer). May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
                 },
                 {
                   value: "no_charge",
                   label: "Mark as no charge (waiver)",
                   description:
-                    "Issues an invoice and records a waiver now. Recording a payment may queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase.",
+                    "Issues an invoice and records a full waiver now so the order is marked paid (does not send an invoice-issued notice to the customer). May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
                 },
               ]}
             />

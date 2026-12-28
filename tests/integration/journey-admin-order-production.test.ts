@@ -11,7 +11,11 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { and, eq } from "drizzle-orm";
 import { auditEvents } from "../../server/modules/audit/schema.js";
+import { complianceInvoicePayments, complianceInvoices } from "../../server/modules/compliance/schema.js";
+import { INVOICE_DEFAULT_TAX_RATE_BPS } from "../../server/modules/compliance/settings.js";
+import { engagementNotifications } from "../../server/modules/engagement/schema.js";
 import { integrationProductionDispatches } from "../../server/modules/integrations/schema.js";
+import { mailOutbox } from "../../server/modules/jobs/schema.js";
 import { orders } from "../../server/modules/orders/schema.js";
 import {
   Browser,
@@ -475,5 +479,261 @@ describe("Increment 28.6 Item A — admin order payment choices, settlement, A3 
     );
     expect(preview.p101.validationErrors.map((e) => e.code)).not.toContain("PAYMENT_NOT_CONFIRMED");
     expect(preview.p101.eligible).toBe(true);
+  });
+
+  it("C4: invoice_customer queues invoice-issued notice and e-mail; paid_outside and no_charge suppress both and audit customer_notice", async () => {
+    Browser.ok(await stepUp(sys, admin.browser, admin.password, admin.secret));
+
+    const invoiced = Browser.ok(
+      await admin.browser.mutate<{ publicId: string }>("orders.admin.createForCustomer", {
+        customerPublicId,
+        projectName: "C4 Invoiced Order",
+        items: [{ productPublicId: pricedProductId, quantity: 1 }],
+        paymentChoice: "invoice_customer",
+        idempotencyKey: key("c4_invoiced"),
+      }),
+    );
+    const paidOutside = Browser.ok(
+      await admin.browser.mutate<{ publicId: string }>("orders.admin.createForCustomer", {
+        customerPublicId,
+        projectName: "C4 Paid Outside Order",
+        items: [{ productPublicId: pricedProductId, quantity: 1 }],
+        paymentChoice: "paid_outside",
+        paymentMethod: "check",
+        paymentReference: "CHK-C4",
+        idempotencyKey: key("c4_paid_outside"),
+      }),
+    );
+    const waived = Browser.ok(
+      await admin.browser.mutate<{ publicId: string }>("orders.admin.createForCustomer", {
+        customerPublicId,
+        projectName: "C4 No Charge Order",
+        items: [{ productPublicId: pricedProductId, quantity: 1 }],
+        paymentChoice: "no_charge",
+        idempotencyKey: key("c4_no_charge"),
+      }),
+    );
+
+    const lookupNoticeState = async (orderPublicId: string) => {
+      const [inv] = await sys.t.db
+        .select({ id: complianceInvoices.id, publicId: complianceInvoices.publicId, orderId: complianceInvoices.orderId })
+        .from(complianceInvoices)
+        .where(eq(complianceInvoices.orderPublicId, orderPublicId))
+        .limit(1);
+      expect(inv).toBeTruthy();
+
+      const mails = await sys.t.db
+        .select({ template: mailOutbox.template })
+        .from(mailOutbox)
+        .where(and(eq(mailOutbox.orderId, inv!.orderId), eq(mailOutbox.template, "compliance.invoice_issued")));
+
+      const notifs = await sys.t.db
+        .select({ kind: engagementNotifications.kind, link: engagementNotifications.link })
+        .from(engagementNotifications)
+        .where(
+          and(
+            eq(engagementNotifications.kind, "order.invoice_issued"),
+            eq(engagementNotifications.link, `/invoices/${inv!.publicId}`),
+          ),
+        );
+
+      const audits = await sys.t.db
+        .select({ eventName: auditEvents.eventName, attributes: auditEvents.attributes })
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.resourcePublicId, inv!.publicId),
+            eq(auditEvents.eventName, "invoice.issued"),
+          ),
+        );
+
+      return {
+        issuedMailCount: mails.length,
+        issuedNotifCount: notifs.length,
+        issuedAuditAttrs: (audits[0]?.attributes ?? {}) as Record<string, unknown>,
+      };
+    };
+
+    const invState = await lookupNoticeState(invoiced.publicId);
+    expect(invState.issuedMailCount).toBe(1);
+    expect(invState.issuedNotifCount).toBe(1);
+    expect(invState.issuedAuditAttrs.customer_notice).toBeUndefined();
+
+    const paidState = await lookupNoticeState(paidOutside.publicId);
+    expect(paidState.issuedMailCount).toBe(0);
+    expect(paidState.issuedNotifCount).toBe(0);
+    expect(paidState.issuedAuditAttrs.customer_notice).toBe("suppressed_settled");
+
+    const waiverState = await lookupNoticeState(waived.publicId);
+    expect(waiverState.issuedMailCount).toBe(0);
+    expect(waiverState.issuedNotifCount).toBe(0);
+    expect(waiverState.issuedAuditAttrs.customer_notice).toBe("suppressed_settled");
+  });
+
+  it("C5 + C6: settlement quotes default tax rate, refuses ORDER_TOTAL_MISMATCH, and audits invoice.settlement.refused", async () => {
+    Browser.ok(await stepUp(sys, admin.browser, admin.password, admin.secret));
+
+    // Configure non-zero default tax rate (8.25% = 825 bps)
+    await sys.container.services.settings.set(INVOICE_DEFAULT_TAX_RATE_BPS.key, 825);
+    try {
+      const unpaid = Browser.ok(
+        await admin.browser.mutate<{ publicId: string }>("orders.admin.createForCustomer", {
+          customerPublicId,
+          projectName: "C5 Taxed Settlement Order",
+          items: [{ productPublicId: pricedProductId, quantity: 1 }],
+          paymentChoice: "decide_later",
+          idempotencyKey: key("c5_taxed"),
+        }),
+      );
+
+      const settled = Browser.ok(
+        await admin.browser.mutate<{ invoicePublicId: string; paymentState: string }>(
+          "compliance.invoices.admin.settleOrderPayment",
+          {
+            orderPublicId: unpaid.publicId,
+            settlement: "paid_outside",
+            method: "bank_transfer",
+            reference: "WIRE-TAX-825",
+            idempotencyKey: key("c5_taxed_settle"),
+          },
+        ),
+      );
+      expect(settled.paymentState).toBe("paid");
+
+      const [inv] = await sys.t.db
+        .select({
+          id: complianceInvoices.id,
+          subtotalMinor: complianceInvoices.subtotalMinor,
+          taxMinor: complianceInvoices.taxMinor,
+          totalMinor: complianceInvoices.totalMinor,
+        })
+        .from(complianceInvoices)
+        .where(eq(complianceInvoices.publicId, settled.invoicePublicId))
+        .limit(1);
+      expect(inv?.subtotalMinor).toBe(25_000);
+      const expectedTax = Math.round((25_000 * 825) / 10_000);
+      expect(inv?.taxMinor).toBe(expectedTax);
+      expect(inv?.totalMinor).toBe(25_000 + expectedTax);
+
+      const [payment] = await sys.t.db
+        .select({ amountMinor: complianceInvoicePayments.amountMinor })
+        .from(complianceInvoicePayments)
+        .where(eq(complianceInvoicePayments.invoiceId, inv!.id))
+        .limit(1);
+      expect(payment?.amountMinor).toBe(25_000 + expectedTax);
+
+      // C6: settling an already-settled order refuses and records invoice.settlement.refused with reasonCode
+      const secondTry = await admin.browser.mutate("compliance.invoices.admin.settleOrderPayment", {
+        orderPublicId: unpaid.publicId,
+        settlement: "invoice_customer",
+        idempotencyKey: key("c6_already_settled"),
+      });
+      expect(secondTry.error).toBeTruthy();
+
+      const settledRefusals = await sys.t.db
+        .select({
+          eventName: auditEvents.eventName,
+          reasonCode: auditEvents.reasonCode,
+          attributes: auditEvents.attributes,
+        })
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.resourcePublicId, unpaid.publicId),
+            eq(auditEvents.eventName, "invoice.settlement.refused"),
+          ),
+        );
+      expect(
+        settledRefusals.some(
+          (r) =>
+            r.reasonCode === "ORDER_PAYMENT_ALREADY_SETTLED" &&
+            (r.attributes as Record<string, unknown>).reason_code === "ORDER_PAYMENT_ALREADY_SETTLED",
+        ),
+      ).toBe(true);
+
+      // C5 + C6: corrupted line-item / order total mismatch refuses with ORDER_TOTAL_MISMATCH, creates no invoice, and audits refusal
+      const mismatchOrder = Browser.ok(
+        await admin.browser.mutate<{ publicId: string }>("orders.admin.createForCustomer", {
+          customerPublicId,
+          projectName: "C5 Total Mismatch Order",
+          items: [{ productPublicId: pricedProductId, quantity: 1 }],
+          paymentChoice: "decide_later",
+          idempotencyKey: key("c5_mismatch"),
+        }),
+      );
+      await sys.t.db
+        .update(orders)
+        .set({ totalMinor: 12_345 })
+        .where(eq(orders.publicId, mismatchOrder.publicId));
+
+      const mismatchRes = await admin.browser.mutate("compliance.invoices.admin.settleOrderPayment", {
+        orderPublicId: mismatchOrder.publicId,
+        settlement: "invoice_customer",
+        idempotencyKey: key("c5_mismatch_settle"),
+      });
+      expect(mismatchRes.error).toBeTruthy();
+
+      const mismatchInvoices = await sys.t.db
+        .select({ id: complianceInvoices.id })
+        .from(complianceInvoices)
+        .where(eq(complianceInvoices.orderPublicId, mismatchOrder.publicId));
+      expect(mismatchInvoices).toHaveLength(0);
+
+      const mismatchAudits = await sys.t.db
+        .select({ eventName: auditEvents.eventName, reasonCode: auditEvents.reasonCode })
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.resourcePublicId, mismatchOrder.publicId),
+            eq(auditEvents.eventName, "invoice.settlement.refused"),
+          ),
+        );
+      expect(mismatchAudits.some((r) => r.reasonCode === "ORDER_TOTAL_MISMATCH")).toBe(true);
+    } finally {
+      await sys.container.services.settings.set(INVOICE_DEFAULT_TAX_RATE_BPS.key, 0);
+    }
+  });
+
+  it("C1: stale step-up returns STEP_UP_REQUIRED on both createForCustomer (non-decide_later) and settleOrderPayment and creates nothing", async () => {
+    // First create an unpaid order while step-up is fresh
+    Browser.ok(await stepUp(sys, admin.browser, admin.password, admin.secret));
+    const unpaid = Browser.ok(
+      await admin.browser.mutate<{ publicId: string }>("orders.admin.createForCustomer", {
+        customerPublicId,
+        projectName: "C1 Stale StepUp Target",
+        items: [{ productPublicId: pricedProductId, quantity: 1 }],
+        paymentChoice: "decide_later",
+        idempotencyKey: key("c1_target"),
+      }),
+    );
+
+    // Advance clock past STEP_UP_MAX_AGE_MS (10 minutes) while keeping the session alive
+    sys.clock.advance(11 * 60 * 1000);
+
+    const beforeOrders = await sys.t.db.select({ id: orders.id }).from(orders);
+    const beforeInvoices = await sys.t.db.select({ id: complianceInvoices.id }).from(complianceInvoices);
+
+    const createStale = await admin.browser.mutate("orders.admin.createForCustomer", {
+      customerPublicId,
+      projectName: "C1 Should Not Exist",
+      items: [{ productPublicId: pricedProductId, quantity: 1 }],
+      paymentChoice: "invoice_customer",
+      idempotencyKey: key("c1_stale_create"),
+    });
+    expect(createStale.error).toBeTruthy();
+    expect(JSON.stringify(createStale.error)).toContain("STEP_UP_REQUIRED");
+
+    const settleStale = await admin.browser.mutate("compliance.invoices.admin.settleOrderPayment", {
+      orderPublicId: unpaid.publicId,
+      settlement: "no_charge",
+      idempotencyKey: key("c1_stale_settle"),
+    });
+    expect(settleStale.error).toBeTruthy();
+    expect(JSON.stringify(settleStale.error)).toContain("STEP_UP_REQUIRED");
+
+    const afterOrders = await sys.t.db.select({ id: orders.id }).from(orders);
+    const afterInvoices = await sys.t.db.select({ id: complianceInvoices.id }).from(complianceInvoices);
+    expect(afterOrders).toHaveLength(beforeOrders.length);
+    expect(afterInvoices).toHaveLength(beforeInvoices.length);
   });
 });

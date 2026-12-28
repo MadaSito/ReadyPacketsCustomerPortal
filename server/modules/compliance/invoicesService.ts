@@ -1959,7 +1959,7 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
     tx: Tx,
     principal: SessionPrincipal,
     input: { invoicePublicId: string; dueAt?: Date | null | undefined },
-    opts?: { correlationId?: string },
+    opts?: { correlationId?: string; suppressCustomerNotice?: boolean },
   ): Promise<{ invoicePublicId: string; invoiceNumber: string; status: InvoiceStatus; issuedAt: Date }> {
     const now = deps.clock.now();
     const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
@@ -2060,45 +2060,48 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
           currency: inv.currency,
           total_minor: inv.totalMinor,
           status: derivedStatus,
+          ...(opts?.suppressCustomerNotice ? { customer_notice: "suppressed_settled" } : {}),
         },
       },
       tx,
     );
 
-    const engagementSvc = (deps.services as Partial<typeof deps.services>).engagement;
-    if (engagementSvc && typeof engagementSvc.notify === "function") {
-      await engagementSvc.notify(
+    if (!opts?.suppressCustomerNotice) {
+      const engagementSvc = (deps.services as Partial<typeof deps.services>).engagement;
+      if (engagementSvc && typeof engagementSvc.notify === "function") {
+        await engagementSvc.notify(
+          {
+            userId: orderView.ownerUserId,
+            kind: "order.invoice_issued",
+            title: `Invoice ${invoiceNumber} issued`,
+            body: `A new invoice for order ${orderView.reference} is available to review.`,
+            link: `/invoices/${inv.publicId}`,
+            idempotencyKey: `invoice-issued:${inv.publicId}`,
+            skipEmail: true,
+          },
+          tx,
+        );
+      }
+
+      const issueOrderMeta = await resolveOrderMetaMap(tx, [orderView.id]);
+      const issueProjectName = issueOrderMeta.get(orderView.id)?.projectName ?? null;
+
+      await deps.mailer.enqueue(
         {
-          userId: orderView.ownerUserId,
-          kind: "order.invoice_issued",
-          title: `Invoice ${invoiceNumber} issued`,
-          body: `A new invoice for order ${orderView.reference} is available to review.`,
-          link: `/invoices/${inv.publicId}`,
-          idempotencyKey: `invoice-issued:${inv.publicId}`,
-          skipEmail: true,
+          template: "compliance.invoice_issued",
+          to: { userId: orderView.ownerUserId },
+          orderId: orderView.id,
+          vars: {
+            invoiceNumber,
+            orderReference: orderView.reference,
+            ...(issueProjectName ? { projectName: issueProjectName } : {}),
+            portalPath: `/invoices/${inv.publicId}`,
+          },
+          idempotencyKey: `mail:invoice-issued:${inv.publicId}`,
         },
         tx,
       );
     }
-
-    const issueOrderMeta = await resolveOrderMetaMap(tx, [orderView.id]);
-    const issueProjectName = issueOrderMeta.get(orderView.id)?.projectName ?? null;
-
-    await deps.mailer.enqueue(
-      {
-        template: "compliance.invoice_issued",
-        to: { userId: orderView.ownerUserId },
-        orderId: orderView.id,
-        vars: {
-          invoiceNumber,
-          orderReference: orderView.reference,
-          ...(issueProjectName ? { projectName: issueProjectName } : {}),
-          portalPath: `/invoices/${inv.publicId}`,
-        },
-        idempotencyKey: `mail:invoice-issued:${inv.publicId}`,
-      },
-      tx,
-    );
 
     return {
       invoicePublicId: inv.publicId,
@@ -2269,228 +2272,228 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       throw conflict("IMPORTED_INVOICE_READ_ONLY", "Imported invoices are historical and cannot accept new payments.");
     }
 
-      const ordersSvc = requireOrdersService();
-      const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, invRef.orderPublicId, {
-        kind: "invoice",
-        tx,
-        forUpdate: true,
-      });
+    const ordersSvc = requireOrdersService();
+    const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, invRef.orderPublicId, {
+      kind: "invoice",
+      tx,
+      forUpdate: true,
+    });
 
-      const [inv] = await tx
-        .select()
-        .from(complianceInvoices)
-        .where(eq(complianceInvoices.id, invRef.id))
-        .for("update")
-        .limit(1);
-      if (!inv) throw notFound("INVOICE_NOT_FOUND");
+    const [inv] = await tx
+      .select()
+      .from(complianceInvoices)
+      .where(eq(complianceInvoices.id, invRef.id))
+      .for("update")
+      .limit(1);
+    if (!inv) throw notFound("INVOICE_NOT_FOUND");
 
-      const [existingIdem] = await tx
-        .select()
-        .from(complianceInvoicePayments)
-        .where(
-          and(
-            eq(complianceInvoicePayments.invoiceId, inv.id),
-            eq(complianceInvoicePayments.idempotencyKey, input.idempotencyKey),
-          ),
-        )
-        .for("update")
-        .limit(1);
+    const [existingIdem] = await tx
+      .select()
+      .from(complianceInvoicePayments)
+      .where(
+        and(
+          eq(complianceInvoicePayments.invoiceId, inv.id),
+          eq(complianceInvoicePayments.idempotencyKey, input.idempotencyKey),
+        ),
+      )
+      .for("update")
+      .limit(1);
 
-      if (existingIdem) {
-        const receiptRes = receiptsSvc
-          ? await receiptsSvc.issueReceiptForPaymentInTx(tx, {
-              invoiceId: inv.id,
-              paymentId: existingIdem.id,
-              settlementKind: existingIdem.method === "waiver" ? "waived_small_total" : "manual_payment",
-            })
-          : null;
-        const sumsMap = await computeLedgerSums(tx, [inv.id], { currentRead: true });
-        const sums = sumsMap.get(inv.id) ?? EMPTY_LEDGER_SUMS;
-        const status = deriveInvoiceStatus({
-          issuedAt: inv.issuedAt,
-          voidedAt: inv.voidedAt,
-          totalMinor: inv.totalMinor,
-          grossPaidMinor: sums.settledGrossMinor,
-          refundedMinor: sums.refundedMinor,
-        });
-        const netSettled = Math.max(0, sums.settledGrossMinor - sums.refundedMinor);
-        return {
-          paymentPublicId: existingIdem.publicId,
-          receiptPublicId: receiptRes?.receiptPublicId ?? null,
-          invoiceStatus: status,
-          balanceDueMinor: Math.max(0, inv.totalMinor - netSettled),
-          duplicate: true,
-        };
-      }
-
-      if (inv.voidedAt !== null) {
-        throw conflict("INVOICE_VOIDED", "Cannot record a payment against a voided invoice.");
-      }
-      if (inv.issuedAt === null) {
-        throw conflict("INVOICE_NOT_ISSUED", "Issue the invoice before recording a payment.");
-      }
-      if (currency !== inv.currency) {
-        throw validation("CURRENCY_MISMATCH", `Payment currency (${currency}) must match invoice currency (${inv.currency}).`);
-      }
-
-      const sumsMap = await computeLedgerSums(tx, [inv.id], { currentRead: true });
-      const sums = sumsMap.get(inv.id) ?? EMPTY_LEDGER_SUMS;
-      const currentNetSettled = sums.settledGrossMinor - sums.refundedMinor;
-      const remainingBalance = inv.totalMinor - currentNetSettled;
-      if (input.amountMinor > remainingBalance) {
-        throw validation(
-          "PAYMENT_EXCEEDS_BALANCE_DUE",
-          "Payment amount cannot exceed the remaining balance due on this invoice.",
-          { remainingBalanceMinor: Math.max(0, remainingBalance) },
-        );
-      }
-
-      const paymentPublicId = ulid(now.getTime());
-      const notesEnc = input.notes?.trim()
-        ? deps.crypto.encrypt(input.notes.trim(), `compliance_invoice_payments.notes:${paymentPublicId}`)
-        : null;
-
-      const [insPmt] = await tx.insert(complianceInvoicePayments).values({
-        publicId: paymentPublicId,
-        invoiceId: inv.id,
-        method: input.method,
-        status: "succeeded",
-        amountMinor: input.amountMinor,
-        waivedMinor: input.method === "waiver" ? input.amountMinor : 0,
-        currency,
-        reference: input.reference,
-        notesEnc,
-        receivedAt,
-        recordedByUserId: liveActor.userId,
-        idempotencyKey: input.idempotencyKey,
-        origin: "portal",
-        createdAt: now,
-      });
-
-      const nextSettledGross = sums.settledGrossMinor + input.amountMinor;
-      const nextStatus = deriveInvoiceStatus({
-        issuedAt: inv.issuedAt,
-        voidedAt: inv.voidedAt,
-        totalMinor: inv.totalMinor,
-        grossPaidMinor: nextSettledGross,
-        refundedMinor: sums.refundedMinor,
-      });
-      const nextBalance = Math.max(0, inv.totalMinor - (nextSettledGross - sums.refundedMinor));
-
-      if (nextStatus !== inv.status) {
-        await tx
-          .update(complianceInvoices)
-          .set({
-            status: nextStatus,
-            version: inv.version + 1,
-            updatedAt: now,
-          })
-          .where(eq(complianceInvoices.id, inv.id));
-      }
-
+    if (existingIdem) {
       const receiptRes = receiptsSvc
         ? await receiptsSvc.issueReceiptForPaymentInTx(tx, {
             invoiceId: inv.id,
-            paymentId: insPmt.insertId,
-            settlementKind: input.method === "waiver" ? "waived_small_total" : "manual_payment",
+            paymentId: existingIdem.id,
+            settlementKind: existingIdem.method === "waiver" ? "waived_small_total" : "manual_payment",
           })
         : null;
+      const sumsMap = await computeLedgerSums(tx, [inv.id], { currentRead: true });
+      const sums = sumsMap.get(inv.id) ?? EMPTY_LEDGER_SUMS;
+      const status = deriveInvoiceStatus({
+        issuedAt: inv.issuedAt,
+        voidedAt: inv.voidedAt,
+        totalMinor: inv.totalMinor,
+        grossPaidMinor: sums.settledGrossMinor,
+        refundedMinor: sums.refundedMinor,
+      });
+      const netSettled = Math.max(0, sums.settledGrossMinor - sums.refundedMinor);
+      return {
+        paymentPublicId: existingIdem.publicId,
+        receiptPublicId: receiptRes?.receiptPublicId ?? null,
+        invoiceStatus: status,
+        balanceDueMinor: Math.max(0, inv.totalMinor - netSettled),
+        duplicate: true,
+      };
+    }
 
-      await deps.audit.record(
-        {
-          category: "business",
-          eventName: "invoice.payment.recorded",
-          action: "create",
-          outcome: "completed",
-          actor: { userId: liveActor.userId, role: liveActor.role },
-          ...(opts?.correlationId ? { correlationId: opts.correlationId } : {}),
-          resource: { type: "invoice_payment", publicId: paymentPublicId },
-          orderPublicId: orderView.publicId,
-          attributes: {
-            invoice_public_id: inv.publicId,
-            order_public_id: orderView.publicId,
-            method: input.method,
-            amount_minor: input.amountMinor,
-            currency,
-            derived_invoice_status: nextStatus,
-            payment_state: nextStatus === "paid" ? "paid" : "unpaid",
-          },
-        },
-        tx,
+    if (inv.voidedAt !== null) {
+      throw conflict("INVOICE_VOIDED", "Cannot record a payment against a voided invoice.");
+    }
+    if (inv.issuedAt === null) {
+      throw conflict("INVOICE_NOT_ISSUED", "Issue the invoice before recording a payment.");
+    }
+    if (currency !== inv.currency) {
+      throw validation("CURRENCY_MISMATCH", `Payment currency (${currency}) must match invoice currency (${inv.currency}).`);
+    }
+
+    const sumsMap = await computeLedgerSums(tx, [inv.id], { currentRead: true });
+    const sums = sumsMap.get(inv.id) ?? EMPTY_LEDGER_SUMS;
+    const currentNetSettled = sums.settledGrossMinor - sums.refundedMinor;
+    const remainingBalance = inv.totalMinor - currentNetSettled;
+    if (input.amountMinor > remainingBalance) {
+      throw validation(
+        "PAYMENT_EXCEEDS_BALANCE_DUE",
+        "Payment amount cannot exceed the remaining balance due on this invoice.",
+        { remainingBalanceMinor: Math.max(0, remainingBalance) },
       );
+    }
 
-      if (nextStatus === "paid" && inv.status !== "paid" && input.method === "waiver") {
-        await syncOrderAndCartOnPaidInTx(tx, {
-          orderPublicId: orderView.publicId,
-          invoicePublicId: inv.publicId,
-          paidAt: receivedAt,
-          method: "manual",
-          amountMinor: 0,
+    const paymentPublicId = ulid(now.getTime());
+    const notesEnc = input.notes?.trim()
+      ? deps.crypto.encrypt(input.notes.trim(), `compliance_invoice_payments.notes:${paymentPublicId}`)
+      : null;
+
+    const [insPmt] = await tx.insert(complianceInvoicePayments).values({
+      publicId: paymentPublicId,
+      invoiceId: inv.id,
+      method: input.method,
+      status: "succeeded",
+      amountMinor: input.amountMinor,
+      waivedMinor: input.method === "waiver" ? input.amountMinor : 0,
+      currency,
+      reference: input.reference,
+      notesEnc,
+      receivedAt,
+      recordedByUserId: liveActor.userId,
+      idempotencyKey: input.idempotencyKey,
+      origin: "portal",
+      createdAt: now,
+    });
+
+    const nextSettledGross = sums.settledGrossMinor + input.amountMinor;
+    const nextStatus = deriveInvoiceStatus({
+      issuedAt: inv.issuedAt,
+      voidedAt: inv.voidedAt,
+      totalMinor: inv.totalMinor,
+      grossPaidMinor: nextSettledGross,
+      refundedMinor: sums.refundedMinor,
+    });
+    const nextBalance = Math.max(0, inv.totalMinor - (nextSettledGross - sums.refundedMinor));
+
+    if (nextStatus !== inv.status) {
+      await tx
+        .update(complianceInvoices)
+        .set({
+          status: nextStatus,
+          version: inv.version + 1,
+          updatedAt: now,
+        })
+        .where(eq(complianceInvoices.id, inv.id));
+    }
+
+    const receiptRes = receiptsSvc
+      ? await receiptsSvc.issueReceiptForPaymentInTx(tx, {
+          invoiceId: inv.id,
+          paymentId: insPmt.insertId,
+          settlementKind: input.method === "waiver" ? "waived_small_total" : "manual_payment",
+        })
+      : null;
+
+    await deps.audit.record(
+      {
+        category: "business",
+        eventName: "invoice.payment.recorded",
+        action: "create",
+        outcome: "completed",
+        actor: { userId: liveActor.userId, role: liveActor.role },
+        ...(opts?.correlationId ? { correlationId: opts.correlationId } : {}),
+        resource: { type: "invoice_payment", publicId: paymentPublicId },
+        orderPublicId: orderView.publicId,
+        attributes: {
+          invoice_public_id: inv.publicId,
+          order_public_id: orderView.publicId,
+          method: input.method,
+          amount_minor: input.amountMinor,
           currency,
-        });
-      }
+          derived_invoice_status: nextStatus,
+          payment_state: nextStatus === "paid" ? "paid" : "unpaid",
+        },
+      },
+      tx,
+    );
 
-      if (nextStatus === "paid" && inv.status !== "paid" && input.method !== "waiver") {
-        const engagementSvc = (deps.services as Partial<typeof deps.services>).engagement;
-        if (engagementSvc && typeof engagementSvc.notify === "function") {
-          await engagementSvc.notify(
-            {
-              userId: orderView.ownerUserId,
-              kind: "order.invoice_paid",
-              title: `Payment recorded for ${inv.invoiceNumber ?? "invoice"}`,
-              body: `Your invoice for order ${orderView.reference} is now paid in full.`,
-              link: `/invoices/${inv.publicId}`,
-              idempotencyKey: `invoice-paid:${inv.publicId}:${paymentPublicId}`,
-              skipEmail: true,
-            },
-            tx,
-          );
-        }
-        const paidOrderMeta = await resolveOrderMetaMap(tx, [orderView.id]);
-        const paidProjectName = paidOrderMeta.get(orderView.id)?.projectName ?? null;
-        await deps.mailer.enqueue(
+    if (nextStatus === "paid" && inv.status !== "paid" && input.method === "waiver") {
+      await syncOrderAndCartOnPaidInTx(tx, {
+        orderPublicId: orderView.publicId,
+        invoicePublicId: inv.publicId,
+        paidAt: receivedAt,
+        method: "manual",
+        amountMinor: 0,
+        currency,
+      });
+    }
+
+    if (nextStatus === "paid" && inv.status !== "paid" && input.method !== "waiver") {
+      const engagementSvc = (deps.services as Partial<typeof deps.services>).engagement;
+      if (engagementSvc && typeof engagementSvc.notify === "function") {
+        await engagementSvc.notify(
           {
-            template: "compliance.invoice_paid",
-            to: { userId: orderView.ownerUserId },
-            orderId: orderView.id,
-            vars: {
-              invoiceNumber: inv.invoiceNumber ?? inv.publicId,
-              orderReference: orderView.reference,
-              ...(paidProjectName ? { projectName: paidProjectName } : {}),
-              portalPath: `/invoices/${inv.publicId}`,
-            },
-            idempotencyKey: `mail:invoice-paid:${inv.publicId}:${paymentPublicId}`,
+            userId: orderView.ownerUserId,
+            kind: "order.invoice_paid",
+            title: `Payment recorded for ${inv.invoiceNumber ?? "invoice"}`,
+            body: `Your invoice for order ${orderView.reference} is now paid in full.`,
+            link: `/invoices/${inv.publicId}`,
+            idempotencyKey: `invoice-paid:${inv.publicId}:${paymentPublicId}`,
+            skipEmail: true,
           },
           tx,
         );
-        await dispatchInvoicePaidInTx(tx, {
-          invoiceId: inv.id,
-          invoicePublicId: inv.publicId,
-          invoiceNumber: inv.invoiceNumber,
-          orderId: orderView.id,
-          orderPublicId: orderView.publicId,
-          orderReference: orderView.reference,
-          ownerUserId: orderView.ownerUserId,
-          subtotalMinor: inv.subtotalMinor,
-          discountMinor: inv.discountMinor,
-          taxMinor: inv.taxMinor,
-          totalMinor: inv.totalMinor,
-          netPaidMinor: sums.grossPaidMinor + input.amountMinor - sums.refundedMinor,
-          currency,
-          paymentPublicId,
-          method: input.method,
-          provider: null,
-          paidAt: receivedAt,
-        });
       }
-
-      return {
+      const paidOrderMeta = await resolveOrderMetaMap(tx, [orderView.id]);
+      const paidProjectName = paidOrderMeta.get(orderView.id)?.projectName ?? null;
+      await deps.mailer.enqueue(
+        {
+          template: "compliance.invoice_paid",
+          to: { userId: orderView.ownerUserId },
+          orderId: orderView.id,
+          vars: {
+            invoiceNumber: inv.invoiceNumber ?? inv.publicId,
+            orderReference: orderView.reference,
+            ...(paidProjectName ? { projectName: paidProjectName } : {}),
+            portalPath: `/invoices/${inv.publicId}`,
+          },
+          idempotencyKey: `mail:invoice-paid:${inv.publicId}:${paymentPublicId}`,
+        },
+        tx,
+      );
+      await dispatchInvoicePaidInTx(tx, {
+        invoiceId: inv.id,
+        invoicePublicId: inv.publicId,
+        invoiceNumber: inv.invoiceNumber,
+        orderId: orderView.id,
+        orderPublicId: orderView.publicId,
+        orderReference: orderView.reference,
+        ownerUserId: orderView.ownerUserId,
+        subtotalMinor: inv.subtotalMinor,
+        discountMinor: inv.discountMinor,
+        taxMinor: inv.taxMinor,
+        totalMinor: inv.totalMinor,
+        netPaidMinor: sums.grossPaidMinor + input.amountMinor - sums.refundedMinor,
+        currency,
         paymentPublicId,
-        receiptPublicId: receiptRes?.receiptPublicId ?? null,
-        invoiceStatus: nextStatus,
-        balanceDueMinor: nextBalance,
-        duplicate: false,
-      };
+        method: input.method,
+        provider: null,
+        paidAt: receivedAt,
+      });
+    }
+
+    return {
+      paymentPublicId,
+      receiptPublicId: receiptRes?.receiptPublicId ?? null,
+      invoiceStatus: nextStatus,
+      balanceDueMinor: nextBalance,
+      duplicate: false,
+    };
   }
 
   async function adminRecordManualPayment(
@@ -2633,6 +2636,20 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       throw conflict("ORDER_HAS_NO_LINE_ITEMS", "This order has no billable line items.");
     }
 
+    const subtotalMinor = items.reduce((sum, item) => sum + item.quantity * item.unitPriceMinor, 0);
+    const subtotalAfterDiscountMinor = subtotalMinor - orderRow.discountMinor;
+    if (subtotalAfterDiscountMinor !== orderRow.totalMinor) {
+      throw conflict("ORDER_TOTAL_MISMATCH", "Order line items do not match the order total.");
+    }
+
+    const { taxMinor } = await quoteTaxMinor(
+      {
+        subtotalAfterDiscountMinor,
+        currency: orderRow.currency,
+      },
+      tx,
+    );
+
     const draft = await adminCreateDraftInTx(
       tx,
       livePrincipal,
@@ -2645,7 +2662,7 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
           unitAmountMinor: item.unitPriceMinor,
         })),
         discountMinor: orderRow.discountMinor,
-        taxMinor: 0,
+        taxMinor,
       },
       { correlationId },
     );
@@ -2654,7 +2671,10 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       tx,
       livePrincipal,
       { invoicePublicId: draft.invoicePublicId },
-      { correlationId },
+      {
+        correlationId,
+        suppressCustomerNotice: input.settlement !== "invoice_customer",
+      },
     );
 
     if (input.settlement === "invoice_customer") {
@@ -2720,8 +2740,40 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       idempotencyKey: string;
     },
   ) {
-    return runComplianceTx(deps, principal, { type: "order", publicId: input.orderPublicId }, (tx) =>
-      settleOrderPaymentInTx(tx, principal, input),
+    const SETTLEMENT_REFUSAL_REASONS = new Set([
+      "ORDER_ALREADY_HAS_INVOICE",
+      "ORDER_PAYMENT_ALREADY_SETTLED",
+      "ORDER_NO_BALANCE",
+      "ORDER_CANCELLED",
+      "ORDER_HAS_NO_LINE_ITEMS",
+      "ORDER_TOTAL_MISMATCH",
+      "ORDER_LOCKED",
+      "PAYMENT_METHOD_REQUIRED",
+    ]);
+
+    return runComplianceTx(
+      deps,
+      principal,
+      { type: "order", publicId: input.orderPublicId },
+      (tx) => settleOrderPaymentInTx(tx, principal, input),
+      {
+        onRefusalAfterRollback: async (err) => {
+          if (SETTLEMENT_REFUSAL_REASONS.has(err.reasonCode)) {
+            await deps.audit.record({
+              category: "business",
+              eventName: "invoice.settlement.refused",
+              action: "refuse",
+              outcome: "refused",
+              reasonCode: err.reasonCode,
+              actor: { userId: principal.userId, role: principal.role },
+              resource: { type: "order", publicId: input.orderPublicId },
+              attributes: {
+                reason_code: err.reasonCode,
+              },
+            });
+          }
+        },
+      },
     );
   }
 
