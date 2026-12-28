@@ -30,6 +30,7 @@ import {
   publicIdSchema,
   recordManualPaymentSchema,
   recordRefundSchema,
+  settleOrderPaymentSchema,
   saveQuestionnaireDraftSchema,
   slugSchema,
   updateInvoiceDraftSchema,
@@ -519,6 +520,13 @@ export const complianceRouter = router({
         .input(recordManualPaymentSchema)
         .mutation(async ({ ctx, input }) => {
           return ctx.services.compliance.invoices.admin.recordManualPayment(ctx.session, input);
+        }),
+
+      settleOrderPayment: invoicesManageProc
+        .meta({ rateLimit: "form_submission" })
+        .input(settleOrderPaymentSchema)
+        .mutation(async ({ ctx, input }) => {
+          return ctx.services.compliance.invoices.admin.settleOrderPayment(ctx.session, input);
         }),
 
       recordRefund: paymentsRefundProc

@@ -1173,6 +1173,24 @@ export default function ProductionPipelinePage() {
                           </span>
                         </div>
                       ) : null}
+                      {row.override ? (
+                        <div className="flex min-w-0 flex-col gap-0.5 pt-0.5">
+                          <div>
+                            <Badge tone="warning">Started with override</Badge>
+                          </div>
+                          <div className="text-xs wrap-anywhere text-muted">
+                            {row.override.checks.map((c) => c.label).join(", ")}
+                            {row.override.overriddenByName ? ` · ${row.override.overriddenByName}` : ""}
+                            {" · "}
+                            <DateTime value={row.override.overriddenAt} />
+                          </div>
+                          {row.override.reason ? (
+                            <div className="text-xs wrap-anywhere text-muted">
+                              Reason: {row.override.reason}
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
                       {row.triggerSource ? (
                         <div className="text-xs wrap-anywhere text-muted">
                           {formatTriggerSource(row.triggerSource)}

@@ -7,11 +7,12 @@ import type { DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
 import { readSetting, writeSetting } from "../platform/index.js";
 import { users } from "../identity/schema.js";
 import { isLiveUserRow } from "../identity/live.js";
-import { orders } from "../orders/schema.js";
+import { orderLineItems, orders } from "../orders/schema.js";
 import { liveOrderIdPredicate } from "../orders/trashGate.js";
 import { sanitizeCardBrand, sanitizeCardLast4 } from "../payments/settings.js";
 import { assertLiveActorInTx, denyComplianceAuthz, runComplianceTx } from "./actorAuth.js";
 import {
+  type AdminOrderSettlementChoice,
   computeInvoiceTotals,
   decodeIdCursor,
   deriveInvoicePaymentState,
@@ -21,6 +22,7 @@ import {
   formatInvoiceNumber,
   type InvoicePaymentState,
   type OrderHeaderPaymentState,
+  type OutsidePaymentMethod,
 } from "./domain.js";
 import { renderInvoicePdf } from "./invoicePdf.js";
 import type { ReceiptsService } from "./receiptsService.js";
@@ -1733,6 +1735,97 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
     };
   }
 
+  async function adminCreateDraftInTx(
+    tx: Tx,
+    principal: SessionPrincipal,
+    input: {
+      orderPublicId: string;
+      currency: string;
+      lines: readonly { description: string; quantity: number; unitAmountMinor: number }[];
+      discountMinor: number;
+      taxMinor: number;
+      dueAt?: Date | null | undefined;
+      memo?: string | null | undefined;
+    },
+    opts?: { correlationId?: string },
+  ): Promise<{ invoicePublicId: string; totalMinor: number; currency: string }> {
+    const computed = computeInvoiceTotals({
+      lines: input.lines,
+      discountMinor: input.discountMinor,
+      taxMinor: input.taxMinor,
+    });
+    const now = deps.clock.now();
+    const currency = input.currency.toUpperCase();
+
+    const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
+    const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
+    const ordersSvc = requireOrdersService();
+    const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, input.orderPublicId, {
+      kind: "invoice",
+      tx,
+      forUpdate: true,
+    });
+    if (await isOrderCancelledInTx(orderView.workflowVersionId, orderView.statusKey, tx)) {
+      throw conflict("ORDER_CANCELLED", "Cannot create an invoice for a cancelled order.");
+    }
+
+    const invoicePublicId = ulid(now.getTime());
+    const [ins] = await tx.insert(complianceInvoices).values({
+      publicId: invoicePublicId,
+      orderId: orderView.id,
+      orderPublicId: orderView.publicId,
+      status: "draft",
+      currency,
+      subtotalMinor: computed.subtotalMinor,
+      discountMinor: computed.discountMinor,
+      taxMinor: computed.taxMinor,
+      totalMinor: computed.totalMinor,
+      dueAt: input.dueAt ?? null,
+      memo: input.memo ?? null,
+      origin: "portal",
+      version: 1,
+      createdByUserId: liveActor.userId,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await tx.insert(complianceInvoiceLines).values(
+      computed.lines.map((line) => ({
+        publicId: ulid(now.getTime()),
+        invoiceId: ins.insertId,
+        position: line.position,
+        description: line.description,
+        quantity: line.quantity,
+        unitAmountMinor: line.unitAmountMinor,
+        lineTotalMinor: line.lineTotalMinor,
+      })),
+    );
+
+    await deps.audit.record(
+      {
+        category: "business",
+        eventName: "invoice.created",
+        action: "create",
+        outcome: "completed",
+        actor: { userId: liveActor.userId, role: liveActor.role },
+        ...(opts?.correlationId ? { correlationId: opts.correlationId } : {}),
+        resource: { type: "invoice", publicId: invoicePublicId },
+        attributes: {
+          order_public_id: orderView.publicId,
+          currency,
+          subtotal_minor: computed.subtotalMinor,
+          discount_minor: computed.discountMinor,
+          tax_minor: computed.taxMinor,
+          total_minor: computed.totalMinor,
+        },
+        safeCounts: { line_items: computed.lines.length },
+      },
+      tx,
+    );
+
+    return { invoicePublicId, totalMinor: computed.totalMinor, currency };
+  }
+
   async function adminCreateDraft(
     principal: SessionPrincipal,
     input: {
@@ -1745,82 +1838,9 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       memo?: string | null | undefined;
     },
   ): Promise<{ invoicePublicId: string; totalMinor: number; currency: string }> {
-    const computed = computeInvoiceTotals({
-      lines: input.lines,
-      discountMinor: input.discountMinor,
-      taxMinor: input.taxMinor,
-    });
-    const now = deps.clock.now();
-    const currency = input.currency.toUpperCase();
-
-    return runComplianceTx(deps, principal, { type: "invoice" }, async (tx) => {
-      const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
-      const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
-      const ordersSvc = requireOrdersService();
-      const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, input.orderPublicId, {
-        kind: "invoice",
-        tx,
-        forUpdate: true,
-      });
-      if (await isOrderCancelledInTx(orderView.workflowVersionId, orderView.statusKey, tx)) {
-        throw conflict("ORDER_CANCELLED", "Cannot create an invoice for a cancelled order.");
-      }
-
-      const invoicePublicId = ulid(now.getTime());
-      const [ins] = await tx.insert(complianceInvoices).values({
-        publicId: invoicePublicId,
-        orderId: orderView.id,
-        orderPublicId: orderView.publicId,
-        status: "draft",
-        currency,
-        subtotalMinor: computed.subtotalMinor,
-        discountMinor: computed.discountMinor,
-        taxMinor: computed.taxMinor,
-        totalMinor: computed.totalMinor,
-        dueAt: input.dueAt ?? null,
-        memo: input.memo ?? null,
-        origin: "portal",
-        version: 1,
-        createdByUserId: liveActor.userId,
-        createdAt: now,
-        updatedAt: now,
-      });
-
-      await tx.insert(complianceInvoiceLines).values(
-        computed.lines.map((line) => ({
-          publicId: ulid(now.getTime()),
-          invoiceId: ins.insertId,
-          position: line.position,
-          description: line.description,
-          quantity: line.quantity,
-          unitAmountMinor: line.unitAmountMinor,
-          lineTotalMinor: line.lineTotalMinor,
-        })),
-      );
-
-      await deps.audit.record(
-        {
-          category: "business",
-          eventName: "invoice.created",
-          action: "create",
-          outcome: "completed",
-          actor: { userId: liveActor.userId, role: liveActor.role },
-          resource: { type: "invoice", publicId: invoicePublicId },
-          attributes: {
-            order_public_id: orderView.publicId,
-            currency,
-            subtotal_minor: computed.subtotalMinor,
-            discount_minor: computed.discountMinor,
-            tax_minor: computed.taxMinor,
-            total_minor: computed.totalMinor,
-          },
-          safeCounts: { line_items: computed.lines.length },
-        },
-        tx,
-      );
-
-      return { invoicePublicId, totalMinor: computed.totalMinor, currency };
-    });
+    return runComplianceTx(deps, principal, { type: "invoice" }, (tx) =>
+      adminCreateDraftInTx(tx, principal, input),
+    );
   }
 
   async function adminUpdateDraft(
@@ -1935,157 +1955,166 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
     });
   }
 
+  async function adminIssueInTx(
+    tx: Tx,
+    principal: SessionPrincipal,
+    input: { invoicePublicId: string; dueAt?: Date | null | undefined },
+    opts?: { correlationId?: string },
+  ): Promise<{ invoicePublicId: string; invoiceNumber: string; status: InvoiceStatus; issuedAt: Date }> {
+    const now = deps.clock.now();
+    const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
+    const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
+
+    const [invRef] = await tx
+      .select({
+        id: complianceInvoices.id,
+        orderPublicId: complianceInvoices.orderPublicId,
+        origin: complianceInvoices.origin,
+      })
+      .from(complianceInvoices)
+      .where(eq(complianceInvoices.publicId, input.invoicePublicId))
+      .limit(1);
+    if (!invRef) throw notFound("INVOICE_NOT_FOUND");
+    if (invRef.origin !== "portal") {
+      throw conflict("IMPORTED_INVOICE_READ_ONLY", "Imported invoices cannot be issued.");
+    }
+
+    const ordersSvc = requireOrdersService();
+    const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, invRef.orderPublicId, {
+      kind: "invoice",
+      tx,
+      forUpdate: true,
+    });
+    if (await isOrderCancelledInTx(orderView.workflowVersionId, orderView.statusKey, tx)) {
+      throw conflict("ORDER_CANCELLED", "Cannot issue an invoice for a cancelled order.");
+    }
+
+    const [inv] = await tx
+      .select()
+      .from(complianceInvoices)
+      .where(eq(complianceInvoices.id, invRef.id))
+      .for("update")
+      .limit(1);
+    if (!inv) throw notFound("INVOICE_NOT_FOUND");
+
+    if (inv.voidedAt !== null) {
+      throw conflict("INVOICE_VOIDED", "Voided invoices cannot be issued.");
+    }
+    if (inv.issuedAt !== null) {
+      throw conflict("INVOICE_ALREADY_ISSUED", "This invoice has already been issued.");
+    }
+
+    // Pass tx to all settings reads so we never open a second pool connection inside tx!
+    const [prefix, issuerName, issuerAddress, issuerContact, buyerSnapshot] = await Promise.all([
+      readSetting(deps.settings, INVOICE_NUMBER_PREFIX, tx),
+      readSetting(deps.settings, INVOICE_ISSUER_NAME, tx),
+      readSetting(deps.settings, INVOICE_ISSUER_ADDRESS, tx),
+      readSetting(deps.settings, INVOICE_ISSUER_CONTACT, tx),
+      captureFreshBuyerSnapshotInTx(tx, orderView.ownerUserId, inv.publicId),
+    ]);
+
+    const sequenceNumber = await allocateInvoiceSequenceInTx(tx, now);
+    const invoiceNumber = formatInvoiceNumber(prefix, now, sequenceNumber);
+    const dueAt = input.dueAt !== undefined ? input.dueAt : inv.dueAt;
+
+    const derivedStatus = deriveInvoiceStatus({
+      issuedAt: now,
+      voidedAt: null,
+      totalMinor: inv.totalMinor,
+      grossPaidMinor: 0,
+      refundedMinor: 0,
+    });
+
+    await tx
+      .update(complianceInvoices)
+      .set({
+        sequenceNumber,
+        invoiceNumber,
+        status: derivedStatus,
+        issuedAt: now,
+        dueAt,
+        issuerNameSnapshot: issuerName,
+        issuerAddressSnapshot: issuerAddress,
+        issuerContactSnapshot: issuerContact,
+        orderReferenceSnapshot: orderView.reference,
+        customerRefSnapshot: buyerSnapshot.customerRefSnapshot,
+        buyerSnapshotEnc: buyerSnapshot.buyerSnapshotEnc,
+        issuedByUserId: liveActor.userId,
+        version: inv.version + 1,
+        updatedAt: now,
+      })
+      .where(eq(complianceInvoices.id, inv.id));
+
+    await deps.audit.record(
+      {
+        category: "business",
+        eventName: "invoice.issued",
+        action: "transition",
+        outcome: "completed",
+        actor: { userId: liveActor.userId, role: liveActor.role },
+        ...(opts?.correlationId ? { correlationId: opts.correlationId } : {}),
+        resource: { type: "invoice", publicId: inv.publicId },
+        attributes: {
+          order_public_id: orderView.publicId,
+          invoice_number: invoiceNumber,
+          currency: inv.currency,
+          total_minor: inv.totalMinor,
+          status: derivedStatus,
+        },
+      },
+      tx,
+    );
+
+    const engagementSvc = (deps.services as Partial<typeof deps.services>).engagement;
+    if (engagementSvc && typeof engagementSvc.notify === "function") {
+      await engagementSvc.notify(
+        {
+          userId: orderView.ownerUserId,
+          kind: "order.invoice_issued",
+          title: `Invoice ${invoiceNumber} issued`,
+          body: `A new invoice for order ${orderView.reference} is available to review.`,
+          link: `/invoices/${inv.publicId}`,
+          idempotencyKey: `invoice-issued:${inv.publicId}`,
+          skipEmail: true,
+        },
+        tx,
+      );
+    }
+
+    const issueOrderMeta = await resolveOrderMetaMap(tx, [orderView.id]);
+    const issueProjectName = issueOrderMeta.get(orderView.id)?.projectName ?? null;
+
+    await deps.mailer.enqueue(
+      {
+        template: "compliance.invoice_issued",
+        to: { userId: orderView.ownerUserId },
+        orderId: orderView.id,
+        vars: {
+          invoiceNumber,
+          orderReference: orderView.reference,
+          ...(issueProjectName ? { projectName: issueProjectName } : {}),
+          portalPath: `/invoices/${inv.publicId}`,
+        },
+        idempotencyKey: `mail:invoice-issued:${inv.publicId}`,
+      },
+      tx,
+    );
+
+    return {
+      invoicePublicId: inv.publicId,
+      invoiceNumber,
+      status: derivedStatus,
+      issuedAt: now,
+    };
+  }
+
   async function adminIssue(
     principal: SessionPrincipal,
     input: { invoicePublicId: string; dueAt?: Date | null | undefined },
   ): Promise<{ invoicePublicId: string; invoiceNumber: string; status: InvoiceStatus; issuedAt: Date }> {
-    const now = deps.clock.now();
-
-    return runComplianceTx(deps, principal, { type: "invoice", publicId: input.invoicePublicId }, async (tx) => {
-      const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
-      const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
-
-      const [invRef] = await tx
-        .select({
-          id: complianceInvoices.id,
-          orderPublicId: complianceInvoices.orderPublicId,
-          origin: complianceInvoices.origin,
-        })
-        .from(complianceInvoices)
-        .where(eq(complianceInvoices.publicId, input.invoicePublicId))
-        .limit(1);
-      if (!invRef) throw notFound("INVOICE_NOT_FOUND");
-      if (invRef.origin !== "portal") {
-        throw conflict("IMPORTED_INVOICE_READ_ONLY", "Imported invoices cannot be issued.");
-      }
-
-      const ordersSvc = requireOrdersService();
-      const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, invRef.orderPublicId, {
-        kind: "invoice",
-        tx,
-        forUpdate: true,
-      });
-      if (await isOrderCancelledInTx(orderView.workflowVersionId, orderView.statusKey, tx)) {
-        throw conflict("ORDER_CANCELLED", "Cannot issue an invoice for a cancelled order.");
-      }
-
-      const [inv] = await tx
-        .select()
-        .from(complianceInvoices)
-        .where(eq(complianceInvoices.id, invRef.id))
-        .for("update")
-        .limit(1);
-      if (!inv) throw notFound("INVOICE_NOT_FOUND");
-
-      if (inv.voidedAt !== null) {
-        throw conflict("INVOICE_VOIDED", "Voided invoices cannot be issued.");
-      }
-      if (inv.issuedAt !== null) {
-        throw conflict("INVOICE_ALREADY_ISSUED", "This invoice has already been issued.");
-      }
-
-      // Pass tx to all settings reads so we never open a second pool connection inside tx!
-      const [prefix, issuerName, issuerAddress, issuerContact, buyerSnapshot] = await Promise.all([
-        readSetting(deps.settings, INVOICE_NUMBER_PREFIX, tx),
-        readSetting(deps.settings, INVOICE_ISSUER_NAME, tx),
-        readSetting(deps.settings, INVOICE_ISSUER_ADDRESS, tx),
-        readSetting(deps.settings, INVOICE_ISSUER_CONTACT, tx),
-        captureFreshBuyerSnapshotInTx(tx, orderView.ownerUserId, inv.publicId),
-      ]);
-
-      const sequenceNumber = await allocateInvoiceSequenceInTx(tx, now);
-      const invoiceNumber = formatInvoiceNumber(prefix, now, sequenceNumber);
-      const dueAt = input.dueAt !== undefined ? input.dueAt : inv.dueAt;
-
-      const derivedStatus = deriveInvoiceStatus({
-        issuedAt: now,
-        voidedAt: null,
-        totalMinor: inv.totalMinor,
-        grossPaidMinor: 0,
-        refundedMinor: 0,
-      });
-
-      await tx
-        .update(complianceInvoices)
-        .set({
-          sequenceNumber,
-          invoiceNumber,
-          status: derivedStatus,
-          issuedAt: now,
-          dueAt,
-          issuerNameSnapshot: issuerName,
-          issuerAddressSnapshot: issuerAddress,
-          issuerContactSnapshot: issuerContact,
-          orderReferenceSnapshot: orderView.reference,
-          customerRefSnapshot: buyerSnapshot.customerRefSnapshot,
-          buyerSnapshotEnc: buyerSnapshot.buyerSnapshotEnc,
-          issuedByUserId: liveActor.userId,
-          version: inv.version + 1,
-          updatedAt: now,
-        })
-        .where(eq(complianceInvoices.id, inv.id));
-
-      await deps.audit.record(
-        {
-          category: "business",
-          eventName: "invoice.issued",
-          action: "transition",
-          outcome: "completed",
-          actor: { userId: liveActor.userId, role: liveActor.role },
-          resource: { type: "invoice", publicId: inv.publicId },
-          attributes: {
-            order_public_id: orderView.publicId,
-            invoice_number: invoiceNumber,
-            currency: inv.currency,
-            total_minor: inv.totalMinor,
-            status: derivedStatus,
-          },
-        },
-        tx,
-      );
-
-      const engagementSvc = (deps.services as Partial<typeof deps.services>).engagement;
-      if (engagementSvc && typeof engagementSvc.notify === "function") {
-        await engagementSvc.notify(
-          {
-            userId: orderView.ownerUserId,
-            kind: "order.invoice_issued",
-            title: `Invoice ${invoiceNumber} issued`,
-            body: `A new invoice for order ${orderView.reference} is available to review.`,
-            link: `/invoices/${inv.publicId}`,
-            idempotencyKey: `invoice-issued:${inv.publicId}`,
-            skipEmail: true,
-          },
-          tx,
-        );
-      }
-
-      const issueOrderMeta = await resolveOrderMetaMap(tx, [orderView.id]);
-      const issueProjectName = issueOrderMeta.get(orderView.id)?.projectName ?? null;
-
-      await deps.mailer.enqueue(
-        {
-          template: "compliance.invoice_issued",
-          to: { userId: orderView.ownerUserId },
-          orderId: orderView.id,
-          vars: {
-            invoiceNumber,
-            orderReference: orderView.reference,
-            ...(issueProjectName ? { projectName: issueProjectName } : {}),
-            portalPath: `/invoices/${inv.publicId}`,
-          },
-          idempotencyKey: `mail:invoice-issued:${inv.publicId}`,
-        },
-        tx,
-      );
-
-      return {
-        invoicePublicId: inv.publicId,
-        invoiceNumber,
-        status: derivedStatus,
-        issuedAt: now,
-      };
-    });
+    return runComplianceTx(deps, principal, { type: "invoice", publicId: input.invoicePublicId }, (tx) =>
+      adminIssueInTx(tx, principal, input),
+    );
   }
 
   async function adminVoid(
@@ -2192,7 +2221,8 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
     });
   }
 
-  async function adminRecordManualPayment(
+  async function adminRecordManualPaymentInTx(
+    tx: Tx,
     principal: SessionPrincipal,
     input: {
       invoicePublicId: string;
@@ -2204,6 +2234,7 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       receivedAt?: Date | undefined;
       idempotencyKey: string;
     },
+    opts?: { correlationId?: string },
   ): Promise<{
     paymentPublicId: string;
     receiptPublicId: string | null;
@@ -2221,36 +2252,22 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       throw validation("INVALID_IDEMPOTENCY_KEY", "An idempotency key of at least 8 characters is required.");
     }
 
-    const PAYMENT_REFUSAL_REASONS = new Set([
-      "IMPORTED_INVOICE_READ_ONLY",
-      "INVOICE_VOIDED",
-      "INVOICE_NOT_ISSUED",
-      "CURRENCY_MISMATCH",
-      "PAYMENT_EXCEEDS_BALANCE_DUE",
-      "ORDER_LOCKED",
-    ]);
+    const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
+    const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
 
-    return runComplianceTx(
-      deps,
-      principal,
-      { type: "invoice", publicId: input.invoicePublicId },
-      async (tx) => {
-      const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
-      const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
-
-      const [invRef] = await tx
-        .select({
-          id: complianceInvoices.id,
-          orderPublicId: complianceInvoices.orderPublicId,
-          origin: complianceInvoices.origin,
-        })
-        .from(complianceInvoices)
-        .where(eq(complianceInvoices.publicId, input.invoicePublicId))
-        .limit(1);
-      if (!invRef) throw notFound("INVOICE_NOT_FOUND");
-      if (invRef.origin !== "portal") {
-        throw conflict("IMPORTED_INVOICE_READ_ONLY", "Imported invoices are historical and cannot accept new payments.");
-      }
+    const [invRef] = await tx
+      .select({
+        id: complianceInvoices.id,
+        orderPublicId: complianceInvoices.orderPublicId,
+        origin: complianceInvoices.origin,
+      })
+      .from(complianceInvoices)
+      .where(eq(complianceInvoices.publicId, input.invoicePublicId))
+      .limit(1);
+    if (!invRef) throw notFound("INVOICE_NOT_FOUND");
+    if (invRef.origin !== "portal") {
+      throw conflict("IMPORTED_INVOICE_READ_ONLY", "Imported invoices are historical and cannot accept new payments.");
+    }
 
       const ordersSvc = requireOrdersService();
       const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, invRef.orderPublicId, {
@@ -2386,6 +2403,7 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
           action: "create",
           outcome: "completed",
           actor: { userId: liveActor.userId, role: liveActor.role },
+          ...(opts?.correlationId ? { correlationId: opts.correlationId } : {}),
           resource: { type: "invoice_payment", publicId: paymentPublicId },
           orderPublicId: orderView.publicId,
           attributes: {
@@ -2473,7 +2491,42 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
         balanceDueMinor: nextBalance,
         duplicate: false,
       };
-      },
+  }
+
+  async function adminRecordManualPayment(
+    principal: SessionPrincipal,
+    input: {
+      invoicePublicId: string;
+      method: PaymentMethod;
+      amountMinor: number;
+      currency: string;
+      reference: string;
+      notes?: string | undefined;
+      receivedAt?: Date | undefined;
+      idempotencyKey: string;
+    },
+  ): Promise<{
+    paymentPublicId: string;
+    receiptPublicId: string | null;
+    invoiceStatus: InvoiceStatus;
+    balanceDueMinor: number;
+    duplicate: boolean;
+  }> {
+    const currency = input.currency.toUpperCase();
+    const PAYMENT_REFUSAL_REASONS = new Set([
+      "IMPORTED_INVOICE_READ_ONLY",
+      "INVOICE_VOIDED",
+      "INVOICE_NOT_ISSUED",
+      "CURRENCY_MISMATCH",
+      "PAYMENT_EXCEEDS_BALANCE_DUE",
+      "ORDER_LOCKED",
+    ]);
+
+    return runComplianceTx(
+      deps,
+      principal,
+      { type: "invoice", publicId: input.invoicePublicId },
+      (tx) => adminRecordManualPaymentInTx(tx, principal, input),
       {
         onRefusalAfterRollback: async (err) => {
           if (PAYMENT_REFUSAL_REASONS.has(err.reasonCode)) {
@@ -2496,6 +2549,202 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
         },
       },
     );
+  }
+
+  /**
+   * Increment 28.6 (A1 + A2): shared single-transaction settlement for an unpaid admin order with no invoice.
+   * Reuses the exact draft -> issue (-> recordManualPayment / waiver) path so all validation, notifications,
+   * receipts, and audit events (sharing one correlationId) match doing the steps by hand.
+   */
+  async function settleOrderPaymentInTx(
+    tx: Tx,
+    principal: SessionPrincipal,
+    input: {
+      orderPublicId: string;
+      settlement: AdminOrderSettlementChoice;
+      method?: OutsidePaymentMethod | undefined;
+      reference?: string | undefined;
+      idempotencyKey: string;
+      correlationId?: string | undefined;
+    },
+  ): Promise<{
+    invoicePublicId: string;
+    invoiceNumber: string;
+    settlement: AdminOrderSettlementChoice;
+    paymentState: "unpaid" | "paid";
+  }> {
+    if (input.settlement === "paid_outside" && !input.method) {
+      throw validation("PAYMENT_METHOD_REQUIRED", "Choose how the payment was received.");
+    }
+    const now = deps.clock.now();
+    const correlationId = input.correlationId ?? ulid(now.getTime());
+    const liveActor = await assertLiveActorInTx(deps, principal, tx, "invoices.manage");
+    const livePrincipal: SessionPrincipal = { ...principal, role: liveActor.role };
+    const ordersSvc = requireOrdersService();
+    const orderView = await ordersSvc.assertCanWriteOrder(livePrincipal, input.orderPublicId, {
+      kind: "invoice",
+      tx,
+      forUpdate: true,
+    });
+    if (await isOrderCancelledInTx(orderView.workflowVersionId, orderView.statusKey, tx)) {
+      throw conflict("ORDER_CANCELLED", "Cannot invoice or settle a cancelled order.");
+    }
+
+    const [orderRow] = await tx
+      .select({
+        id: orders.id,
+        publicId: orders.publicId,
+        totalMinor: orders.totalMinor,
+        discountMinor: orders.discountMinor,
+        currency: orders.currency,
+        paymentState: orders.paymentState,
+      })
+      .from(orders)
+      .where(eq(orders.id, orderView.id))
+      .for("update")
+      .limit(1);
+    if (!orderRow) throw notFound("ORDER_NOT_FOUND");
+    if (orderRow.totalMinor <= 0) {
+      throw conflict("ORDER_NO_BALANCE", "This order has no balance to invoice or settle.");
+    }
+    if (orderRow.paymentState !== "unpaid") {
+      throw conflict("ORDER_PAYMENT_ALREADY_SETTLED", "Payment for this order is already settled.");
+    }
+
+    const existingInvoices = await tx
+      .select({ id: complianceInvoices.id, voidedAt: complianceInvoices.voidedAt })
+      .from(complianceInvoices)
+      .where(eq(complianceInvoices.orderId, orderRow.id))
+      .for("update");
+    if (existingInvoices.some((row) => row.voidedAt === null)) {
+      throw conflict("ORDER_ALREADY_HAS_INVOICE", "An invoice already exists for this order.");
+    }
+
+    const items = await tx
+      .select({
+        name: orderLineItems.name,
+        quantity: orderLineItems.quantity,
+        unitPriceMinor: orderLineItems.unitPriceMinor,
+      })
+      .from(orderLineItems)
+      .where(eq(orderLineItems.orderId, orderRow.id))
+      .orderBy(asc(orderLineItems.sortOrder));
+    if (items.length === 0) {
+      throw conflict("ORDER_HAS_NO_LINE_ITEMS", "This order has no billable line items.");
+    }
+
+    const draft = await adminCreateDraftInTx(
+      tx,
+      livePrincipal,
+      {
+        orderPublicId: orderRow.publicId,
+        currency: orderRow.currency,
+        lines: items.map((item) => ({
+          description: item.name,
+          quantity: item.quantity,
+          unitAmountMinor: item.unitPriceMinor,
+        })),
+        discountMinor: orderRow.discountMinor,
+        taxMinor: 0,
+      },
+      { correlationId },
+    );
+
+    const issued = await adminIssueInTx(
+      tx,
+      livePrincipal,
+      { invoicePublicId: draft.invoicePublicId },
+      { correlationId },
+    );
+
+    if (input.settlement === "invoice_customer") {
+      return {
+        invoicePublicId: draft.invoicePublicId,
+        invoiceNumber: issued.invoiceNumber,
+        settlement: input.settlement,
+        paymentState: "unpaid",
+      };
+    }
+
+    const trimmedRef = (input.reference ?? "").normalize("NFC").trim();
+    const mappedMethod: PaymentMethod =
+      input.settlement === "no_charge"
+        ? "waiver"
+        : input.method === "card_offline"
+          ? "card_manual"
+          : input.method === "cash"
+            ? "other"
+            : input.method!;
+    const reference =
+      input.settlement === "no_charge"
+        ? trimmedRef.length > 0
+          ? trimmedRef
+          : "No charge"
+        : input.method === "cash"
+          ? trimmedRef.length > 0
+            ? `Cash — ${trimmedRef}`.slice(0, 120)
+            : "Cash"
+          : trimmedRef.length > 0
+            ? trimmedRef
+            : "Recorded outside portal";
+
+    await adminRecordManualPaymentInTx(
+      tx,
+      livePrincipal,
+      {
+        invoicePublicId: draft.invoicePublicId,
+        method: mappedMethod,
+        amountMinor: draft.totalMinor,
+        currency: draft.currency,
+        reference,
+        idempotencyKey: input.idempotencyKey,
+      },
+      { correlationId },
+    );
+
+    return {
+      invoicePublicId: draft.invoicePublicId,
+      invoiceNumber: issued.invoiceNumber,
+      settlement: input.settlement,
+      paymentState: "paid",
+    };
+  }
+
+  async function adminSettleOrderPayment(
+    principal: SessionPrincipal,
+    input: {
+      orderPublicId: string;
+      settlement: AdminOrderSettlementChoice;
+      method?: OutsidePaymentMethod | undefined;
+      reference?: string | undefined;
+      idempotencyKey: string;
+    },
+  ) {
+    return runComplianceTx(deps, principal, { type: "order", publicId: input.orderPublicId }, (tx) =>
+      settleOrderPaymentInTx(tx, principal, input),
+    );
+  }
+
+  async function getOrderInvoiceSummaryInTx(
+    orderPublicId: string,
+    dbOrTx?: DbOrTx,
+  ): Promise<{ hasNonVoidInvoice: boolean; latestInvoicePublicId: string | null; latestInvoiceNumber: string | null }> {
+    const db = dbOrTx ?? deps.db;
+    const rows = await db
+      .select({
+        publicId: complianceInvoices.publicId,
+        invoiceNumber: complianceInvoices.invoiceNumber,
+        voidedAt: complianceInvoices.voidedAt,
+      })
+      .from(complianceInvoices)
+      .where(eq(complianceInvoices.orderPublicId, orderPublicId))
+      .orderBy(desc(complianceInvoices.id));
+    const nonVoid = rows.find((row) => row.voidedAt === null) ?? null;
+    return {
+      hasNonVoidInvoice: nonVoid !== null,
+      latestInvoicePublicId: nonVoid?.publicId ?? null,
+      latestInvoiceNumber: nonVoid?.invoiceNumber ?? null,
+    };
   }
 
   function containsRefundPanDigits(value: string): boolean {
@@ -4853,6 +5102,8 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
     bookSettledRefundInTx,
     orderPaymentExposureInTx,
     freezeInvoicesForOrderInTx,
+    settleOrderPaymentInTx,
+    getOrderInvoiceSummaryInTx,
     admin: {
       list: adminList,
       createDraft: adminCreateDraft,
@@ -4860,6 +5111,7 @@ export function createInvoicesService(deps: ModuleDeps, receiptsSvc?: ReceiptsSe
       issue: adminIssue,
       void: adminVoid,
       recordManualPayment: adminRecordManualPayment,
+      settleOrderPayment: adminSettleOrderPayment,
       recordRefund: adminRecordRefund,
       getCompanyProfile: adminGetCompanyProfile,
       updateCompanyProfile: adminUpdateCompanyProfile,

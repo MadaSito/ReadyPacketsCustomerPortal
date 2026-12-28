@@ -42,6 +42,15 @@ export interface ProductionRedeliverInput {
   idempotencyKey: string;
 }
 
+export interface ProductionStartWithOverrideInput {
+  orderPublicId: string;
+  phase: "P101" | "P201";
+  confirmation: "OVERRIDE";
+  reason: string;
+  releaseStatus?: string;
+  phase1ArtifactsConfirmed?: boolean;
+}
+
 export interface ProductionStopInput {
   orderPublicId: string;
   dispatchPublicId: string;
@@ -83,6 +92,7 @@ export interface ProductionTRPCProxy {
       { orderPublicId: string; phase1ArtifactsConfirmed: boolean },
       ProductionDispatchItem
     >;
+    startWithOverride: MutationProcedure<ProductionStartWithOverrideInput, ProductionDispatchItem>;
     requestP301: MutationProcedure<{ orderPublicId: string }, ProductionDispatchItem>;
     requestP401: MutationProcedure<{ orderPublicId: string }, ProductionDispatchItem>;
     stop: MutationProcedure<ProductionStopInput, ProductionDispatchItem>;
@@ -143,6 +153,9 @@ export interface ProductionTRPCClient {
         orderPublicId: string;
         phase1ArtifactsConfirmed: boolean;
       }) => Promise<ProductionDispatchItem>;
+    };
+    startWithOverride: {
+      mutate: (input: ProductionStartWithOverrideInput) => Promise<ProductionDispatchItem>;
     };
     requestP301: {
       mutate: (input: { orderPublicId: string }) => Promise<ProductionDispatchItem>;

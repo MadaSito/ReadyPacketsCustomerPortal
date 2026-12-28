@@ -126,6 +126,25 @@ export interface P201Payload {
   run_mode: string;
 }
 
+export interface ProductionOverrideCheckView {
+  code: "PAYMENT_NOT_CONFIRMED" | "PHASE1_INTAKE_NOT_LOCKED";
+  label: string;
+}
+
+export interface ProductionDispatchOverrideView {
+  overriddenAt: Date | string;
+  overriddenByName: string | null;
+  checks: ProductionOverrideCheckView[];
+  reason: string | null;
+}
+
+export interface ProductionPaymentSettlementView {
+  needsSettlement: boolean;
+  existingInvoicePublicId: string | null;
+  existingInvoiceNumber: string | null;
+  canSettle: boolean;
+}
+
 export interface ProductionDispatchItem {
   publicId: string;
   orderPublicId: string;
@@ -159,6 +178,7 @@ export interface ProductionDispatchItem {
   deliveredAt: Date | string | null;
   finalizedAt: Date | string | null;
   nextAttemptAt?: Date | string | null;
+  override?: ProductionDispatchOverrideView | null;
 }
 
 export interface ProductionValidationError {
@@ -182,6 +202,7 @@ export interface ProductionOrderPreview {
   featureEnabled: boolean;
   featureConfigured: boolean;
   settingsHref: string;
+  paymentSettlement?: ProductionPaymentSettlementView;
   p101: {
     configured: boolean;
     eligible: boolean;
@@ -189,6 +210,8 @@ export interface ProductionOrderPreview {
     activeState: ProductionDispatchState | null;
     validationErrors: ProductionValidationError[];
     disabledReasons: ProductionDisabledReason[];
+    overridableChecks?: ProductionOverrideCheckView[];
+    canOverride?: boolean;
     payload: P101Payload | null;
     maskedForViewer: boolean;
   };
@@ -201,6 +224,8 @@ export interface ProductionOrderPreview {
     validationErrors: ProductionValidationError[];
     warnings?: ProductionValidationError[];
     disabledReasons: ProductionDisabledReason[];
+    overridableChecks?: ProductionOverrideCheckView[];
+    canOverride?: boolean;
     payload: P201Payload | null;
   };
   p301: ProductionLaterPhasePreview;

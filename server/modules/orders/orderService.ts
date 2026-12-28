@@ -14,7 +14,7 @@ import { readSetting } from "../platform/index.js";
 import type { CatalogService } from "./catalog.js";
 import { orderGrants, orderLineItems, orderLockHistory, orderNotes, orderReassignments, orderNameHistory, orderPhaseLocks, orderReferences, orders, orderStageProgress, orderStatusCatalog, orderStatusHistory } from "./schema.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
-import { compliancePort, engagementPort, filesPort, identityPort, orderOwnerRefInTx, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
+import { compliancePort, engagementPort, filesPort, identityPort, orderInvoiceSummaryPort, orderOwnerRefInTx, orderPaymentSettlementPort, paymentExposurePort, refHistoryIdAtInTx, promoNotApplicable, promotionsPort, releaseIsSafe, requirePromotions, withPromoAttemptGuard, type NameParts, type PromotionContext, type PromotionOutcome } from "./ports.js";
 import { getRequestContext } from "../../core/requestContext.js";
 import { allocateStemReference, buildReferenceStem, normalizeReference, reserveReference } from "./references.js";
 import { isLiveOrderRow, liveOrderPredicate } from "./trashGate.js";
@@ -227,18 +227,52 @@ export function createOrderService(deps: OrderServiceDeps) {
     deps.db.transaction(fn, { isolationLevel: "repeatable read", withConsistentSnapshot: true });
 
   /** B1 console header extras. A failing payment provider never breaks the order page (badge hidden). */
-  async function consoleHeader(tx: Tx, orderPublicId: string, ownerUserId: number) {
-    const owner = await identityPort(deps.services).getUser(ownerUserId, { tx });
+  async function consoleHeader(
+    tx: Tx,
+    principal: SessionPrincipal,
+    order: { publicId: string; ownerUserId: number; totalMinor: number; paymentState: string },
+    cancelled: boolean,
+  ) {
+    const owner = await identityPort(deps.services).getUser(order.ownerUserId, { tx });
     let payment: { state: OrderPaymentState; totalMinor: number; currency: string } | null = null;
     const provider = deps.paymentSummary();
     if (provider) {
       try {
-        payment = (await provider([orderPublicId], tx)).get(orderPublicId) ?? null;
+        payment = (await provider([order.publicId], tx)).get(order.publicId) ?? null;
       } catch {
-        deps.logger.warn("order payment summary unavailable", { orderPublicId });
+        deps.logger.warn("order payment summary unavailable", { orderPublicId: order.publicId });
       }
     }
-    return { customer: owner ? { publicId: owner.publicId, name: owner.name, customerRef: owner.customerRef } : null, payment };
+    let paymentSettlement: {
+      needsSettlement: boolean;
+      existingInvoicePublicId: string | null;
+      existingInvoiceNumber: string | null;
+      canSettle: boolean;
+    } = {
+      needsSettlement: false,
+      existingInvoicePublicId: null,
+      existingInvoiceNumber: null,
+      canSettle: roleHasCapability(principal.role, "invoices.manage"),
+    };
+    const invoiceSummary = orderInvoiceSummaryPort(deps.services);
+    if (invoiceSummary && order.totalMinor > 0 && order.paymentState === "unpaid" && !cancelled) {
+      try {
+        const summary = await invoiceSummary(order.publicId, tx);
+        paymentSettlement = {
+          needsSettlement: !summary.hasNonVoidInvoice,
+          existingInvoicePublicId: summary.latestInvoicePublicId,
+          existingInvoiceNumber: summary.latestInvoiceNumber,
+          canSettle: roleHasCapability(principal.role, "invoices.manage"),
+        };
+      } catch {
+        deps.logger.warn("order invoice summary unavailable", { orderPublicId: order.publicId });
+      }
+    }
+    return {
+      customer: owner ? { publicId: owner.publicId, name: owner.name, customerRef: owner.customerRef } : null,
+      payment,
+      paymentSettlement,
+    };
   }
 
   const encryptNote = (body: string, publicId: string) => deps.crypto.encrypt(body, `order_notes.body:${publicId}`);
@@ -420,6 +454,7 @@ export function createOrderService(deps: OrderServiceDeps) {
     ownerUserId: number,
     prefix: string,
     system?: { correlationId: string; channel: string },
+    opts?: { correlationId?: string | undefined },
   ) {
     const now = deps.clock.now();
     // Increment 16 (B): FIRST, before ensureDefault, catalog or promotions: the owner's users row FOR UPDATE (already
@@ -539,7 +574,7 @@ export function createOrderService(deps: OrderServiceDeps) {
         action: "create",
         outcome: "completed",
         actor: principal ? actorOf(principal) : { role: "system" },
-        ...(system ? { correlationId: system.correlationId } : {}),
+        ...(system?.correlationId ?? opts?.correlationId ? { correlationId: system?.correlationId ?? opts?.correlationId } : {}),
         resource: { type: "order", publicId },
         attributes: {
           currency,
@@ -863,10 +898,24 @@ export function createOrderService(deps: OrderServiceDeps) {
         promoCode?: string;
         /** Increment 08 (D3): add to this order's project (any group member's public id). */
         addToOrderPublicId?: string;
+        /** Increment 28.6 (A1): payment handling when an administrator creates a priced order. Defaults to `decide_later`. */
+        paymentChoice?: "decide_later" | "invoice_customer" | "paid_outside" | "no_charge";
+        paymentMethod?: "cash" | "check" | "bank_transfer" | "card_offline" | "other";
+        paymentReference?: string;
       },
-    ): Promise<{ publicId: string; reference: string; created: boolean }> {
+    ): Promise<{ publicId: string; reference: string; created: boolean; invoicePublicId?: string | null; invoiceNumber?: string | null }> {
       if (principal.state !== "full") throw ORDER_NOT_FOUND();
       if (!roleHasCapability(principal.role, "orders.create")) throw forbidden("CAPABILITY_NOT_GRANTED");
+      const paymentChoice = input.paymentChoice ?? "decide_later";
+      if (paymentChoice !== "decide_later") {
+        if (!input.onBehalfOfCustomerPublicId) throw forbidden("CAPABILITY_NOT_GRANTED");
+        if (!roleHasCapability(principal.role, "invoices.manage")) {
+          throw forbidden("CAPABILITY_NOT_GRANTED");
+        }
+        if (paymentChoice === "paid_outside" && !input.paymentMethod) {
+          throw validation("PAYMENT_METHOD_REQUIRED", "Choose how the payment was received.");
+        }
+      }
       let ownerUserId = principal.userId;
       if (input.onBehalfOfCustomerPublicId) {
         if (!roleHasCapability(principal.role, "orders.manage")) throw forbidden("CAPABILITY_NOT_GRANTED");
@@ -918,11 +967,36 @@ export function createOrderService(deps: OrderServiceDeps) {
             // Without an addition or a target customer no existing row is locked yet, so the actor check comes first.
             const actor = await assertActorCurrent(principal, tx, "orders.create");
             if (input.onBehalfOfCustomerPublicId && !roleHasCapability(actor.role, "orders.manage")) throw forbidden("ACTOR_NOT_AUTHORIZED");
+            if (paymentChoice !== "decide_later" && !roleHasCapability(actor.role, "invoices.manage")) {
+              throw forbidden("CAPABILITY_NOT_GRANTED");
+            }
             // D14: a customer placing an order accepts the order agreement first (staff creating for a customer are
             // not gated; that customer is checked when they work on the order).
             await deps.gates.assertCustomerMayPlaceOrder({ tx, actor: principal });
-            const result = await createInTx(tx, principal, input, ownerUserId, prefix);
-            return { publicId: result.publicId, reference: result.reference, created: true as const };
+            const correlationId = paymentChoice !== "decide_later" ? ulid(deps.clock.now().getTime()) : undefined;
+            const result = await createInTx(tx, principal, input, ownerUserId, prefix, undefined, { correlationId });
+            let settlementResult: { invoicePublicId: string; invoiceNumber: string } | null = null;
+            if (paymentChoice !== "decide_later" && result.pricing.totalMinor > 0) {
+              const settlePort = orderPaymentSettlementPort(deps.services);
+              if (!settlePort) {
+                throw conflict("INVOICING_UNAVAILABLE", "Invoicing is not available right now.");
+              }
+              const settled = await settlePort(tx, { ...principal, role: actor.role }, {
+                orderPublicId: result.publicId,
+                settlement: paymentChoice,
+                method: input.paymentMethod,
+                reference: input.paymentReference,
+                idempotencyKey: `admin-create:${input.idempotencyKey}`.slice(0, 128),
+                correlationId,
+              });
+              settlementResult = { invoicePublicId: settled.invoicePublicId, invoiceNumber: settled.invoiceNumber };
+            }
+            return {
+              publicId: result.publicId,
+              reference: result.reference,
+              created: true as const,
+              ...(settlementResult ? { invoicePublicId: settlementResult.invoicePublicId, invoiceNumber: settlementResult.invoiceNumber } : {}),
+            };
           }),
         );
       } catch (error) {
@@ -1309,8 +1383,20 @@ export function createOrderService(deps: OrderServiceDeps) {
           };
         }),
         ...(await groupReadModel(tx, principal, view.accessRole, order, consoleView)),
-        /** Part B (B1): console header only — customer name and payment badge (null when unknown or hidden). */
-        console: consoleView ? await consoleHeader(tx, order.publicId, order.ownerUserId) : null,
+        /** Part B (B1): console header only — customer name, payment badge, and settlement state. */
+        console: consoleView
+          ? await consoleHeader(
+              tx,
+              principal,
+              {
+                publicId: order.publicId,
+                ownerUserId: order.ownerUserId,
+                totalMinor: order.totalMinor,
+                paymentState: order.paymentState,
+              },
+              Boolean(state && isCancelState(state)),
+            )
+          : null,
       };
       });
     },
@@ -2261,6 +2347,8 @@ export function createOrderService(deps: OrderServiceDeps) {
           statusKey: orders.statusKey,
           lockState: orders.lockState,
           origin: orders.origin,
+          totalMinor: orders.totalMinor,
+          paymentState: orders.paymentState,
         })
         .from(orders)
         .where(and(eq(orders.id, orderId), liveOrderPredicate()))
@@ -2286,6 +2374,8 @@ export function createOrderService(deps: OrderServiceDeps) {
         origin: order.origin,
         packets,
         otherItemCount: items.length - packets.length,
+        totalMinor: order.totalMinor,
+        paymentState: order.paymentState,
       };
     },
 

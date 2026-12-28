@@ -129,6 +129,11 @@ export const integrationProductionDispatches = mysqlTable(
     stoppedByUserId: refColumn("stopped_by_user_id"),
     stoppedByPublicId: varchar("stopped_by_public_id", { length: 26 }),
     stopReason: varchar("stop_reason", { length: 280 }),
+    /** Increment 28.6 (R-28.6-3): administrator manual-start override metadata (reason encrypted at rest). */
+    overriddenByUserId: refColumn("overridden_by_user_id"),
+    overriddenAt: utcDateTime("overridden_at"),
+    overrideChecks: varchar("override_checks", { length: 128 }),
+    overrideReasonEnc: text("override_reason_enc"),
     requestedByUserId: refColumn("requested_by_user_id"),
     requestedByPublicId: varchar("requested_by_public_id", { length: 26 }),
     correlationId: varchar("correlation_id", { length: 64 }).notNull(),

@@ -236,4 +236,7 @@ export interface OrderProductionScope {
   packets: { packetNumber: number; tier: PacketTier }[];
   /** Line items without a packet number. */
   otherItemCount: number;
+  /** Increment 28.6 (A2): order total & payment state for server-owned payment settlement callout. */
+  totalMinor?: number;
+  paymentState?: string;
 }

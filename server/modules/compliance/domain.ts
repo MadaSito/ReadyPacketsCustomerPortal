@@ -561,6 +561,48 @@ export const updateInvoiceDraftSchema = z.strictObject({
   memo: nfcTrimmedString(0, 1000).optional().nullable(),
 });
 
+export const ADMIN_ORDER_PAYMENT_CHOICES = [
+  "decide_later",
+  "invoice_customer",
+  "paid_outside",
+  "no_charge",
+] as const;
+export type AdminOrderPaymentChoice = (typeof ADMIN_ORDER_PAYMENT_CHOICES)[number];
+
+export const ADMIN_ORDER_SETTLEMENT_CHOICES = [
+  "invoice_customer",
+  "paid_outside",
+  "no_charge",
+] as const;
+export type AdminOrderSettlementChoice = (typeof ADMIN_ORDER_SETTLEMENT_CHOICES)[number];
+
+export const OUTSIDE_PAYMENT_METHODS = [
+  "cash",
+  "check",
+  "bank_transfer",
+  "card_offline",
+  "other",
+] as const;
+export type OutsidePaymentMethod = (typeof OUTSIDE_PAYMENT_METHODS)[number];
+
+export const settleOrderPaymentSchema = z
+  .strictObject({
+    orderPublicId: publicIdSchema,
+    settlement: z.enum(ADMIN_ORDER_SETTLEMENT_CHOICES),
+    method: z.enum(OUTSIDE_PAYMENT_METHODS).optional(),
+    reference: nfcTrimmedString(0, 128).optional(),
+    idempotencyKey: z.string().trim().min(8).max(128),
+  })
+  .superRefine((value, ctx) => {
+    if (value.settlement === "paid_outside" && !value.method) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["method"],
+        message: "Choose how the payment was received.",
+      });
+    }
+  });
+
 export const recordManualPaymentSchema = z.strictObject({
   invoicePublicId: publicIdSchema,
   method: z.enum(PAYMENT_METHODS).refine((m) => m !== "provider_online", "Manual payments cannot claim online provider method."),

@@ -164,6 +164,37 @@ export function paymentExposurePort(services: Services): OrderPaymentExposurePor
   return method<OrderPaymentExposurePort>((services as Partial<Services>).compliance, "orderPaymentExposureInTx");
 }
 
+export type OrderPaymentSettlementInTxPort = (
+  tx: Tx,
+  principal: import("../../core/types.js").SessionPrincipal,
+  input: {
+    orderPublicId: string;
+    settlement: "invoice_customer" | "paid_outside" | "no_charge";
+    method?: "cash" | "check" | "bank_transfer" | "card_offline" | "other" | undefined;
+    reference?: string | undefined;
+    idempotencyKey: string;
+    correlationId?: string | undefined;
+  },
+) => Promise<{
+  invoicePublicId: string;
+  invoiceNumber: string;
+  settlement: "invoice_customer" | "paid_outside" | "no_charge";
+  paymentState: "unpaid" | "paid";
+}>;
+
+export function orderPaymentSettlementPort(services: Services): OrderPaymentSettlementInTxPort | null {
+  return method<OrderPaymentSettlementInTxPort>((services as Partial<Services>).compliance, "settleOrderPaymentInTx");
+}
+
+export type OrderInvoiceSummaryInTxPort = (
+  orderPublicId: string,
+  dbOrTx?: DbOrTx,
+) => Promise<{ hasNonVoidInvoice: boolean; latestInvoicePublicId: string | null; latestInvoiceNumber: string | null }>;
+
+export function orderInvoiceSummaryPort(services: Services): OrderInvoiceSummaryInTxPort | null {
+  return method<OrderInvoiceSummaryInTxPort>((services as Partial<Services>).compliance, "getOrderInvoiceSummaryInTx");
+}
+
 /**
  * Strictly conservative release fence: true only for a well-formed answer proving nothing was paid, no invoice is
  * payable, and no provider payment attempt was ever created. Anything else (or a missing field) ⇒ stays used.
