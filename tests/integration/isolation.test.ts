@@ -193,6 +193,19 @@ function probes(): Record<string, Probe> {
       }),
       denial: consoleOnly,
     },
+    [`${productionOrder}.startWithOverride`]: {
+      kind: "mutation", input: () => ({
+        orderPublicId: o.orderId, phase: "P101",
+        reason: "Synthetic override probe", confirmation: "OVERRIDE",
+      }),
+      denial: consoleOnly,
+    },
+    "compliance.invoices.admin.settleOrderPayment": {
+      kind: "mutation", input: () => ({
+        orderPublicId: o.orderId, settlement: "invoice_customer", idempotencyKey: key("settle"),
+      }),
+      denial: consoleOnly,
+    },
     [`${productionOrder}.resend`]: {
       kind: "mutation", input: () => ({ orderPublicId: o.orderId, phase: "P301", reason: "Synthetic later-phase test" }), denial: consoleOnly,
     },

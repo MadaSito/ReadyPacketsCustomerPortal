@@ -264,6 +264,8 @@ export interface ComplianceModule extends ModuleLifecycle {
   onInvoicePaid(listener: InvoicePaidListener): void;
   /** Increment 05 (G-C3-02): authoritative transactional payment exposure for order cancel / promo release. */
   orderPaymentExposureInTx(tx: Tx, orderPublicId: string): Promise<OrderPaymentExposure>;
+  settleOrderPaymentInTx: InvoicesService["settleOrderPaymentInTx"];
+  getOrderInvoiceSummaryInTx: InvoicesService["getOrderInvoiceSummaryInTx"];
 
   /* ---- sub-services consumed by router & http ---- */
   policies: PoliciesService;
@@ -311,6 +313,8 @@ export function createComplianceModule(deps: ModuleDeps): ComplianceModule {
     settleCheckoutInvoiceInTx: invoices.settleCheckoutInvoiceInTx,
     onInvoicePaid: invoices.onInvoicePaid,
     orderPaymentExposureInTx: invoices.orderPaymentExposureInTx,
+    settleOrderPaymentInTx: invoices.settleOrderPaymentInTx,
+    getOrderInvoiceSummaryInTx: invoices.getOrderInvoiceSummaryInTx,
     policies,
     bulkPolicies: createBulkPoliciesService(deps),
     publicTerms: createPublicTerms(deps),

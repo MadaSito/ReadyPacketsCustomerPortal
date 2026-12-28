@@ -676,6 +676,14 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
       } else {
         await runtime.markAccepted(tx, row, "next");
       }
+      if (kind === "next" || !reviewNeeded) {
+        await runtime.applyStageCompletionInTx(tx, {
+          orderId: view.id,
+          bound,
+          stages: [stage],
+          trigger: kind === "submit" ? "stage_submit" : "stage_next",
+        });
+      }
       // Move the status when an allowed customer transition exists; otherwise the status waits for staff.
       // Lead ruling (a): after an automatic-accept submit, only the customer's single forward choice moves the order;
       // with two or more choices (or one terminal choice) the phase stays accepted and the customer picks.
@@ -860,6 +868,14 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
             updatedAt: now,
           })
           .where(eq(orderStageProgress.id, row.id));
+        if (accepted) {
+          await runtime.applyStageCompletionInTx(tx, {
+            orderId: view.id,
+            bound,
+            stages: [stage],
+            trigger: "stage_review",
+          });
+        }
         let moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null = null;
         let version: number;
         // Lead ruling (b): one forward customer choice → a system move along it; the customer has choices → they decide;
@@ -1291,6 +1307,12 @@ export function createOrderPaymentsPort(deps: OrderPaymentsDeps) {
         await deps.runtime.openStage(tx, row.id, row.workflowVersionId, stage, rows);
         const [progress] = (await deps.runtime.progressRows(tx, row.id, row.workflowVersionId, true)).filter((candidate) => candidate.stageKey === stage.key);
         if (progress) await deps.runtime.markAccepted(tx, progress, "payment");
+        await deps.runtime.applyStageCompletionInTx(tx, {
+          orderId: row.id,
+          bound,
+          stages: [stage],
+          trigger: "stage_payment",
+        });
         stageCompleted = stage.key;
         const targets = model.stages[index + 1]?.statusKeys ?? [];
         for (const actor of ["api", "staff", "admin"] as const) {

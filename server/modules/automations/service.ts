@@ -119,8 +119,11 @@ import {
   type ValidateEmbeddedActionsResult,
 } from "./contracts.js";
 import { buildCataloguePickerOptions } from "./catalogueOptions.js";
+import type { StageCompletion } from "../../../shared/workflowStages.js";
 import {
+  AUTO_STAGE_COMPLETION_IDEMPOTENCY_PREFIX,
   JOB_APPLY_COMPLETION,
+  admitOrderCompletionInTx,
   cancelOrderCompletionJobByAdmin,
   handleApplyCompletionJob,
   handleOrderChangeForCompletionJobs,
@@ -5514,6 +5517,47 @@ export function createAutomationsService(deps: ModuleDeps): AutomationsModule {
     validateEmbeddedActions,
     previewEmbeddedActions,
     enqueueEmbeddedActions,
+
+    /**
+     * Increment 28.6 (B1/B6): trusted in-transaction port called by `orders` when a phase is completed
+     * on any forward path. Applies ONLY `stageActions.completion` (never status, e-mail, alert, or webhook):
+     * immediate when delay === 0, delayed via the existing completion-job queue fenced by `completionRevision`.
+     */
+    async applyStageCompletionInTx(
+      tx: Tx,
+      input: {
+        orderId: number;
+        orderPublicId: string;
+        workflowVersionId: number;
+        stageKey: string;
+        policy: StageCompletion;
+        trigger: string;
+        correlationId?: string;
+      },
+    ) {
+      const [row] = await tx
+        .select({ completionRevision: orders.completionRevision })
+        .from(orders)
+        .where(eq(orders.id, input.orderId))
+        .limit(1);
+      if (!row) return null;
+      const runRef = ulid();
+      return admitOrderCompletionInTx(deps, tx, {
+        orderId: input.orderId,
+        orderPublicId: input.orderPublicId,
+        workflowVersionId: input.workflowVersionId,
+        stageKey: input.stageKey,
+        expectedRevision: row.completionRevision,
+        policy: input.policy,
+        sourceKind: "stage_run",
+        sourcePublicId: runRef,
+        idempotencyKey: `${AUTO_STAGE_COMPLETION_IDEMPOTENCY_PREFIX}${input.orderId}:${input.stageKey}:${runRef}`,
+        correlationId: input.correlationId ?? `auto-stage-completion:${runRef}`,
+        createdByUserId: null,
+        trigger: input.trigger,
+        automatic: true,
+      });
+    },
 
     init() {
       if (!trashParticipantRegistered && deps.services.trash) {

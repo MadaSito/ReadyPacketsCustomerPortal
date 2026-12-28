@@ -414,18 +414,31 @@ export const ordersRouter = router({
     createForCustomer: staffProcedure
       .use(requireCapability("orders.manage"))
       .input(
-        z.strictObject({
-          customerPublicId: id,
-          projectName: nfc(1, 160),
-          items: z
-            .array(z.strictObject({ productPublicId: id, quantity: z.number().int().min(1).max(1000) }))
-            .min(1)
-            .max(50),
-          note: nfc(1, 5000).optional(),
-          idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/),
-          promoCode: promoCode.optional(),
-          addToOrderPublicId: id.optional(),
-        }),
+        z
+          .strictObject({
+            customerPublicId: id,
+            projectName: nfc(1, 160),
+            items: z
+              .array(z.strictObject({ productPublicId: id, quantity: z.number().int().min(1).max(1000) }))
+              .min(1)
+              .max(50),
+            note: nfc(1, 5000).optional(),
+            idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,80}$/),
+            promoCode: promoCode.optional(),
+            addToOrderPublicId: id.optional(),
+            paymentChoice: z.enum(["decide_later", "invoice_customer", "paid_outside", "no_charge"]).optional(),
+            paymentMethod: z.enum(["cash", "check", "bank_transfer", "card_offline", "other"]).optional(),
+            paymentReference: nfc(0, 120).optional(),
+          })
+          .superRefine((val, ctx) => {
+            if (val.paymentChoice === "paid_outside" && !val.paymentMethod) {
+              ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                path: ["paymentMethod"],
+                message: "Choose how the payment was received.",
+              });
+            }
+          }),
       )
       .mutation(({ ctx, input }) => {
         const { customerPublicId, ...rest } = input;

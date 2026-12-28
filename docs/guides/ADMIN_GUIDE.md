@@ -3018,6 +3018,42 @@ Order files lock automatically when a phase is submitted so submitted records st
 - **File history.** Console users with `files.read_all` can open **File history** from a file's action menu to review its lock status, versions, and recent change events (downloads, playback, and access denials are excluded). Up to the latest 100 changes are shown, and event history is limited by the workspace's audit retention window.
 - **Portable transfer and backups.** File locks are not transferred in portable export/import packages; full database backups include `order_file_locks` rows.
 
+## Admin-created order payment, production check overrides, and automatic phase completion (increment 28.6)
+
+### Payment choice when creating an order for a customer
+
+When a team member with `invoices.manage` creates an order with a positive total from the console, **Payment handling (required)** offers four options:
+
+- **Decide later (leave unpaid)**: leaves the order unpaid (`paymentState = "unpaid"`) with no invoice. The customer receives no invoice or payment notice. Phase I (P101) stays blocked until payment is confirmed or overridden.
+- **Invoice the customer**: creates and issues an invoice (quoting the default tax-rate setting) in the same transaction. The customer receives an invoice-issued e-mail and in-app notification so they can pay in the portal. Requires re-authentication.
+- **Payment received outside the portal**: creates and issues an invoice (quoting the default tax-rate setting) and records a manual offline payment (`Payment method` required, optional `Reference`) for the full invoice total in the same transaction, marking the order `paid`. The customer receives a payment-received e-mail and in-app notification (plus a payment receipt e-mail when receipt e-mails are enabled), not an invoice-issued notice. Requires re-authentication.
+- **Mark as no charge (waiver)**: creates and issues an invoice (quoting the default tax-rate setting) and records a full waiver for the invoice total in the same transaction, marking the order `paid`. The customer receives no invoice-issued or payment-received notification (only a payment receipt e-mail when receipt e-mails are enabled). Requires re-authentication.
+
+Zero-total orders (`totalMinor === 0`) have `paymentState = "not_required"` and pass the P101 payment check even when the workflow has a payment phase. All payment choices check the caller's permissions and fresh re-authentication up front (all-or-nothing) and share one correlation ID across the order, invoice, and payment audit events.
+
+### Settling payment on an existing unpaid order
+
+On the console order **Automation** tab, an unpaid order that has no invoice shows a **Payment not confirmed** callout. Team members with invoice permission (`invoices.manage`) can **Invoice the customer** (after a confirmation dialog; sends an invoice-issued e-mail and in-app notification), **Record payment received outside the portal** (`Payment method` and optional `Reference`; sends a payment-received e-mail and in-app notification, plus a payment receipt e-mail when receipt e-mails are enabled, and no invoice-issued notice), or **Mark as no charge** (after a confirmation dialog; issues an invoice and records a full waiver so the order is marked `paid`; sends no invoice-issued or payment-received notification, only a payment receipt e-mail when receipt e-mails are enabled). All three actions require re-authentication. Team members without `invoices.manage` see a message noting that a team member with invoice permission can issue an invoice or record payment for the order. If an invoice already exists, the callout links to it.
+
+### Production check overrides (P101 and P201)
+
+Administrators with `orders.production.redeliver` and fresh MFA step-up can start Phase I (P101) or Phase II (P201) when only an overridable check is blocking dispatch:
+
+- **Allowed overrides:** `PAYMENT_NOT_CONFIRMED` on P101 and `PHASE1_INTAKE_NOT_LOCKED` on P201.
+- **Always enforced (never overridable):** feature disabled, missing or unpinned endpoint URL, invalid or missing required order/packet fields, missing P101 prerequisite on P201, canceled or trashed orders, active dispatches, and already-delivered dispatches.
+- **Reason and visibility:** overrides require a typed reason (10 to 500 characters) and explicit confirmation (`OVERRIDE`). The reason is stored encrypted on the dispatch row and is visible only to administrators; staff see that a check was overridden without the reason text. Audit events record the overridden check code and reason length without logging the reason text.
+
+### Automatic phase completion percentage
+
+When a workflow phase defines a **Completion percentage** action (`stageActions.completion`), it applies automatically whenever an order completes that phase on any forward path: customer submit (auto-accepted), team review acceptance, payment confirmation, normal forward status transition, or administrator forward status override.
+
+- **Immediate vs. delayed:** a delay of `0` minutes applies in the same transaction; a positive delay schedules a durable completion job fenced by `completionRevision` (so later completions, manual runs, or reopening the phase cancel any pending delayed update).
+- **Shown percentage rule:** the percentage shown to customers and console users is the higher of the phase-weight figure and the configured completion-percentage figure.
+- **Ranges, multi-phase jumps, and reopens:** a range draws once and records the chosen percentage; jumping across multiple phases applies enabled phases in phase order so the last passed phase wins; reopening a phase cancels any pending delayed update for that order and completing it again applies the phase's completion percentage again.
+- **Cap at 99% before Done:** explicit completion percentages are capped at 99% on non-`done` statuses; an order reaches 100% only on a `done` status. Customer and console views read the same percentage.
+- **Other phase actions remain manual:** only **Completion percentage** runs automatically. Status changes, e-mail templates, dashboard alerts, and webhooks configured on a phase still run only when a team member runs that phase on an order after a preview.
+- **Workflow version visibility:** the console order header displays the pinned workflow name and version (for example, `Workflow: Standard (version 2)`). Existing orders keep the workflow version they were created with.
+
 ## Feature status summary
 
 | Area | Status |

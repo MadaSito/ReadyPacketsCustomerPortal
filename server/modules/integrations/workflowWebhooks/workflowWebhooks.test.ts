@@ -1266,7 +1266,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
     const invoiceDispatch = await mod.production.requestP101(admin, { orderPublicId: invoiceOrderId });
     expect(invoiceDispatch.state).toBe("queued");
 
-    // 2) Standard workflow, on payment phase (or stage index -1) with paid -> P101 allowed; not_required before payment phase -> refused (L-P3)
+    // 2) Standard workflow, on payment phase (or stage index -1) with paid or not_required -> P101 allowed (rule changed in 28.6; replaces L-P3)
     const paidUnmappedId = "01JLP2PAIDUNMAP00000000002";
     addOrder({
       publicId: paidUnmappedId,
@@ -1283,9 +1283,7 @@ describe("Increment 07 Package K (D7) — workflowWebhooks, signing, stop/retry,
       currentStageKey: "awaiting_payment",
       paymentState: "not_required",
     });
-    await expect(mod.production.requestP101(admin, { orderPublicId: notReqId })).rejects.toMatchObject({
-      reasonCode: "PAYMENT_NOT_CONFIRMED",
-    });
+    expect((await mod.production.requestP101(admin, { orderPublicId: notReqId })).state).toBe("queued");
 
     // 3) Standard workflow, on payment phase with unpaid / pending_async / partially_refunded / refunded -> refused PAYMENT_NOT_CONFIRMED
     for (const [idx, state] of (["unpaid", "pending_async", "partially_refunded", "refunded"] as const).entries()) {

@@ -3,7 +3,7 @@
  * A missing method fails closed (UNAVAILABLE) instead of silently skipping a security step.
  */
 import { DomainError } from "../../core/errors.js";
-import type { DbOrTx, Logger, Tx } from "../../core/types.js";
+import type { DbOrTx, Logger, SessionPrincipal, Tx } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import type { UserRole } from "../../../shared/domain.js";
 
@@ -162,6 +162,37 @@ export interface OrderPaymentExposure {
 export type OrderPaymentExposurePort = (tx: Tx, orderPublicId: string) => Promise<OrderPaymentExposure>;
 export function paymentExposurePort(services: Services): OrderPaymentExposurePort | null {
   return method<OrderPaymentExposurePort>((services as Partial<Services>).compliance, "orderPaymentExposureInTx");
+}
+
+export type OrderPaymentSettlementInTxPort = (
+  tx: Tx,
+  principal: SessionPrincipal,
+  input: {
+    orderPublicId: string;
+    settlement: "invoice_customer" | "paid_outside" | "no_charge";
+    method?: "cash" | "check" | "bank_transfer" | "card_offline" | "other" | undefined;
+    reference?: string | undefined;
+    idempotencyKey: string;
+    correlationId?: string | undefined;
+  },
+) => Promise<{
+  invoicePublicId: string;
+  invoiceNumber: string;
+  settlement: "invoice_customer" | "paid_outside" | "no_charge";
+  paymentState: "unpaid" | "paid";
+}>;
+
+export function orderPaymentSettlementPort(services: Services): OrderPaymentSettlementInTxPort | null {
+  return method<OrderPaymentSettlementInTxPort>((services as Partial<Services>).compliance, "settleOrderPaymentInTx");
+}
+
+export type OrderInvoiceSummaryInTxPort = (
+  orderPublicId: string,
+  dbOrTx?: DbOrTx,
+) => Promise<{ hasNonVoidInvoice: boolean; latestInvoicePublicId: string | null; latestInvoiceNumber: string | null }>;
+
+export function orderInvoiceSummaryPort(services: Services): OrderInvoiceSummaryInTxPort | null {
+  return method<OrderInvoiceSummaryInTxPort>((services as Partial<Services>).compliance, "getOrderInvoiceSummaryInTx");
 }
 
 /**

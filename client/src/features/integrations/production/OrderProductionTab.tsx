@@ -23,8 +23,9 @@ import {
   type ReactNode,
 } from "react";
 import { Link } from "wouter";
+import { createIdempotencyKey } from "@/lib/idempotencyKey";
 import { useSession } from "@/lib/session";
-import { errorMessage } from "@/lib/trpc";
+import { errorMessage, useTRPC, useTRPCClient } from "@/lib/trpc";
 import {
   Badge,
   Button,
@@ -40,7 +41,9 @@ import {
   ErrorState,
   Field,
   Input,
+  Money,
   Section,
+  Select,
   Skeleton,
   StepUpCancelledError,
   Textarea,
@@ -232,11 +235,30 @@ function ConsoleOrderAutomationPanel({
 }) {
   const prodTrpc = useProductionTRPC();
   const prodClient = useProductionClient();
+  const trpc = useTRPC();
+  const trpcClient = useTRPCClient();
   const queryClient = useQueryClient();
   const stepUp = useStepUp();
   const toast = useToast();
   const { me } = useSession();
   const isAdmin = me?.user.role === "admin";
+
+  // Increment 28.6 (A2): inline payment settlement state for unpaid orders with no invoice
+  const [settleMode, setSettleMode] = useState<"paid_outside" | null>(null);
+  const [settleConfirm, setSettleConfirm] = useState<"invoice_customer" | "no_charge" | null>(null);
+  const [settleMethod, setSettleMethod] = useState<
+    "cash" | "check" | "bank_transfer" | "card_offline" | "other" | ""
+  >("");
+  const [settleReference, setSettleReference] = useState("");
+  const [settling, setSettling] = useState(false);
+  const [settleError, setSettleError] = useState<string>();
+
+  // Increment 28.6 (A4): administrator step-up check override dialog state
+  const [overridePhase, setOverridePhase] = useState<"P101" | "P201" | null>(null);
+  const [overrideReason, setOverrideReason] = useState("");
+  const [overrideConfirmation, setOverrideConfirmation] = useState("");
+  const [overrideError, setOverrideError] = useState<string>();
+  const [overriding, setOverriding] = useState(false);
 
   const [releaseStatus, setReleaseStatus] = useState("");
   const [phase1ArtifactsConfirmed, setPhase1ArtifactsConfirmed] = useState(false);
@@ -773,6 +795,131 @@ function ConsoleOrderAutomationPanel({
     }
   };
 
+  const runSettleOrderPayment = async (
+    settlement: "invoice_customer" | "paid_outside" | "no_charge",
+  ) => {
+    setSettleError(undefined);
+    if (settlement === "paid_outside" && !settleMethod) {
+      setSettleError("Choose how the payment was received.");
+      return;
+    }
+    setSettling(true);
+    const idempotencyKey = createIdempotencyKey();
+    const payload = {
+      orderPublicId: orderId,
+      settlement,
+      ...(settlement === "paid_outside" && settleMethod
+        ? {
+            method: settleMethod,
+            ...(settleReference.trim() ? { reference: settleReference.trim() } : {}),
+          }
+        : {}),
+      idempotencyKey,
+    };
+    try {
+      const res = await stepUp.run(
+        () => trpcClient.compliance.invoices.admin.settleOrderPayment.mutate(payload),
+        {
+          reason: "Issuing an invoice or recording payment requires verifying your identity.",
+        },
+      );
+      toast.show({
+        tone: "success",
+        title:
+          settlement === "invoice_customer"
+            ? `Invoice ${res.invoiceNumber} issued`
+            : settlement === "no_charge"
+              ? `Order marked as no charge (${res.invoiceNumber})`
+              : `Payment recorded (${res.invoiceNumber})`,
+      });
+      setSettleConfirm(null);
+      setSettleMode(null);
+      setSettleMethod("");
+      setSettleReference("");
+      await Promise.all([
+        refreshOrderProduction(),
+        queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey() }),
+      ]);
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      setSettleError(errorMessage(err, "Could not update payment for this order."));
+    } finally {
+      setSettling(false);
+    }
+  };
+
+  const openOverrideDialog = (phase: "P101" | "P201") => {
+    setOverridePhase(phase);
+    setOverrideReason("");
+    setOverrideConfirmation("");
+    setOverrideError(undefined);
+  };
+
+  const closeOverrideDialog = () => {
+    if (overriding) return;
+    setOverridePhase(null);
+  };
+
+  const cleanedOverrideReason = overrideReason.trim();
+  const canSubmitOverride =
+    cleanedOverrideReason.length >= 10 &&
+    cleanedOverrideReason.length <= 500 &&
+    overrideConfirmation.trim() === "OVERRIDE";
+
+  const onSubmitOverride = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!overridePhase) return;
+    if (cleanedOverrideReason.length < 10 || cleanedOverrideReason.length > 500) {
+      setOverrideError("Enter a reason between 10 and 500 characters.");
+      return;
+    }
+    if (overrideConfirmation.trim() !== "OVERRIDE") {
+      setOverrideError("Type OVERRIDE in uppercase to confirm.");
+      return;
+    }
+    setOverriding(true);
+    setOverrideError(undefined);
+    try {
+      await stepUp.run(
+        () =>
+          prodClient.order.startWithOverride.mutate({
+            orderPublicId: orderId,
+            phase: overridePhase,
+            confirmation: "OVERRIDE",
+            reason: cleanedOverrideReason,
+            ...(overridePhase === "P101" && trimmedRelease
+              ? { releaseStatus: trimmedRelease }
+              : {}),
+            ...(overridePhase === "P201" ? { phase1ArtifactsConfirmed } : {}),
+          }),
+        {
+          reason:
+            "Starting a production phase with an override requires administrator verification.",
+        },
+      );
+      toast.show({
+        tone: "success",
+        title: `${PHASE_LABELS[overridePhase]} started with override`,
+      });
+      setOverridePhase(null);
+      await refreshOrderProduction();
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      setOverrideError(errorMessage(err, "Could not start with override."));
+    } finally {
+      setOverriding(false);
+    }
+  };
+
+  const paymentBlockedOnP101 = p101.validationErrors.some((e) => e.code === "PAYMENT_NOT_CONFIRMED");
+  const paymentSettlement = preview.data.paymentSettlement;
+  const overrideChecksForDialog =
+    overridePhase === "P101"
+      ? (p101.overridableChecks ?? [])
+      : overridePhase === "P201"
+        ? (p201.overridableChecks ?? [])
+        : [];
+
   const renderedStageActionsSlot =
     stageActionsSlot !== undefined ? (
       stageActionsSlot
@@ -883,6 +1030,161 @@ function ConsoleOrderAutomationPanel({
                 />
               ) : null}
 
+              {paymentBlockedOnP101 && paymentSettlement ? (
+                paymentSettlement.needsSettlement ? (
+                  <Callout tone="warning" title="Payment not confirmed">
+                    <div className="flex flex-col gap-3">
+                      <p>
+                        This order is unpaid and has no invoice yet.
+                        {paymentSettlement.canSettle
+                          ? " Choose how to handle payment below. Re-authentication is required."
+                          : " A team member with invoice permission can issue an invoice or record payment for this order."}
+                      </p>
+                      {settleError ? (
+                        <p className="text-sm font-medium text-danger" role="alert">
+                          {settleError}
+                        </p>
+                      ) : null}
+                      {paymentSettlement.canSettle ? (
+                        <>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={settling}
+                              onClick={() => {
+                                setSettleError(undefined);
+                                setSettleConfirm("invoice_customer");
+                              }}
+                            >
+                              Invoice the customer
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={settling}
+                              onClick={() => {
+                                setSettleError(undefined);
+                                setSettleMode((cur) => (cur === "paid_outside" ? null : "paid_outside"));
+                              }}
+                            >
+                              Record payment received outside the portal
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              disabled={settling}
+                              onClick={() => {
+                                setSettleError(undefined);
+                                setSettleConfirm("no_charge");
+                              }}
+                            >
+                              Mark as no charge
+                            </Button>
+                          </div>
+                          {settleMode === "paid_outside" ? (
+                            <div className="flex flex-col gap-3 rounded-[var(--radius-control)] border border-line bg-surface p-3">
+                              <div className="grid gap-3 sm:grid-cols-2">
+                                <Field label="Payment method" required>
+                                  <Select
+                                    value={settleMethod}
+                                    placeholder="Select method…"
+                                    options={[
+                                      { value: "cash", label: "Cash" },
+                                      { value: "check", label: "Check" },
+                                      { value: "bank_transfer", label: "Bank transfer" },
+                                      { value: "card_offline", label: "Card (offline)" },
+                                      { value: "other", label: "Other" },
+                                    ]}
+                                    onChange={(e) =>
+                                      setSettleMethod(
+                                        e.target.value as
+                                          | "cash"
+                                          | "check"
+                                          | "bank_transfer"
+                                          | "card_offline"
+                                          | "other"
+                                          | "",
+                                      )
+                                    }
+                                    disabled={settling}
+                                  />
+                                </Field>
+                                <Field label="Reference" hint="Optional.">
+                                  <Input
+                                    value={settleReference}
+                                    onChange={(e) => setSettleReference(e.target.value)}
+                                    maxLength={120}
+                                    disabled={settling}
+                                  />
+                                </Field>
+                              </div>
+                              <p className="text-xs text-muted">
+                                This issues an invoice for order{" "}
+                                <span className="font-medium text-ink">
+                                  {paymentSettlement.orderReference ?? orderId}
+                                </span>
+                                {typeof paymentSettlement.amountMinor === "number" && paymentSettlement.currency ? (
+                                  <>
+                                    {" "}
+                                    (
+                                    <Money
+                                      value={{
+                                        amountMinor: paymentSettlement.amountMinor,
+                                        currency: paymentSettlement.currency,
+                                      }}
+                                    />
+                                    )
+                                  </>
+                                ) : null}{" "}
+                                and records the payment so the order is marked paid. The customer
+                                receives a payment-received e-mail and in-app notification (plus a
+                                payment receipt e-mail when receipt e-mails are enabled), not an
+                                invoice-issued notice. Recording payment may move the order past a
+                                payment phase or queue Phase I (P101) automatically when enabled.
+                                Re-authentication is required.
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <Button
+                                  size="sm"
+                                  loading={settling}
+                                  onClick={() => void runSettleOrderPayment("paid_outside")}
+                                >
+                                  Save payment
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={settling}
+                                  onClick={() => setSettleMode(null)}
+                                >
+                                  Cancel
+                                </Button>
+                              </div>
+                            </div>
+                          ) : null}
+                        </>
+                      ) : null}
+                    </div>
+                  </Callout>
+                ) : paymentSettlement.existingInvoicePublicId ? (
+                  <Callout
+                    tone="info"
+                    title="Payment not confirmed"
+                    actions={
+                      <Button asChild size="sm" variant="secondary">
+                        <Link href={`/admin/invoices/${paymentSettlement.existingInvoicePublicId}`}>
+                          Open invoice {paymentSettlement.existingInvoiceNumber ?? ""}
+                        </Link>
+                      </Button>
+                    }
+                  >
+                    An invoice already exists for this order. Open the invoice to record payment or
+                    follow up with the customer.
+                  </Callout>
+                ) : null
+              ) : null}
+
               <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
                   disabled={!canStartP101}
@@ -893,6 +1195,12 @@ function ConsoleOrderAutomationPanel({
                 >
                   {PHASE_START_LABELS.P101}
                 </Button>
+
+                {isAdmin && p101.canOverride ? (
+                  <Button variant="secondary" onClick={() => openOverrideDialog("P101")}>
+                    Start with override
+                  </Button>
+                ) : null}
 
                 {canResendUnknownP101 ? (
                   <Button variant="secondary" onClick={() => openResendDialog("P101")}>
@@ -975,6 +1283,16 @@ function ConsoleOrderAutomationPanel({
                 >
                   {PHASE_START_LABELS.P201}
                 </Button>
+
+                {isAdmin && p201.canOverride ? (
+                  <Button
+                    variant="secondary"
+                    disabled={!phase1ArtifactsConfirmed}
+                    onClick={() => openOverrideDialog("P201")}
+                  >
+                    Start with override
+                  </Button>
+                ) : null}
 
                 {canResendUnknownP201 ? (
                   <Button variant="secondary" onClick={() => openResendDialog("P201")}>
@@ -1148,6 +1466,22 @@ function ConsoleOrderAutomationPanel({
                       {row.retryOf ? (
                         <div>
                           <Badge tone="neutral">Retry of {shortPublicId(row.retryOf)}</Badge>
+                        </div>
+                      ) : null}
+                      {row.override ? (
+                        <div className="flex flex-col gap-0.5 pt-0.5">
+                          <div>
+                            <Badge tone="warning">Started with override</Badge>
+                          </div>
+                          <div className="text-xs text-muted">
+                            {row.override.checks.map((c) => c.label).join(", ")}
+                            {row.override.overriddenByName ? ` · ${row.override.overriddenByName}` : ""}
+                            {" · "}
+                            <DateTime value={row.override.overriddenAt} />
+                          </div>
+                          {row.override.reason ? (
+                            <div className="text-xs text-muted">Reason: {row.override.reason}</div>
+                          ) : null}
                         </div>
                       ) : null}
                       {row.triggerSource ? (
@@ -1476,6 +1810,150 @@ function ConsoleOrderAutomationPanel({
             </Button>
             <Button type="submit" loading={resending}>
               {resendPhase === "P101" ? "Confirm Phase I re-send" : "Confirm Phase II re-send"}
+            </Button>
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Increment 28.6 (C3): Confirmation dialogs for single-click payment settlement actions */}
+      <Dialog
+        open={settleConfirm !== null}
+        onOpenChange={(open) => {
+          if (!open && !settling) setSettleConfirm(null);
+        }}
+        title={
+          settleConfirm === "invoice_customer"
+            ? "Invoice the customer?"
+            : "Mark this order as no charge?"
+        }
+      >
+        <div className="flex flex-col gap-4">
+          {settleConfirm === "invoice_customer" ? (
+            <p className="text-sm text-ink">
+              This creates and issues an invoice for order{" "}
+              <span className="font-medium">{paymentSettlement?.orderReference ?? orderId}</span>
+              {typeof paymentSettlement?.amountMinor === "number" && paymentSettlement.currency ? (
+                <>
+                  {" "}
+                  (
+                  <Money
+                    value={{
+                      amountMinor: paymentSettlement.amountMinor,
+                      currency: paymentSettlement.currency,
+                    }}
+                  />
+                  )
+                </>
+              ) : null}{" "}
+              and notifies the customer by e-mail and in-app notification so they can pay in the
+              portal. Re-authentication is required.
+            </p>
+          ) : (
+            <p className="text-sm text-ink">
+              This creates and issues an invoice for order{" "}
+              <span className="font-medium">{paymentSettlement?.orderReference ?? orderId}</span>
+              {typeof paymentSettlement?.amountMinor === "number" && paymentSettlement.currency ? (
+                <>
+                  {" "}
+                  (
+                  <Money
+                    value={{
+                      amountMinor: paymentSettlement.amountMinor,
+                      currency: paymentSettlement.currency,
+                    }}
+                  />
+                  )
+                </>
+              ) : null}{" "}
+              and records a full waiver so the order is marked paid. The customer receives no
+              invoice-issued or payment-received notification (only a payment receipt e-mail when
+              receipt e-mails are enabled). Recording payment may move the order past a payment
+              phase or queue Phase I (P101) automatically when enabled. Re-authentication is
+              required.
+            </p>
+          )}
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button
+              variant="secondary"
+              onClick={() => setSettleConfirm(null)}
+              disabled={settling}
+            >
+              Cancel
+            </Button>
+            <Button
+              loading={settling}
+              onClick={() => {
+                if (settleConfirm) void runSettleOrderPayment(settleConfirm);
+              }}
+            >
+              {settleConfirm === "invoice_customer" ? "Issue invoice" : "Confirm no charge"}
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+
+      {/* Increment 28.6 (A4): Administrator step-up Start with override dialog */}
+      <Dialog
+        open={overridePhase !== null}
+        onOpenChange={(open) => {
+          if (!open && !overriding) closeOverrideDialog();
+        }}
+        title={
+          overridePhase
+            ? `Start ${PHASE_LABELS[overridePhase]} with override`
+            : "Start with override"
+        }
+        description="Starts this phase even though the check below has not passed. Who started it, when, and your reason are recorded."
+      >
+        <form onSubmit={(e) => void onSubmitOverride(e)} className="flex flex-col gap-4">
+          <Callout tone="warning" title="Overridden check">
+            <ul className="list-disc space-y-1 pl-5">
+              {overrideChecksForDialog.map((check) => (
+                <li key={check.code}>{check.label}</li>
+              ))}
+            </ul>
+          </Callout>
+
+          {overrideError ? (
+            <Callout tone="danger" live="assertive">
+              {overrideError}
+            </Callout>
+          ) : null}
+
+          <Field
+            label="Reason for override"
+            hint="Required (10 to 500 characters). Stored encrypted and visible only to administrators."
+            required
+          >
+            <Textarea
+              value={overrideReason}
+              onChange={(e) => setOverrideReason(e.target.value)}
+              maxLength={500}
+              rows={3}
+              required
+            />
+          </Field>
+
+          <Field
+            label="Type OVERRIDE to confirm"
+            hint="Enter OVERRIDE in uppercase to proceed."
+            required
+          >
+            <Input
+              value={overrideConfirmation}
+              onChange={(e) => setOverrideConfirmation(e.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+              required
+            />
+          </Field>
+
+          <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+            <Button variant="secondary" onClick={closeOverrideDialog} disabled={overriding}>
+              Cancel
+            </Button>
+            <Button type="submit" loading={overriding} disabled={!canSubmitOverride}>
+              Confirm override and start
             </Button>
           </div>
         </form>

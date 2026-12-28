@@ -22,6 +22,7 @@
  */
 import { createHash } from "node:crypto";
 import { and, asc, desc, eq, gt, gte, inArray, like, lte, or, sql, type SQL } from "drizzle-orm";
+import { roleHasCapability } from "../../../../shared/capabilities.js";
 import { stageCustomerSubmits } from "../../../../shared/workflowStages.js";
 import type { ModuleDeps } from "../../../container.js";
 import { DomainError, conflict, forbidden, notFound, validation } from "../../../core/errors.js";
@@ -210,10 +211,72 @@ export interface ProductionDryRunResult {
   checkedAt: Date;
 }
 
+export type ProductionOverrideCheckCode = "PAYMENT_NOT_CONFIRMED" | "PHASE1_INTAKE_NOT_LOCKED";
+
+export interface ProductionOverrideCheckView {
+  code: ProductionOverrideCheckCode;
+  label: string;
+}
+
+export interface ProductionDispatchOverrideView {
+  overriddenAt: Date;
+  overriddenByName: string | null;
+  checks: ProductionOverrideCheckView[];
+  /** Decrypted for administrators only; always `null` for non-admin viewers. */
+  reason: string | null;
+}
+
+export interface StartWithOverrideInput {
+  orderPublicId: string;
+  phase: "P101" | "P201";
+  confirmation: string;
+  reason: string;
+  releaseStatus?: string;
+  phase1ArtifactsConfirmed?: boolean;
+}
+
+const OVERRIDABLE_CHECKS_BY_PHASE: Record<"P101" | "P201", ReadonlySet<ProductionOverrideCheckCode>> = {
+  P101: new Set<ProductionOverrideCheckCode>(["PAYMENT_NOT_CONFIRMED"]),
+  P201: new Set<ProductionOverrideCheckCode>(["PHASE1_INTAKE_NOT_LOCKED"]),
+};
+
+const OVERRIDE_CHECK_LABELS: Record<ProductionOverrideCheckCode, string> = {
+  PAYMENT_NOT_CONFIRMED: "Payment not confirmed",
+  PHASE1_INTAKE_NOT_LOCKED: "Phase 1 intake not locked",
+};
+
+function isOverridableCheckForPhase(
+  phase: "P101" | "P201",
+  code: string,
+): code is ProductionOverrideCheckCode {
+  return OVERRIDABLE_CHECKS_BY_PHASE[phase].has(code as ProductionOverrideCheckCode);
+}
+
+function overrideCheckViews(codes: readonly string[]): ProductionOverrideCheckView[] {
+  const out: ProductionOverrideCheckView[] = [];
+  for (const code of codes) {
+    if (code === "PAYMENT_NOT_CONFIRMED" || code === "PHASE1_INTAKE_NOT_LOCKED") {
+      out.push({ code, label: OVERRIDE_CHECK_LABELS[code] });
+    }
+  }
+  return out;
+}
+
+export interface ProductionPaymentSettlementView {
+  needsSettlement: boolean;
+  existingInvoicePublicId: string | null;
+  existingInvoiceNumber: string | null;
+  canSettle: boolean;
+  orderReference?: string | null;
+  amountMinor?: number | null;
+  currency?: string | null;
+}
+
 export interface ProductionOrderPreview {
   featureEnabled: boolean;
   featureConfigured: boolean;
   settingsHref: string;
+  paymentSettlement: ProductionPaymentSettlementView;
   p101: {
     configured: boolean;
     eligible: boolean;
@@ -221,6 +284,8 @@ export interface ProductionOrderPreview {
     activeState: ProductionDispatchState | null;
     validationErrors: ProductionValidationIssue[];
     disabledReasons: ProductionDisabledReason[];
+    overridableChecks: ProductionOverrideCheckView[];
+    canOverride: boolean;
     payload: P101Payload | null;
     maskedForViewer: boolean;
   };
@@ -233,6 +298,8 @@ export interface ProductionOrderPreview {
     validationErrors: ProductionValidationIssue[];
     warnings: ProductionValidationIssue[];
     disabledReasons: ProductionDisabledReason[];
+    overridableChecks: ProductionOverrideCheckView[];
+    canOverride: boolean;
     payload: P201Payload | null;
   };
   p301: ProductionLaterPhasePreview;
@@ -283,6 +350,8 @@ export interface ProductionDispatchItem {
   finalizedAt: Date | null;
   /** Scheduled next attempt timestamp when a retryable failure is queued in `job_runs`, otherwise `null`. */
   nextAttemptAt: Date | null;
+  /** Increment 28.6 (A4): non-null when an administrator started this run with a check override. */
+  override: ProductionDispatchOverrideView | null;
 }
 
 export interface RequestP101Input {
@@ -399,6 +468,7 @@ export interface ProductionWebhookService {
   ): Promise<ProductionOrderPreview>;
   requestP101(principal: SessionPrincipal, input: RequestP101Input): Promise<ProductionDispatchItem>;
   requestP201(principal: SessionPrincipal, input: RequestP201Input): Promise<ProductionDispatchItem>;
+  startWithOverride(principal: SessionPrincipal, input: StartWithOverrideInput): Promise<ProductionDispatchItem>;
   requestP301(principal: SessionPrincipal, input: RequestLaterPhaseInput): Promise<ProductionDispatchItem>;
   requestP401(principal: SessionPrincipal, input: RequestLaterPhaseInput): Promise<ProductionDispatchItem>;
   stop(principal: SessionPrincipal, input: StopProductionDispatchInput): Promise<ProductionDispatchItem>;
@@ -425,6 +495,10 @@ class OrderTrashedDeliveryAbortError extends Error {
 
 function dispatchPayloadAad(dispatchPublicId: string): string {
   return `integration_production_dispatches.payload:${dispatchPublicId}`;
+}
+
+function dispatchOverrideReasonAad(dispatchPublicId: string): string {
+  return `integration_production_dispatches.override_reason:${dispatchPublicId}`;
 }
 
 function destinationFingerprintPurpose(phase: ProductionPhase): string {
@@ -591,7 +665,35 @@ function resolveRetryRootWireKey(targetRow: DispatchRow, existingRows: readonly 
   return toWireIdempotencyKey(resolveRetryRootRow(targetRow, existingRows).idempotencyKey);
 }
 
-function toDispatchItem(row: DispatchRow, nextAttemptAt: Date | null = null): ProductionDispatchItem {
+function parseStoredOverrideChecks(raw: string | null | undefined): ProductionOverrideCheckView[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (Array.isArray(parsed)) {
+      return overrideCheckViews(parsed.filter((item): item is string => typeof item === "string"));
+    }
+  } catch {
+    // ignore malformed values
+  }
+  return [];
+}
+
+function toDispatchItem(
+  row: DispatchRow,
+  nextAttemptAt: Date | null = null,
+  overrideView?: ProductionDispatchOverrideView | null,
+): ProductionDispatchItem {
+  const defaultOverride: ProductionDispatchOverrideView | null =
+    overrideView !== undefined
+      ? overrideView
+      : row.overriddenAt
+        ? {
+            overriddenAt: row.overriddenAt,
+            overriddenByName: null,
+            checks: parseStoredOverrideChecks(row.overrideChecks),
+            reason: null,
+          }
+        : null;
   return {
     publicId: row.publicId,
     orderPublicId: row.orderPublicId,
@@ -629,12 +731,18 @@ function toDispatchItem(row: DispatchRow, nextAttemptAt: Date | null = null): Pr
     deliveredAt: row.deliveredAt ?? null,
     finalizedAt: row.finalizedAt ?? null,
     nextAttemptAt,
+    override: defaultOverride,
   };
 }
 
 async function mapDispatchItemsWithScheduledRetries(
   tx: Tx,
   rows: readonly DispatchRow[],
+  options?: {
+    viewerRole?: SessionPrincipal["role"];
+    resolveActorName?: (userId: number) => Promise<string | null>;
+    decryptOverrideReason?: (enc: string, publicId: string) => string | null;
+  },
 ): Promise<ProductionDispatchItem[]> {
   const retryingJobIds = [
     ...new Set(
@@ -653,12 +761,37 @@ async function mapDispatchItemsWithScheduledRetries(
       nextAttemptByJobId.set(jobRow.publicId, jobRow.runAt);
     }
   }
-  return rows.map((row) =>
-    toDispatchItem(
+  const actorNameCache = new Map<number, string | null>();
+  if (options?.resolveActorName) {
+    const overrideUserIds = [
+      ...new Set(rows.map((r) => r.overriddenByUserId).filter((id): id is number => id !== null)),
+    ];
+    for (const uid of overrideUserIds) {
+      actorNameCache.set(uid, await options.resolveActorName(uid));
+    }
+  }
+  const canViewReason = options?.viewerRole === "admin";
+  return rows.map((row) => {
+    let overrideView: ProductionDispatchOverrideView | null = null;
+    if (row.overriddenAt) {
+      const reason =
+        canViewReason && row.overrideReasonEnc && options?.decryptOverrideReason
+          ? options.decryptOverrideReason(row.overrideReasonEnc, row.publicId)
+          : null;
+      overrideView = {
+        overriddenAt: row.overriddenAt,
+        overriddenByName:
+          row.overriddenByUserId !== null ? (actorNameCache.get(row.overriddenByUserId) ?? null) : null,
+        checks: parseStoredOverrideChecks(row.overrideChecks),
+        reason,
+      };
+    }
+    return toDispatchItem(
       row,
       row.state === "queued" && row.attemptCount > 0 ? (nextAttemptByJobId.get(row.jobPublicId) ?? null) : null,
-    ),
-  );
+      overrideView,
+    );
+  });
 }
 
 function buildSafeDispatchAuditAttributes(
@@ -851,13 +984,15 @@ export function createProductionWebhookService(
       ? enabledStages.findIndex((s) => s.key === ctx.currentStageKey)
       : -1;
     const pastPaymentPhase = payIdx >= 0 && currentIdx >= 0 && currentIdx > payIdx;
-    // L-P3: with a payment phase present, pass only if past it OR paymentState === "paid" (`not_required` does not
-    // pass early before the payment phase). L-P4: with no payment phase, refuse only `unpaid` and `pending_async`.
+    // Increment 28.6 (A3): `not_required` (e.g. $0 / complimentary orders) passes the P101 payment check in both
+    // workflow shapes, including before a payment phase.
     const noPaymentPhaseOk =
       ctx.paymentState !== "unpaid" && ctx.paymentState !== "pending_async";
     const paymentConfirmed =
       options?.bypassPaymentStageCheck === true ||
-      (payIdx >= 0 ? pastPaymentPhase || ctx.paymentState === "paid" : noPaymentPhaseOk);
+      (payIdx >= 0
+        ? pastPaymentPhase || ctx.paymentState === "paid" || ctx.paymentState === "not_required"
+        : noPaymentPhaseOk);
 
     const intakeStage =
       enabledStages.find((s) => s.key === "phase_1_intake") ??
@@ -1590,6 +1725,11 @@ export function createProductionWebhookService(
       stageKey?: string | null;
       correlationIdOverride?: string;
       intakeGate?: "no_intake_phase" | null;
+      override?: {
+        actorUserId: number;
+        checks: ProductionOverrideCheckCode[];
+        reason: string;
+      };
     },
   ): Promise<ProductionDispatchItem> {
     if (await isOrderTrashedInTx(tx, params.orderId)) {
@@ -1626,6 +1766,10 @@ export function createProductionWebhookService(
       tx,
     );
 
+    const overrideReasonEnc = params.override
+      ? deps.crypto.encrypt(params.override.reason, dispatchOverrideReasonAad(publicId))
+      : null;
+
     await tx.insert(integrationProductionDispatches).values({
       publicId,
       orderId: params.orderId,
@@ -1659,6 +1803,10 @@ export function createProductionWebhookService(
       phase1ArtifactsConfirmed: params.phase1ArtifactsConfirmed,
       triggerSource,
       stageKey,
+      overriddenByUserId: params.override ? params.override.actorUserId : null,
+      overriddenAt: params.override ? now : null,
+      overrideChecks: params.override ? JSON.stringify(params.override.checks) : null,
+      overrideReasonEnc,
       requestedByUserId: params.principal?.userId ?? null,
       requestedByPublicId: params.principal?.userPublicId ?? null,
       correlationId,
@@ -1716,6 +1864,31 @@ export function createProductionWebhookService(
       },
       tx,
     );
+
+    if (params.override) {
+      await deps.audit.record(
+        {
+          category: "integration",
+          eventName: "integration.production.override_started",
+          action: "override",
+          outcome: "completed",
+          severity: "WARN",
+          provider: "production_webhook",
+          orderPublicId: params.orderPublicId,
+          resource: { type: "integration_production_dispatch", publicId },
+          attributes: {
+            phase: params.phase,
+            order_public_id: params.orderPublicId,
+            overridden_checks: params.override.checks.join(","),
+          },
+          safeCounts: {
+            overridden_check_count: params.override.checks.length,
+            reason_length: params.override.reason.length,
+          },
+        },
+        tx,
+      );
+    }
 
     const [inserted] = await tx
       .select()
@@ -4602,10 +4775,78 @@ export function createProductionWebhookService(
               validationErrors: p401Errors,
             });
 
+        const p101OverridableChecks = overrideCheckViews(
+          candidate.validationErrors
+            .map((e) => e.code)
+            .filter((code) => isOverridableCheckForPhase("P101", code)),
+        );
+        const p101CanOverride =
+          principal.role === "admin" &&
+          candidate.featureEnabled &&
+          candidate.featureConfigured &&
+          latestP101 === null &&
+          candidate.payload !== null &&
+          candidate.validationErrors.length > 0 &&
+          p101OverridableChecks.length === candidate.validationErrors.length;
+
+        const p201OverridableChecks = overrideCheckViews(
+          p201Errors
+            .map((e) => e.code)
+            .filter((code) => isOverridableCheckForPhase("P201", code)),
+        );
+        const p201CanOverride =
+          principal.role === "admin" &&
+          candidate.featureEnabled &&
+          candidate.featureConfigured &&
+          Boolean(deliveredP101) &&
+          latestP201 === null &&
+          previewP201Payload !== null &&
+          p201Errors.length > 0 &&
+          p201OverridableChecks.length === p201Errors.length;
+
+        const canSettle = roleHasCapability(principal.role, "invoices.manage");
+        let paymentSettlement: ProductionPaymentSettlementView = {
+          needsSettlement: false,
+          existingInvoicePublicId: null,
+          existingInvoiceNumber: null,
+          canSettle,
+          orderReference: candidate.scope.reference,
+          amountMinor: null,
+          currency: candidate.scope.currency ?? null,
+        };
+        const invoiceSummaryFn = deps.services.compliance?.getOrderInvoiceSummaryInTx;
+        if (
+          invoiceSummaryFn &&
+          (candidate.scope.totalMinor ?? 0) > 0 &&
+          candidate.scope.paymentState === "unpaid" &&
+          !isOrderCanceledStatus(candidate.scope)
+        ) {
+          const summary = await invoiceSummaryFn(access.publicId, tx);
+          const needsSettlement = !summary.hasNonVoidInvoice;
+          const subtotalAfterDiscountMinor = candidate.scope.totalMinor ?? 0;
+          const currency = candidate.scope.currency ?? "USD";
+          let amountMinor = subtotalAfterDiscountMinor;
+          const quoteTaxFn = deps.services.compliance?.quoteTaxMinor;
+          if (needsSettlement && quoteTaxFn) {
+            const quoted = await quoteTaxFn({ subtotalAfterDiscountMinor, currency }, tx);
+            amountMinor = subtotalAfterDiscountMinor + quoted.taxMinor;
+          }
+          paymentSettlement = {
+            needsSettlement,
+            existingInvoicePublicId: summary.latestInvoicePublicId,
+            existingInvoiceNumber: summary.latestInvoiceNumber,
+            canSettle,
+            orderReference: candidate.scope.reference,
+            amountMinor: needsSettlement ? amountMinor : null,
+            currency,
+          };
+        }
+
         return {
           featureEnabled: candidate.featureEnabled,
           featureConfigured: candidate.featureConfigured,
           settingsHref: PRODUCTION_SETTINGS_HREF,
+          paymentSettlement,
           p101: {
             configured: candidate.prodState.p101UrlConfigured,
             eligible: p101Eligible,
@@ -4613,6 +4854,8 @@ export function createProductionWebhookService(
             activeState: latestP101 ? (latestP101.state as ProductionDispatchState) : null,
             validationErrors: candidate.validationErrors,
             disabledReasons: p101DisabledReasons,
+            overridableChecks: p101OverridableChecks,
+            canOverride: p101CanOverride,
             payload: previewP101Payload,
             maskedForViewer,
           },
@@ -4625,6 +4868,8 @@ export function createProductionWebhookService(
             validationErrors: p201Errors,
             warnings: p201Warnings,
             disabledReasons: p201DisabledReasons,
+            overridableChecks: p201OverridableChecks,
+            canOverride: p201CanOverride,
             payload: previewP201Payload,
           },
           p301: {
@@ -5007,6 +5252,403 @@ export function createProductionWebhookService(
             intakeGate: stagePre.isFormat3 && stagePre.intakeGate === "no_intake_phase" ? "no_intake_phase" : null,
           });
           return { ok: true, item };
+        },
+      );
+
+      if (!outcome.ok) {
+        throw outcome.error;
+      }
+      return outcome.item;
+    },
+
+    async startWithOverride(principal, input): Promise<ProductionDispatchItem> {
+      const now = deps.clock.now();
+      assertProductionRedeliverPreflight(principal, now);
+      if (input.confirmation !== "OVERRIDE") {
+        throw validation("OVERRIDE_CONFIRMATION_REQUIRED", 'Type OVERRIDE to confirm starting with an override.');
+      }
+      const trimmedReason = input.reason.normalize("NFC").trim();
+      if (trimmedReason.length < 10 || trimmedReason.length > 500) {
+        throw validation(
+          "INVALID_OVERRIDE_REASON",
+          "Enter a reason between 10 and 500 characters.",
+        );
+      }
+
+      const orders = requireOrders();
+      const identity = requireIdentity();
+
+      const recordOverrideRefusal = async (tx: Tx, orderPublicId: string, reasonCode: string) => {
+        await deps.audit.record(
+          {
+            category: "integration",
+            eventName: "integration.production.override_refused",
+            action: "override",
+            outcome: "denied",
+            severity: "WARN",
+            provider: "production_webhook",
+            reasonCode,
+            orderPublicId,
+            resource: { type: "order", publicId: orderPublicId },
+            attributes: {
+              phase: input.phase,
+              order_public_id: orderPublicId,
+            },
+            safeCounts: { reason_length: trimmedReason.length },
+          },
+          tx,
+        );
+      };
+
+      const outcome = await deps.db.transaction(
+        async (tx): Promise<{ ok: true; item: ProductionDispatchItem } | { ok: false; error: DomainError }> => {
+          const access = await orders.assertCanReadOrder(principal, input.orderPublicId, {
+            tx,
+            forUpdate: true,
+          });
+          await assertProductionRedeliverInTx(deps, principal, tx);
+
+          if (input.phase === "P101") {
+            const candidate = await evaluateP101CandidateInTx(tx, access.id, input.releaseStatus);
+            if (!candidate.featureEnabled || !candidate.featureConfigured || !candidate.prodState.p101Secret) {
+              await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_WEBHOOKS_NOT_ENABLED");
+              return {
+                ok: false,
+                error: new DomainError(
+                  "NOT_CONFIGURED",
+                  "PRODUCTION_WEBHOOKS_NOT_ENABLED",
+                  "Production webhooks are disabled or incomplete.",
+                ),
+              };
+            }
+
+            if (candidate.validationErrors.length === 0) {
+              await recordOverrideRefusal(tx, access.publicId, "OVERRIDE_NOT_NEEDED");
+              return {
+                ok: false,
+                error: conflict(
+                  "OVERRIDE_NOT_NEEDED",
+                  "No overridable check is failing for Phase I (P101). Use Start instead.",
+                ),
+              };
+            }
+
+            const nonOverridable = candidate.validationErrors.find(
+              (e) => !isOverridableCheckForPhase("P101", e.code),
+            );
+            if (nonOverridable || !candidate.payload) {
+              const first = nonOverridable ?? {
+                code: "INVALID_P101_PAYLOAD",
+                message: "Order failed Phase I (P101) validation.",
+              };
+              await recordOverrideRefusal(tx, access.publicId, first.code);
+              return {
+                ok: false,
+                error:
+                  first.code === "ORDER_LOCKED" || first.code === "ORDER_CANCELED"
+                    ? conflict(first.code, first.message)
+                    : validation(first.code, first.message, {
+                        error_codes: candidate.validationErrors.map((e) => e.code),
+                      }),
+              };
+            }
+
+            const existingP101 = await tx
+              .select()
+              .from(integrationProductionDispatches)
+              .where(
+                and(
+                  eq(integrationProductionDispatches.orderId, access.id),
+                  eq(integrationProductionDispatches.phase, "P101"),
+                ),
+              )
+              .for("update")
+              .orderBy(desc(integrationProductionDispatches.id));
+
+            const effectiveP101 = existingP101.filter((r) => !isUnsentTrashStoppedRow(r));
+            if (effectiveP101.some((r) => r.state === "queued" || r.state === "sending")) {
+              await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_DISPATCH_IN_PROGRESS");
+              return {
+                ok: false,
+                error: conflict(
+                  "PRODUCTION_DISPATCH_IN_PROGRESS",
+                  "A Phase I (P101) dispatch is already queued or sending for this order.",
+                ),
+              };
+            }
+            if (effectiveP101.some((r) => r.state === "delivered")) {
+              await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_P101_ALREADY_DELIVERED");
+              return {
+                ok: false,
+                error: conflict(
+                  "PRODUCTION_P101_ALREADY_DELIVERED",
+                  "Phase I (P101) has already been delivered for this order.",
+                ),
+              };
+            }
+            if (effectiveP101.length > 0) {
+              await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_RESEND_REQUIRED");
+              return {
+                ok: false,
+                error: conflict(
+                  "PRODUCTION_RESEND_REQUIRED",
+                  "A prior Phase I (P101) attempt already ran for this order.",
+                ),
+              };
+            }
+
+            const overriddenChecks = candidate.validationErrors.map(
+              (e) => e.code as ProductionOverrideCheckCode,
+            );
+            const authHeaderValue =
+              candidate.prodState.cfg.authHeaderName !== ""
+                ? await readSecret(deps.settings, INTEGRATIONS_PRODUCTION_AUTH_VALUE, tx)
+                : null;
+            const destinationFingerprint = computeDestinationFingerprint("P101", {
+              targetUrl: candidate.prodState.p101Secret,
+              authHeaderName: candidate.prodState.cfg.authHeaderName,
+              authHeaderValue,
+              canonVersion: candidate.prodState.cfg.canonVersion,
+              runMode: candidate.prodState.cfg.runMode,
+              signingEnabled: candidate.prodState.cfg.signingEnabled,
+              signingSecret: candidate.prodState.signingSecret,
+            });
+            const p = candidate.payload;
+            const item = await enqueueDispatchInTx(tx, {
+              principal,
+              orderId: access.id,
+              orderPublicId: access.publicId,
+              orderReference: candidate.scope.reference,
+              expectedOwnerUserId: candidate.scope.ownerUserId,
+              destinationFingerprint,
+              phase: "P101",
+              payloadObject: p,
+              sentCustomerId: p.customer_id,
+              sentOrderId: p.order_id,
+              sentRunMode: p.run_mode,
+              packet: p.packet,
+              tier: p.tier,
+              bundleScopeManifest: p.bundle_scope_manifest,
+              releaseStatus: p.release_status,
+              isResend: false,
+              resendReasonCode: null,
+              phase1ArtifactsConfirmed: false,
+              override: {
+                actorUserId: principal.userId,
+                checks: overriddenChecks,
+                reason: trimmedReason,
+              },
+            });
+            const actorUser = await identity.getUser(principal.userId, { tx });
+            return {
+              ok: true,
+              item: {
+                ...item,
+                override: {
+                  overriddenAt: item.createdAt,
+                  overriddenByName: actorUser?.name ?? null,
+                  checks: overrideCheckViews(overriddenChecks),
+                  reason: trimmedReason,
+                },
+              },
+            };
+          }
+
+          // P201 override path
+          const [scope, prodState] = await Promise.all([
+            orders.getProductionScope(access.id, { tx }),
+            readProductionState(tx),
+          ]);
+          if (!scope) {
+            throw notFound("ORDER_NOT_FOUND");
+          }
+
+          if (!prodState.enabled || !prodState.configured || !prodState.p201Secret) {
+            await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_WEBHOOKS_NOT_ENABLED");
+            return {
+              ok: false,
+              error: new DomainError(
+                "NOT_CONFIGURED",
+                "PRODUCTION_WEBHOOKS_NOT_ENABLED",
+                "Production webhooks are disabled or incomplete.",
+              ),
+            };
+          }
+
+          if (isOrderLockedForProduction(scope.lockState)) {
+            await recordOverrideRefusal(tx, access.publicId, "ORDER_LOCKED");
+            return {
+              ok: false,
+              error: conflict("ORDER_LOCKED", "This order is locked and cannot dispatch production webhooks."),
+            };
+          }
+          if (isOrderCanceledStatus(scope)) {
+            await recordOverrideRefusal(tx, access.publicId, "ORDER_CANCELED");
+            return {
+              ok: false,
+              error: conflict("ORDER_CANCELED", "Canceled orders cannot dispatch production webhooks."),
+            };
+          }
+          const owner = await identity.getUser(scope.ownerUserId, { tx });
+          if (!owner || owner.status !== "active") {
+            await recordOverrideRefusal(tx, access.publicId, "ORDER_OWNER_INACTIVE");
+            return {
+              ok: false,
+              error: validation(
+                "ORDER_OWNER_INACTIVE",
+                "The order owner account must be active to dispatch production webhooks.",
+              ),
+            };
+          }
+
+          // Phase I files confirmation is NOT overridable — the operator must still tick it.
+          if (input.phase1ArtifactsConfirmed !== true) {
+            await recordOverrideRefusal(tx, access.publicId, "PHASE1_ARTIFACTS_CONFIRMATION_REQUIRED");
+            return {
+              ok: false,
+              error: validation(
+                "PHASE1_ARTIFACTS_CONFIRMATION_REQUIRED",
+                "Confirm that the Phase I final artifacts exist before sending Phase II (P201).",
+              ),
+            };
+          }
+
+          const allDispatches = await tx
+            .select()
+            .from(integrationProductionDispatches)
+            .where(eq(integrationProductionDispatches.orderId, access.id))
+            .for("update")
+            .orderBy(desc(integrationProductionDispatches.id));
+
+          const deliveredP101 = allDispatches.find(
+            (r) => r.phase === "P101" && r.state === "delivered",
+          );
+          if (!deliveredP101) {
+            await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_P101_NOT_DELIVERED");
+            return {
+              ok: false,
+              error: conflict(
+                "PRODUCTION_P101_NOT_DELIVERED",
+                "Phase I (P101) must be delivered for this order before Phase II (P201) can start.",
+              ),
+            };
+          }
+
+          const existingP201 = allDispatches.filter(
+            (r) => r.phase === "P201" && !isUnsentTrashStoppedRow(r),
+          );
+          if (existingP201.some((r) => r.state === "queued" || r.state === "sending")) {
+            await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_DISPATCH_IN_PROGRESS");
+            return {
+              ok: false,
+              error: conflict(
+                "PRODUCTION_DISPATCH_IN_PROGRESS",
+                "A Phase II (P201) dispatch is already queued or sending for this order.",
+              ),
+            };
+          }
+          if (existingP201.some((r) => r.state === "delivered")) {
+            await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_P201_ALREADY_DELIVERED");
+            return {
+              ok: false,
+              error: conflict(
+                "PRODUCTION_P201_ALREADY_DELIVERED",
+                "Phase II (P201) has already been delivered for this order.",
+              ),
+            };
+          }
+          if (existingP201.length > 0) {
+            await recordOverrideRefusal(tx, access.publicId, "PRODUCTION_RESEND_REQUIRED");
+            return {
+              ok: false,
+              error: conflict(
+                "PRODUCTION_RESEND_REQUIRED",
+                "A prior Phase II (P201) attempt already ran for this order.",
+              ),
+            };
+          }
+
+          const stagePre = await evaluateFormat3StagePreconditionsInTx(tx, access.publicId);
+          if (!stagePre.isFormat3 || stagePre.intakeLocked) {
+            await recordOverrideRefusal(tx, access.publicId, "OVERRIDE_NOT_NEEDED");
+            return {
+              ok: false,
+              error: conflict(
+                "OVERRIDE_NOT_NEEDED",
+                "No overridable check is failing for Phase II (P201). Use Start instead.",
+              ),
+            };
+          }
+
+          const p201Check = buildP201FromDeliveredP101({
+            customerId: deliveredP101.sentCustomerId,
+            orderId: deliveredP101.sentOrderId,
+            runMode: deliveredP101.sentRunMode,
+          });
+          if (!p201Check.ok) {
+            const first = p201Check.errors[0]!;
+            await recordOverrideRefusal(tx, access.publicId, first.code);
+            return {
+              ok: false,
+              error: validation(first.code, first.message, {
+                error_codes: p201Check.errors.map((e) => e.code),
+              }),
+            };
+          }
+
+          const overriddenChecks: ProductionOverrideCheckCode[] = ["PHASE1_INTAKE_NOT_LOCKED"];
+          const authHeaderValue =
+            prodState.cfg.authHeaderName !== ""
+              ? await readSecret(deps.settings, INTEGRATIONS_PRODUCTION_AUTH_VALUE, tx)
+              : null;
+          const destinationFingerprint = computeDestinationFingerprint("P201", {
+            targetUrl: prodState.p201Secret,
+            authHeaderName: prodState.cfg.authHeaderName,
+            authHeaderValue,
+            canonVersion: prodState.cfg.canonVersion,
+            runMode: prodState.cfg.runMode,
+            signingEnabled: prodState.cfg.signingEnabled,
+            signingSecret: prodState.signingSecret,
+          });
+
+          const item = await enqueueDispatchInTx(tx, {
+            principal,
+            orderId: access.id,
+            orderPublicId: access.publicId,
+            orderReference: deliveredP101.orderReference,
+            expectedOwnerUserId: scope.ownerUserId,
+            destinationFingerprint,
+            phase: "P201",
+            payloadObject: p201Check.payload,
+            sentCustomerId: p201Check.payload.customer_id,
+            sentOrderId: p201Check.payload.order_id,
+            sentRunMode: p201Check.payload.run_mode,
+            packet: null,
+            tier: null,
+            bundleScopeManifest: null,
+            releaseStatus: null,
+            isResend: false,
+            resendReasonCode: null,
+            phase1ArtifactsConfirmed: true,
+            override: {
+              actorUserId: principal.userId,
+              checks: overriddenChecks,
+              reason: trimmedReason,
+            },
+          });
+          const actorUser = await identity.getUser(principal.userId, { tx });
+          return {
+            ok: true,
+            item: {
+              ...item,
+              override: {
+                overriddenAt: item.createdAt,
+                overriddenByName: actorUser?.name ?? null,
+                checks: overrideCheckViews(overriddenChecks),
+                reason: trimmedReason,
+              },
+            },
+          };
         },
       );
 
@@ -5699,7 +6341,20 @@ export function createProductionWebhookService(
           .where(eq(integrationProductionDispatches.orderId, access.id))
           .orderBy(desc(integrationProductionDispatches.id))
           .limit(200);
-        return { items: await mapDispatchItemsWithScheduledRetries(tx, rows) };
+        const identity = requireIdentity();
+        return {
+          items: await mapDispatchItemsWithScheduledRetries(tx, rows, {
+            viewerRole: principal.role,
+            resolveActorName: async (uid) => (await identity.getUser(uid, { tx }))?.name ?? null,
+            decryptOverrideReason: (enc, publicId) => {
+              try {
+                return deps.crypto.decrypt(enc, dispatchOverrideReasonAad(publicId));
+              } catch {
+                return null;
+              }
+            },
+          }),
+        };
       });
     },
 
@@ -5775,7 +6430,20 @@ export function createProductionWebhookService(
           }
         }
 
-        return { items: await mapDispatchItemsWithScheduledRetries(tx, visibleRows) };
+        const identity = requireIdentity();
+        return {
+          items: await mapDispatchItemsWithScheduledRetries(tx, visibleRows, {
+            viewerRole: principal.role,
+            resolveActorName: async (uid) => (await identity.getUser(uid, { tx }))?.name ?? null,
+            decryptOverrideReason: (enc, publicId) => {
+              try {
+                return deps.crypto.decrypt(enc, dispatchOverrideReasonAad(publicId));
+              } catch {
+                return null;
+              }
+            },
+          }),
+        };
       });
     },
 

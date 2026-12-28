@@ -89,21 +89,39 @@ export function NewOrderForCustomerDialog({ open, ...rest }: { open: boolean; on
   return open ? <NewOrderDialogBody {...rest} /> : null;
 }
 
+type AdminOrderPaymentChoice = "decide_later" | "invoice_customer" | "paid_outside" | "no_charge";
+type OutsidePaymentMethod = "cash" | "check" | "bank_transfer" | "card_offline" | "other";
+
+const OUTSIDE_PAYMENT_METHOD_OPTIONS: Array<{ value: OutsidePaymentMethod; label: string }> = [
+  { value: "cash", label: "Cash" },
+  { value: "check", label: "Check" },
+  { value: "bank_transfer", label: "Bank transfer" },
+  { value: "card_offline", label: "Card (offline)" },
+  { value: "other", label: "Other" },
+];
+
 function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onClose: () => void; customer?: PickedCustomer | null; returnFocusRef?: RefObject<HTMLElement | null> }) {
   const open = true;
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const toast = useToast();
+  const stepUp = useStepUp();
   const [, navigate] = useLocation();
+  const { me } = useSession();
+  const canManageInvoices = me?.user.role ? roleHasCapability(me.user.role, "invoices.manage") : false;
   const catalog = useQuery(trpc.orders.catalog.list.queryOptions(undefined, { enabled: open }));
   const create = useMutation(trpc.orders.admin.createForCustomer.mutationOptions());
   const [customer, setCustomer] = useState<PickedCustomer | null>(fixed ?? null);
   const [projectName, setProjectName] = useState("");
   const [note, setNote] = useState("");
   const [quantities, setQuantities] = useState<Record<string, string>>({});
+  const [paymentChoice, setPaymentChoice] = useState<AdminOrderPaymentChoice>("decide_later");
+  const [paymentMethod, setPaymentMethod] = useState<OutsidePaymentMethod | "">("");
+  const [paymentReference, setPaymentReference] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [idempotencyKey] = useState(newIdempotencyKey);
   const products = (catalog.data ?? []).flatMap((group) => group.products.map((product) => ({ ...product, groupName: group.name })));
+  const productPriceById = new Map(products.map((product) => [product.publicId, product.priceMinor]));
   const items = Object.entries(quantities)
     .map(([productPublicId, quantity]) => ({ productPublicId, quantity: Number.parseInt(quantity, 10) }))
     .filter((item) => Number.isInteger(item.quantity) && item.quantity > 0);
@@ -114,6 +132,9 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
   const promoScope = JSON.stringify([customer?.publicId ?? null, items]);
   const [promo, setPromo] = useState<{ code: string; scope: string; label: string; discountMinor: number; currency: string } | null>(null);
   const activePromo = promo && promo.scope === promoScope ? promo : null;
+  const estimatedSubtotalMinor = items.reduce((sum, item) => sum + (productPriceById.get(item.productPublicId) ?? 0) * item.quantity, 0);
+  const estimatedTotalMinor = Math.max(0, estimatedSubtotalMinor - (activePromo?.discountMinor ?? 0));
+  const requiresPaymentChoice = estimatedTotalMinor > 0 && canManageInvoices;
   const applyPromo = async (code: string) => {
     if (!customer || items.length === 0) throw new Error("Choose a customer and at least one item first.");
     const quote = await trpcClient.orders.quoteWithPromo.mutate({ items, promoCode: code, forCustomerPublicId: customer.publicId });
@@ -126,13 +147,44 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
     if (!customer) return setError("Choose a customer.");
     if (!projectName.trim()) return setError("Enter a project name.");
     if (items.length === 0) return setError("Add at least one item.");
+    if (requiresPaymentChoice && !paymentChoice) {
+      return setError("Choose how payment should be handled for this order.");
+    }
+    if (requiresPaymentChoice && paymentChoice === "paid_outside" && !paymentMethod) {
+      return setError("Choose how the payment was received.");
+    }
+    const payload = {
+      customerPublicId: customer.publicId,
+      projectName: projectName.trim(),
+      items,
+      note: note.trim() || undefined,
+      idempotencyKey,
+      ...(activePromo ? { promoCode: activePromo.code } : {}),
+      ...(requiresPaymentChoice && paymentChoice
+        ? {
+            paymentChoice,
+            ...(paymentChoice === "paid_outside" && paymentMethod
+              ? {
+                  paymentMethod,
+                  ...(paymentReference.trim() ? { paymentReference: paymentReference.trim() } : {}),
+                }
+              : {}),
+          }
+        : {}),
+    };
+    const needsStepUp = Boolean(requiresPaymentChoice && paymentChoice && paymentChoice !== "decide_later");
     try {
-      const order = await create.mutateAsync({ customerPublicId: customer.publicId, projectName: projectName.trim(), items, note: note.trim() || undefined, idempotencyKey, ...(activePromo ? { promoCode: activePromo.code } : {}) });
+      const order = needsStepUp
+        ? await stepUp.run(() => create.mutateAsync(payload), {
+            reason: "Issuing an invoice or recording payment requires verifying your identity.",
+          })
+        : await create.mutateAsync(payload);
       await queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey() });
       toast.show({ tone: "success", title: "Order created" });
       onClose();
       navigate(`/admin/orders/${order.publicId}`);
     } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
       setError(errorMessage(err));
     }
   };
@@ -207,6 +259,62 @@ function NewOrderDialogBody({ onClose, customer: fixed, returnFocusRef }: { onCl
             onRemove={async () => setPromo(null)}
             disabled={!customer || items.length === 0 || create.isPending}
           />
+        ) : null}
+        {requiresPaymentChoice ? (
+          <div className="flex flex-col gap-3 rounded-[var(--radius-control)] border border-line p-3">
+            <RadioGroup
+              legend="Payment handling (required)"
+              value={paymentChoice}
+              onValueChange={(val) => setPaymentChoice(val as AdminOrderPaymentChoice)}
+              options={[
+                {
+                  value: "decide_later",
+                  label: "Decide later (leave unpaid)",
+                  description:
+                    "Leaves the order unpaid with no invoice. The customer receives no invoice or payment notice. Phase I (P101) stays blocked until payment is confirmed or overridden.",
+                },
+                {
+                  value: "invoice_customer",
+                  label: "Invoice the customer",
+                  description:
+                    "Creates and issues an invoice now. The customer receives an invoice-issued e-mail and in-app notification so they can pay in the portal. Requires re-authentication.",
+                },
+                {
+                  value: "paid_outside",
+                  label: "Payment received outside the portal",
+                  description:
+                    "Issues an invoice and records the payment now. The customer receives a payment-received e-mail and in-app notification (plus a payment receipt e-mail when receipt e-mails are enabled), not an invoice-issued notice. May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
+                },
+                {
+                  value: "no_charge",
+                  label: "Mark as no charge (waiver)",
+                  description:
+                    "Issues an invoice and records a full waiver now so the order is marked paid. The customer receives no invoice-issued or payment-received notification (only a payment receipt e-mail when receipt e-mails are enabled). May queue Phase I (P101) automatically when enabled on the workflow, and moves the order past a payment phase. Requires re-authentication.",
+                },
+              ]}
+            />
+            {paymentChoice === "paid_outside" ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Payment method" required>
+                  <Select
+                    value={paymentMethod}
+                    placeholder="Select method…"
+                    options={OUTSIDE_PAYMENT_METHOD_OPTIONS}
+                    onChange={(event) => setPaymentMethod(event.target.value as OutsidePaymentMethod | "")}
+                    disabled={create.isPending}
+                  />
+                </Field>
+                <Field label="Reference" hint="Optional (check number, transfer ID, receipt note).">
+                  <Input
+                    value={paymentReference}
+                    onChange={(event) => setPaymentReference(event.target.value)}
+                    maxLength={120}
+                    disabled={create.isPending}
+                  />
+                </Field>
+              </div>
+            ) : null}
+          </div>
         ) : null}
         <Field label="Note for the customer" hint="Optional.">
           <Textarea value={note} onChange={(event) => setNote(event.target.value)} maxLength={5000} rows={3} />

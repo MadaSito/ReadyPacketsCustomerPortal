@@ -594,8 +594,8 @@ export function PhaseForm({ stage, index, onChange, statusOptions, takenStatuses
       ) : null}
 
       {show("actions") ? (
-      <Region id={id("run")} headingLevel={headingLevel} title="Administrator-run phase actions"
-        description="These run only when an administrator runs this phase on an order, after a preview. Empty means nothing runs."
+      <Region id={id("run")} headingLevel={headingLevel} title="Phase actions"
+        description="The completion percentage applies automatically when this phase is completed. The other actions run only when a team member runs this phase on an order, after a preview. Empty means nothing runs."
         aside={<Badge tone={configuredActionCount(stage.stageActions) ? "info" : "neutral"}><ArrowRightLeft aria-hidden="true" className="mr-1 inline size-3.5" />{configuredActionCount(stage.stageActions)} configured</Badge>}>
         <div className="grid min-w-0 gap-3">
           {slot("actions", actionsWithoutWebhook as PhaseActionsSlotValue,

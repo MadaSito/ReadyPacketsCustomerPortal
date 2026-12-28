@@ -225,11 +225,14 @@ export function PhaseActionsSlot({
         <Heading id={id("completion-heading")} className="text-sm font-semibold text-ink">
           Order completion percentage
         </Heading>
+        <p className="text-xs text-muted">
+          Applied automatically when this phase is completed. The other actions run when a team member runs them on an order.
+        </p>
         <div className="grid min-w-0 gap-3 @2xl:grid-cols-2">
           <Field
             id={id("completion-mode")}
             label="Completion update"
-            hint="Fixed percentage or a single cryptographically sampled value inside a range."
+            hint="Fixed percentage or a single cryptographically sampled value inside a range. Values above 99% are capped at 99% until the order reaches a final (done) status."
             error={completionSummaryError}
           >
             <Select

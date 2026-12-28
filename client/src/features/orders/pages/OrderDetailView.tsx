@@ -98,7 +98,12 @@ export function OrderDetailView({ area }: { area: Area }) {
   const header = consoleArea ? order.console : null;
   const placed = formatDateTime(order.submittedAt ?? order.createdAt, "date");
   const description = consoleArea
-    ? [order.reference, header?.customer?.name ?? "Customer unavailable", `placed ${placed}`].join(" · ")
+    ? [
+        order.reference,
+        header?.customer?.name ?? "Customer unavailable",
+        `placed ${placed}`,
+        ...(header?.workflow?.label ? [`Workflow: ${header.workflow.label}`] : []),
+      ].join(" · ")
     : `Order ${order.reference}`;
 
   return (

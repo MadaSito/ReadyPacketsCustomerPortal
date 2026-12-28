@@ -608,6 +608,19 @@ export const integrationsRouter = router({
       requestP201: productionTriggerProcedure
         .input(requestP201Schema)
         .mutation(({ ctx, input }) => ctx.services.integrations.production.requestP201(ctx.session, input)),
+      startWithOverride: productionRedeliverProcedure
+        .meta({ rateLimit: "expensive" })
+        .input(
+          z.strictObject({
+            orderPublicId: ulidParamSchema,
+            phase: z.enum(["P101", "P201"]),
+            confirmation: z.literal("OVERRIDE"),
+            reason: z.string().trim().min(10).max(500),
+            releaseStatus: z.string().max(120).optional(),
+            phase1ArtifactsConfirmed: z.boolean().optional(),
+          }),
+        )
+        .mutation(({ ctx, input }) => ctx.services.integrations.production.startWithOverride(ctx.session, input)),
       requestP301: productionTriggerProcedure
         .input(requestLaterPhaseSchema)
         .mutation(({ ctx, input }) => ctx.services.integrations.production.requestP301(ctx.session, input)),

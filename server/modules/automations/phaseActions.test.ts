@@ -1167,13 +1167,14 @@ describe("automations module — Increment 07 D5 (Package F)", () => {
     admin.principal = { ...admin.principal, stepUpAt: h.clock.now() };
     const staffFresh = callerFor(staff.principal);
 
-    // Subcase B: Leaving the stage supersedes scheduled stage completion job (STAGE_LEFT)
+    // Subcase B: Leaving phase_one forward supersedes the prior manual scheduled job and
+    // (Increment 28.6 B1) schedules phase_one's automatic completion job instead.
     const ordLeave = await placeCustomerOrder(admin.principal, customer.principal);
     const prevLeave = await staffFresh.automations.orderStageActions.previewBundle({
       orderPublicId: ordLeave.publicId,
       stageKey: "phase_one",
     });
-    await staffFresh.automations.orderStageActions.runBundle({
+    const manualLeaveRun = await staffFresh.automations.orderStageActions.runBundle({
       orderPublicId: ordLeave.publicId,
       stageKey: "phase_one",
       idempotencyKey: nextKey("sched_leave"),
@@ -1182,24 +1183,30 @@ describe("automations module — Increment 07 D5 (Package F)", () => {
 
     await orders.orders.transition(staff.principal, {
       orderId: ordLeave.publicId,
-      toStatus: wf.s1, // moves into phase_two!
+      toStatus: wf.s1, // moves into phase_two, completing phase_one
       expectedVersion: 1,
     });
 
     const jobsAfterLeave = await staffFresh.automations.orderStageActions.listCompletionJobs({
       orderPublicId: ordLeave.publicId,
     });
-    expect(jobsAfterLeave.items[0]!.state).toBe("superseded");
-    expect(jobsAfterLeave.items[0]!.reasonCode).toBe("STAGE_CHANGED");
+    const manualJobAfterLeave = jobsAfterLeave.items.find(
+      (j) => j.publicId === manualLeaveRun.completionJob!.publicId,
+    );
+    const autoJobAfterLeave = jobsAfterLeave.items.find(
+      (j) => j.publicId !== manualLeaveRun.completionJob!.publicId,
+    );
+    expect(manualJobAfterLeave?.state).toBe("superseded");
+    expect(autoJobAfterLeave?.state).toBe("scheduled");
 
-    // Even if the queued worker job fires later, it does NOT touch completionPercent
+    // When the worker runs 30 minutes later, ONLY the automatic job applies (never the superseded manual job).
     h.clock.advance(30 * 60_000);
     await h.jobs.runAll(JOB_APPLY_COMPLETION);
     const [ordLeaveRow] = await t.db
       .select({ completionPercent: orderTables.orders.completionPercent })
       .from(orderTables.orders)
       .where(eq(orderTables.orders.publicId, ordLeave.publicId));
-    expect(ordLeaveRow!.completionPercent).toBeNull();
+    expect(ordLeaveRow!.completionPercent).toBe(autoJobAfterLeave!.resolvedPercent);
 
     // Refresh MFA step-up after 30-minute clock advance
     staff.principal = { ...staff.principal, stepUpAt: h.clock.now() };
