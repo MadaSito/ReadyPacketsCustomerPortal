@@ -284,27 +284,20 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
                     });
                   }
                 } else if (toIndex < fromIndex) {
-                  const targetStage = model.stages[toIndex]!;
-                  await fileLocks.liftAutoSubmissionLocksInTx(tx, {
-                    orderId: input.orderId,
-                    orderPublicId: orderRow.publicId,
-                    stageKey: model.derived ? null : targetStage.key,
-                    statusKeys: targetStage.statusKeys,
-                    trigger: "status_backward",
-                  });
+                  for (const stage of model.stages.slice(toIndex, fromIndex + 1)) {
+                    await fileLocks.liftAutoSubmissionLocksInTx(tx, {
+                      orderId: input.orderId,
+                      orderPublicId: orderRow.publicId,
+                      stageKey: model.derived ? null : stage.key,
+                      statusKeys: stage.statusKeys,
+                      trigger: "status_backward",
+                    });
+                  }
                 } else {
                   const sameStage = model.stages[toIndex]!;
                   const fromPos = sameStage.statusKeys.indexOf(input.fromStatus);
                   const toPos = sameStage.statusKeys.indexOf(input.toStatus);
-                  if (fromPos >= 0 && toPos > fromPos) {
-                    await fileLocks.autoLockPhaseFilesInTx(tx, {
-                      orderId: input.orderId,
-                      orderPublicId: orderRow.publicId,
-                      stageKey: model.derived ? null : sameStage.key,
-                      statusKeys: sameStage.statusKeys,
-                      trigger: "status_transition",
-                    });
-                  } else if (fromPos >= 0 && toPos >= 0 && toPos < fromPos) {
+                  if (fromPos >= 0 && toPos >= 0 && toPos < fromPos) {
                     await fileLocks.liftAutoSubmissionLocksInTx(tx, {
                       orderId: input.orderId,
                       orderPublicId: orderRow.publicId,

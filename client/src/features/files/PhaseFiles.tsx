@@ -7,11 +7,12 @@ import type { AppRouter } from "@server/trpc/root";
 import { apiUrl } from "@/lib/runtime";
 import { sessionFetch } from "@/lib/sessionTransport";
 import { useTRPC, useTRPCClient } from "@/lib/trpc";
-import { Button, Callout, DateTime, LoadMore } from "@/ui";
+import { Badge, Button, Callout, DateTime, LoadMore } from "@/ui";
 import {
   CustomerFileRemoveDialog,
   EARLIER_SUBMISSION_HINT,
   FILE_REMOVED_ANNOUNCEMENT,
+  LOCKED_FILE_HINT,
 } from "./CustomerFileRemoveDialog";
 import { FileAudioDialog } from "./FileAudioDialog";
 import { FileUploadPanel, type FileUploadPanelProps } from "./FileUploadPanel";
@@ -315,12 +316,20 @@ export function PhaseFileItems({ files, label, empty, include, orderId }: {
     {items.length ? <ul className="grid min-w-0 gap-2" aria-label={label}>
       {items.map((file) => <li key={file.publicId} className="grid min-w-0 items-center gap-2 rounded-md border border-line p-3 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="min-w-0">
-          <span className="block font-medium text-ink [overflow-wrap:anywhere]">{file.displayName}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="block font-medium text-ink [overflow-wrap:anywhere]">{file.displayName}</span>
+            {"locked" in file && file.locked && file.lockLabel ? (
+              <Badge tone="warning">{file.lockLabel}</Badge>
+            ) : null}
+          </div>
           <span className="text-sm text-body">{orderId
             ? <>{file.extension.toUpperCase()} · {formatBytes(file.size)} · <DateTime value={file.createdAt} format="date" /></>
             : <>{formatBytes(file.size)} · Version {file.version}</>}</span>
           {orderId && "canRemove" in file && !file.canRemove && file.removeBlockedReason === "earlier_submission" ? (
             <p className="mt-1 text-xs text-muted">{EARLIER_SUBMISSION_HINT}</p>
+          ) : null}
+          {orderId && "canRemove" in file && !file.canRemove && file.removeBlockedReason === "locked" ? (
+            <p className="mt-1 text-xs text-muted">{LOCKED_FILE_HINT}</p>
           ) : null}
         </div>
         <div className="flex min-w-0 flex-wrap gap-2">

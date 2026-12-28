@@ -223,9 +223,10 @@ export interface FilesModule extends ModuleLifecycle {
     canRemove: boolean; removeBlockedReason: RemoveBlockedReason; removedByCustomer: boolean;
     /** Increment 21 (R22): staff only — whether customers see this row, and the pointer row's version (null = following the latest). */
     isCustomerVersion?: boolean; customerVersionLock?: number | null;
-    /** Increment 28.5 (R5): per-file lock state and caller capabilities. */
+    /** Increment 28.5 (R5 / L7): per-file lock state, server-owned per-caller badge label, and caller capabilities. */
     locked: boolean;
     lockSource: FileLockSource | null;
+    lockLabel: string | null;
     lockedAt: string | null;
     canLock: boolean;
     canUnlock: boolean;
@@ -236,6 +237,8 @@ export interface FilesModule extends ModuleLifecycle {
     currentStageKey: string | null;
     stageUploadsRequired: boolean;
     canArchiveOrder: boolean;
+    canLockPhase: boolean;
+    canUnlockPhase: boolean;
   }>;
   countFilesInSlot(orderId: number, slotKey: string, tx?: Tx, options?: { statusKey?: string }): Promise<number>;
   readTranscript(principal: SessionPrincipal, filePublicId: string): Promise<{ transcript: string | null }>;
@@ -286,19 +289,25 @@ export interface FilesModule extends ModuleLifecycle {
     correlationId: string;
     items: Array<{ filePublicId: string; logicalPublicId: string; outcome: "unlocked" | "already_unlocked"; previousSource: FileLockSource | null }>;
   }>;
-  /** Increment 28.5 (R5): staff-only file history (lock state, versions, and safe audit events). */
+  /** Increment 28.5 (R5 / L5 / L6): staff-only file history (lock state, versions, and allowlisted change events). */
   history(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; limit?: number }): Promise<{
     filePublicId: string;
     logicalPublicId: string;
     displayName: string;
     lock: FileLockInfo;
+    lockLabel: string | null;
+    hasMore: boolean;
     versions: Array<{
       filePublicId: string; version: number; byteSize: number; contentType: string; visibility: FileVisibility;
+      uploadedByLabel: string;
       createdAt: string; supersededAt: string | null; deletedAt: string | null;
     }>;
     events: Array<{
-      eventName: string; action: string; outcome: string; actorRole: string;
-      occurredAt: string; correlationId: string | null; source: string | null; previousSource: string | null; stageKey: string | null;
+      label: string;
+      actorLabel: string;
+      occurredAt: string;
+      correlationId: string | null;
+      stageKey: string | null;
     }>;
   }>;
   /** Increment 28.5 (R5): internal tx port for orders — auto-lock phase files on submission (actor = system). */
@@ -861,17 +870,22 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const phaseLabel = (groupStageKey ? stageLabels.get(groupStageKey) : undefined) ?? "No phase";
         const lockRow = fileLocks.get(row.logicalPublicId);
         const isLocked = Boolean(lockRow);
+        const baseRemoval = removal.get(row.id);
+        const removeBlockedReason: RemoveBlockedReason = isLocked
+          ? (baseRemoval?.removeBlockedReason ?? (principal.role === "customer" && row.uploadedByUserId === principal.userId && !row.deletedAt && !row.supersededAt ? "locked" : null))
+          : (baseRemoval?.removeBlockedReason ?? null);
         return {
           ...output(row),
           groupStageKey,
           phaseLabel,
-          canRemove: isLocked ? false : (removal.get(row.id)?.canRemove ?? false),
-          removeBlockedReason: removal.get(row.id)?.removeBlockedReason ?? null,
+          canRemove: isLocked ? false : (baseRemoval?.canRemove ?? false),
+          removeBlockedReason,
           removedByCustomer: removedByCustomer.has(row.id),
           ...(customerVersions ? { isCustomerVersion: customerVersions.visible.has(row.id),
             customerVersionLock: customerVersions.locks.get(row.logicalPublicId) ?? null } : {}),
           locked: isLocked,
           lockSource: lockRow?.source ?? null,
+          lockLabel: formatFileLockLabel(lockRow?.source ?? null, staff),
           lockedAt: lockRow?.lockedAt.toISOString() ?? null,
           canLock: canManageLocks && !row.deletedAt && !row.derivedFromPublicId && lockRow?.source !== "manual",
           canUnlock: canAdminUnlock && isLocked && !row.deletedAt && !row.derivedFromPublicId,
@@ -883,6 +897,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       currentStageKey,
       stageUploadsRequired: stages?.format === 3,
       canArchiveOrder: principal.role === "admin" && roleHasCapability(principal.role, "files.archive.order"),
+      canLockPhase: canManageLocks,
+      canUnlockPhase: canAdminUnlock,
     };
   }
 
@@ -970,6 +986,60 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (provenance.actorRole === "system") return "Automation";
     if (provenance.actorRole === "api_key") return "API key";
     return "Not recorded";
+  }
+
+  /** Increment 28.5 (L7): server-owned per-caller lock badge text. */
+  function formatFileLockLabel(source: FileLockSource | null, staff: boolean): string | null {
+    if (!source) return null;
+    if (source === "auto_submission") return "Locked (submitted)";
+    return staff ? "Locked (manual)" : "Locked by our team";
+  }
+
+  /** Increment 28.5 (L6): allowlisted file-change events shown in the file history dialog (read/download/denial events excluded). */
+  const FILE_HISTORY_EVENT_ALLOWLIST = [
+    "file.uploaded",
+    "file.imported",
+    "file.edited_version_created",
+    "file.visibility.changed",
+    "file.customer_version.changed",
+    "file.removed",
+    "file.restored",
+    "file.locked",
+    "file.unlocked",
+  ] as const;
+
+  function formatFileHistoryEventLabel(
+    row: { eventName: string; actorRole: string; resourcePublicId: string | null },
+    attrs: Record<string, unknown>,
+    versionByPublicId: ReadonlyMap<string, number>,
+  ): string {
+    switch (row.eventName) {
+      case "file.uploaded": {
+        const ver = row.resourcePublicId ? versionByPublicId.get(row.resourcePublicId) : undefined;
+        return ver && ver > 1 ? "New version uploaded" : "Uploaded";
+      }
+      case "file.imported":
+        return "Imported";
+      case "file.edited_version_created":
+        return "Edited in the portal";
+      case "file.visibility.changed": {
+        if (attrs.to_visibility === "customer_visible") return "Shown to customer";
+        if (attrs.to_visibility === "staff_only") return "Hidden from customer";
+        return "Visibility changed";
+      }
+      case "file.customer_version.changed":
+        return "Customer-shown version changed";
+      case "file.removed":
+        return row.actorRole === "customer" ? "Removed by customer" : "Moved to trash";
+      case "file.restored":
+        return "Restored";
+      case "file.locked":
+        return attrs.source === "auto_submission" ? "Locked on submission" : "Locked by team";
+      case "file.unlocked":
+        return row.actorRole === "system" ? "Unlocked (phase reopened)" : "Unlocked by administrator";
+      default:
+        return "Updated";
+    }
   }
 
   async function classifyObject(info: StoredObjectInfo, displayName: string, options: FileRules) {
@@ -2484,10 +2554,13 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           ? await tx
               .select({ id: orderFiles.id, publicId: orderFiles.publicId, logicalPublicId: orderFiles.logicalPublicId, stageKey: orderFiles.stageKey })
               .from(orderFiles)
-              .where(predicate)
+              .leftJoin(
+                orderFileLocks,
+                and(eq(orderFileLocks.orderId, orderFiles.orderId), eq(orderFileLocks.logicalPublicId, orderFiles.logicalPublicId)),
+              )
+              .where(and(predicate, or(isNull(orderFileLocks.orderId), ne(orderFileLocks.source, "manual"))))
               .orderBy(asc(orderFiles.id))
               .limit(FILE_LOCK_BULK_CAP + 1)
-              .for("update")
           : [];
         const capped = rows.length > FILE_LOCK_BULK_CAP;
         const targets = rows.slice(0, FILE_LOCK_BULK_CAP);
@@ -2577,10 +2650,13 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           ? await tx
               .select({ id: orderFiles.id, publicId: orderFiles.publicId, logicalPublicId: orderFiles.logicalPublicId, stageKey: orderFiles.stageKey })
               .from(orderFiles)
+              .innerJoin(
+                orderFileLocks,
+                and(eq(orderFileLocks.orderId, orderFiles.orderId), eq(orderFileLocks.logicalPublicId, orderFiles.logicalPublicId)),
+              )
               .where(predicate)
               .orderBy(asc(orderFiles.id))
               .limit(FILE_LOCK_BULK_CAP + 1)
-              .for("update")
           : [];
         const capped = rows.length > FILE_LOCK_BULK_CAP;
         const targets = rows.slice(0, FILE_LOCK_BULK_CAP);
@@ -2637,15 +2713,15 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       });
     },
     async history(principal, input) {
-      requireFull(principal);
-      if (principal.role !== "staff" && principal.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
-      const maxEvents = Math.min(Math.max(input.limit ?? 50, 1), 100);
+      fullCapability(principal, "files.read_all");
+      const maxEvents = Math.min(Math.max(input.limit ?? 100, 1), 100);
       return currentTx(async (tx) => {
         const order = await deps.services.orders.assertCanReadOrder(principal, input.orderPublicId, { tx });
         const current = await requireCurrent(principal, tx);
-        if (current.role !== "staff" && current.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+        fullCapability({ ...principal, role: current.role, stepUpAt: current.stepUpAt }, "files.read_all");
         const row = await findFile(input.filePublicId, tx);
         if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
+        await requireStageRead(principal, row, tx);
         const versionRows = await tx
           .select()
           .from(orderFiles)
@@ -2657,12 +2733,12 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, row.logicalPublicId)))
           .limit(1);
         const filePublicIds = [...new Set([row.publicId, row.logicalPublicId, ...versionRows.map((v) => v.publicId)])];
-        const auditRows = await tx
+        const rawAuditRows = await tx
           .select({
             eventName: auditEvents.eventName,
-            action: auditEvents.action,
-            outcome: auditEvents.outcome,
             actorRole: auditEvents.actorRole,
+            actorUserId: auditEvents.actorUserId,
+            resourcePublicId: auditEvents.resourcePublicId,
             occurredAt: auditEvents.occurredAt,
             correlationId: auditEvents.correlationId,
             attributes: auditEvents.attributes,
@@ -2672,22 +2748,43 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             and(
               eq(auditEvents.resourceType, "file"),
               inArray(auditEvents.resourcePublicId, filePublicIds),
+              inArray(auditEvents.eventName, [...FILE_HISTORY_EVENT_ALLOWLIST]),
+              eq(auditEvents.outcome, "completed"),
               eq(auditEvents.durability, "durable"),
             ),
           )
           .orderBy(desc(auditEvents.id))
-          .limit(maxEvents);
+          .limit(maxEvents + 1);
+        const hasMore = rawAuditRows.length > maxEvents;
+        const auditRows = rawAuditRows.slice(0, maxEvents);
+        const versionOutputs = versionRows.map((v) => output(v));
+        const provenance = await uploadProvenance(order.publicId, versionOutputs, tx);
+        const userIds = [
+          ...new Set([
+            ...Array.from(provenance.values())
+              .map((p) => p.actorUserId)
+              .filter((id): id is number => id !== null),
+            ...auditRows
+              .map((e) => e.actorUserId)
+              .filter((id): id is number => id !== null),
+          ]),
+        ];
+        const displayNames = await resolveUploaderNames(order.publicId, userIds, tx);
+        const versionByPublicId = new Map<string, number>(versionRows.map((v) => [v.publicId, v.version]));
         return {
           filePublicId: row.publicId,
           logicalPublicId: row.logicalPublicId,
           displayName: output(row).displayName,
           lock: toFileLockInfo(lockRow),
+          lockLabel: formatFileLockLabel(lockRow?.source ?? null, true),
+          hasMore,
           versions: versionRows.map((v) => ({
             filePublicId: v.publicId,
             version: v.version,
             byteSize: v.byteSize,
             contentType: v.contentType,
             visibility: v.visibility,
+            uploadedByLabel: formatUploadedByLabel(principal, true, provenance.get(v.publicId), displayNames),
             createdAt: v.createdAt.toISOString(),
             supersededAt: v.supersededAt?.toISOString() ?? null,
             deletedAt: v.deletedAt?.toISOString() ?? null,
@@ -2695,14 +2792,15 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           events: auditRows.map((e) => {
             const attrs = (e.attributes && typeof e.attributes === "object" ? e.attributes : {}) as Record<string, unknown>;
             return {
-              eventName: e.eventName,
-              action: e.action,
-              outcome: e.outcome,
-              actorRole: e.actorRole,
+              label: formatFileHistoryEventLabel(e, attrs, versionByPublicId),
+              actorLabel: formatUploadedByLabel(
+                principal,
+                true,
+                { actorRole: e.actorRole, actorUserId: e.actorUserId, uploadedByTeam: isTeamActorRole(e.actorRole) },
+                displayNames,
+              ),
               occurredAt: e.occurredAt.toISOString(),
               correlationId: e.correlationId ?? null,
-              source: typeof attrs.source === "string" ? attrs.source : null,
-              previousSource: typeof attrs.previous_source === "string" ? attrs.previous_source : null,
               stageKey: typeof attrs.stage_key === "string" ? attrs.stage_key : null,
             };
           }),

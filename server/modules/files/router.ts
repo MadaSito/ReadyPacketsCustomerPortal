@@ -75,8 +75,8 @@ export const filesRouter = router({
   unlockPhase: adminProcedure.meta({ rateLimit: "form_submission" })
     .input(z.strictObject({ orderPublicId: id, stageKey: stageKeySchema }))
     .mutation(({ ctx, input }) => ctx.services.files.unlockPhaseFiles(ctx.session, input)),
-  /** Increment 28.5 (R5): staff-only file history (lock state, versions, and audit events). */
-  history: staffProcedure
+  /** Increment 28.5 (R5 / L5): staff-only file history (lock state, versions, and change events). */
+  history: staffProcedure.use(requireCapability("files.read_all"))
     .input(z.strictObject({ orderPublicId: id, filePublicId: id, limit: z.number().int().min(1).max(100).optional() }))
     .query(({ ctx, input }) => ctx.services.files.history(ctx.session, input)),
   admin: router({

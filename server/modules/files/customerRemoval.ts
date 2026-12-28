@@ -48,8 +48,8 @@ export interface RemovalWindow {
 }
 
 export type RemovalRefusal = "not_found" | "not_removable" | "earlier_submission";
-/** Advisory reason for the client (R28 earlier submission, R29 per-order cap); other refusals give no reason. */
-export type RemoveBlockedReason = "earlier_submission" | "removal_limit" | null;
+/** Advisory reason for the client (R28 earlier submission, R29 per-order cap, 28.5 locked); other refusals give no reason. */
+export type RemoveBlockedReason = "earlier_submission" | "removal_limit" | "locked" | null;
 
 /**
  * The part of the predicate that needs only the file row (L1): run before any order or phase check, so a deleted,

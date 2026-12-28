@@ -6,6 +6,8 @@ import { Callout, ConfirmDialog } from "@/ui";
 
 export const EARLIER_SUBMISSION_HINT =
   "Files from an earlier submission can only be removed by our team.";
+export const LOCKED_FILE_HINT =
+  "This file is locked and can't be changed or removed.";
 export const UNIFORM_NOT_FOUND_MESSAGE =
   "This file can no longer be removed. Refresh the page to see the current files.";
 export const DEFAULT_REMOVAL_LIMIT_MESSAGE =
