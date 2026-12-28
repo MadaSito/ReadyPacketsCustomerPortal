@@ -687,6 +687,14 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
       let version: number;
       let moved: Awaited<ReturnType<StagesDeps["orders"]["applyStatusInTx"]>> | null = null;
       let moveRefused: string | null = null;
+      // Increment 28.5 (R5): auto-lock all active head files of this phase in the SAME transaction as submission.
+      await runtime.autoLockPhaseFilesInTx(tx, {
+        orderId: view.id,
+        orderPublicId: view.publicId,
+        stageKey: stage.key,
+        statusKeys: stage.statusKeys,
+        trigger: kind === "submit" ? "stage_submit" : "stage_next",
+      });
       if (target) {
         // Review L-S1: a refused move (gate, requirement) keeps the submit and its acceptance; the customer is then
         // offered the choice (waitingOn status_action) and meets the gate with its normal prompt.
@@ -876,6 +884,13 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
         else {
           version = await bumpVersion(tx, view.id, view.version);
           if (reopenForChanges) {
+            await runtime.liftAutoSubmissionLocksInTx(tx, {
+              orderId: view.id,
+              orderPublicId: view.publicId,
+              stageKey: stage.key,
+              statusKeys: stage.statusKeys,
+              trigger: "stage_review_changes_requested",
+            });
             await applyPhaseTemplatesInTx(
               tx,
               { crypto: deps.crypto, clock: deps.clock, audit: deps.audit },
@@ -949,6 +964,14 @@ function throwCustomerUploadDenial(denial: CustomerUploadDenial): never {
             .update(orderPhaseLocks)
             .set({ state: "unlocked", unlockedAt: now, unlockedByUserId: principal.userId, unlockNotePublicId: notePublicId, version: lock.version + 1, updatedAt: now })
             .where(eq(orderPhaseLocks.id, lock.id));
+        // Increment 28.5 (R5): lift auto_submission locks on this phase in the same transaction; manual locks stay.
+        await runtime.liftAutoSubmissionLocksInTx(tx, {
+          orderId: view.id,
+          orderPublicId: view.publicId,
+          stageKey: stage.key,
+          statusKeys: stage.statusKeys,
+          trigger: "stage_reopen",
+        });
         let version: number;
         if (index !== projection.currentIndex) {
           const moved = await deps.orders.applyStatusInTx(tx, {

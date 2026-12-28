@@ -235,6 +235,21 @@ function probes(): Record<string, Probe> {
     "files.customerRemove": {
       kind: "mutation", input: () => ({ orderPublicId: o.phaseOrderId, filePublicId: o.phaseFileId, idempotencyKey: key("customer-remove") }),
     },
+    "files.lock": {
+      kind: "mutation", input: () => ({ orderPublicId: o.phaseOrderId, filePublicId: o.phaseFileId }), denial: consoleOnly,
+    },
+    "files.unlock": {
+      kind: "mutation", input: () => ({ orderPublicId: o.phaseOrderId, filePublicId: o.phaseFileId }), denial: consoleOnly,
+    },
+    "files.lockPhase": {
+      kind: "mutation", input: () => ({ orderPublicId: o.phaseOrderId, stageKey: intake }), denial: consoleOnly,
+    },
+    "files.unlockPhase": {
+      kind: "mutation", input: () => ({ orderPublicId: o.phaseOrderId, stageKey: intake }), denial: consoleOnly,
+    },
+    "files.history": {
+      kind: "query", input: () => ({ orderPublicId: o.phaseOrderId, filePublicId: o.phaseFileId }), denial: consoleOnly,
+    },
     "fileArchives.request": { kind: "mutation", input: phaseRef },
     "fileArchives.latest": { kind: "query", input: phaseRef, denial: { code: "EMPTY" } },
     "fileArchives.status": { kind: "query", input: () => ({ archiveId: o.archiveId }) },

@@ -22,6 +22,7 @@ import { and, count, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm
 import { DomainError, notFound } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
 import type { AuditEventInput, SessionPrincipal, Tx } from "../../core/types.js";
+import { assertFileNotLocked } from "./locks.js";
 import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFiles, type ExternalCopyRetained } from "./schema.js";
 
 type FileRow = typeof orderFiles.$inferSelect;
@@ -47,8 +48,8 @@ export interface RemovalWindow {
 }
 
 export type RemovalRefusal = "not_found" | "not_removable" | "earlier_submission";
-/** Advisory reason for the client (R28 earlier submission, R29 per-order cap); other refusals give no reason. */
-export type RemoveBlockedReason = "earlier_submission" | "removal_limit" | null;
+/** Advisory reason for the client (R28 earlier submission, R29 per-order cap, 28.5 locked); other refusals give no reason. */
+export type RemoveBlockedReason = "earlier_submission" | "removal_limit" | "locked" | null;
 
 /**
  * The part of the predicate that needs only the file row (L1): run before any order or phase check, so a deleted,
@@ -187,6 +188,7 @@ export function createCustomerRemoval(deps: CustomerRemovalDeps) {
     if (refusal) throw refusalError(refusal);
     if (!(await deps.isCustomerVersion(file, tx))) throw notFound("FILE_NOT_FOUND");
     if ((await deps.pinnedLogicalIds([file.logicalPublicId], tx)).size) throw refusalError("not_removable");
+    await assertFileNotLocked(tx, file.orderId, file.logicalPublicId, { forUpdate: true });
     const versionIds = chain.map((row) => row.publicId);
     const derivatives = await tx.select().from(orderFiles).where(and(inArray(orderFiles.derivedFromPublicId, versionIds),
       eq(orderFiles.orderId, file.orderId), isNull(orderFiles.purgedAt))).orderBy(orderFiles.id).for("update");

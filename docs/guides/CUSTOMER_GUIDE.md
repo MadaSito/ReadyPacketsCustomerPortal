@@ -401,6 +401,7 @@ The first time you sign in, we may show you a few welcome screens before you rea
 - **Saved billing information.** Save your billing contact and address under **Account → Billing information**, or when you register. At checkout, choose **Use my saved billing information** or **Enter different billing information**, and tick **Save as my billing information** to keep the new details. **Clear billing information** removes them. Invoices that were already issued never change.
 - **After paying.** The return page checks your payment with Stripe and shows "Payment received" with **Continue to your order**. If the payment is still processing, use **Check payment status**. Do not pay again.
 - **Choosing a tier** shows that tier's outcome and deliverables.
+- **Locked files after submission (increment 28.5).** When you submit a phase, files in that phase are marked **Locked (submitted)**. You can still view and download them, while replacing, editing, or removing them is unavailable unless the team reopens the phase or an administrator unlocks the file.
 
 ## Privacy and analytics
 

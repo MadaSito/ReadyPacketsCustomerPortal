@@ -59,6 +59,26 @@ export const filesRouter = router({
     .mutation(({ ctx, input }) => ctx.services.files.customerRemove(ctx.session, input)),
   restore: staffProcedure.use(requireCapability("files.manage")).input(file)
     .mutation(({ ctx, input }) => ctx.services.files.restore(ctx.session, input.fileId)),
+  /** Increment 28.5 (R5): manual per-file lock (`files.manage`, source `manual`, idempotent). */
+  lock: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "form_submission" })
+    .input(z.strictObject({ orderPublicId: id, filePublicId: id }))
+    .mutation(({ ctx, input }) => ctx.services.files.lockFile(ctx.session, input)),
+  /** Increment 28.5 (R5): manual per-file unlock (administrator role, idempotent). */
+  unlock: adminProcedure.meta({ rateLimit: "form_submission" })
+    .input(z.strictObject({ orderPublicId: id, filePublicId: id }))
+    .mutation(({ ctx, input }) => ctx.services.files.unlockFile(ctx.session, input)),
+  /** Increment 28.5 (R5): phase-level manual lock-all (`files.manage`, bulk cap 100, idempotent). */
+  lockPhase: staffProcedure.use(requireCapability("files.manage")).meta({ rateLimit: "form_submission" })
+    .input(z.strictObject({ orderPublicId: id, stageKey: stageKeySchema }))
+    .mutation(({ ctx, input }) => ctx.services.files.lockPhaseFiles(ctx.session, input)),
+  /** Increment 28.5 (R5): phase-level manual unlock-all (administrator role, bulk cap 100, idempotent). */
+  unlockPhase: adminProcedure.meta({ rateLimit: "form_submission" })
+    .input(z.strictObject({ orderPublicId: id, stageKey: stageKeySchema }))
+    .mutation(({ ctx, input }) => ctx.services.files.unlockPhaseFiles(ctx.session, input)),
+  /** Increment 28.5 (R5 / L5): staff-only file history (lock state, versions, and change events). */
+  history: staffProcedure.use(requireCapability("files.read_all"))
+    .input(z.strictObject({ orderPublicId: id, filePublicId: id, limit: z.number().int().min(1).max(100).optional() }))
+    .query(({ ctx, input }) => ctx.services.files.history(ctx.session, input)),
   admin: router({
     get: adminProcedure.query(({ ctx }) => ctx.services.files.adminOverview(ctx.session)),
     setTypeRules: adminProcedure.use(requireCapability("platform.settings.manage")).input(fileRulesSchema)

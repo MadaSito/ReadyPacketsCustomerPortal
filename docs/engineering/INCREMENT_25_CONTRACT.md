@@ -1388,7 +1388,7 @@ BACKUP_DELETE_PARTIAL and the count is dropped).
 
 ## Appendix — table classification (r2 content of the manifest)
 
-REMOVE 119, REMOVE_OWNED 18, ERASE 1, KEEP 37, CONFIG 48, BACKUP 1 (224 tables with `factory_reset_runs`; addendum A2).
+REMOVE 120, REMOVE_OWNED 18, ERASE 1, KEEP 37, CONFIG 48, BACKUP 1 (225 tables with `factory_reset_runs`; addendum A2, plus `order_file_locks` in migration 0024).
 
 | Table | Class | Note |
 | --- | --- | --- |

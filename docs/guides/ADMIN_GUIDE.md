@@ -3006,6 +3006,18 @@ administrator:
 The portal is an authenticated application and is intentionally **not indexed**: `/robots.txt` returns
 `Disallow: /` ([ADR 0010](../adr/0010-indexing-boundary.md)). Search engine work belongs to the public marketing site.
 
+## File locking (increment 28.5)
+
+Order files lock automatically when a phase is submitted so submitted records stay intact during review.
+
+- **Automatic locks.** Submitting a phase or moving an order forward out of a phase locks that phase's current files in the same transaction (`Locked (submitted)`). After submission, team members also cannot change, replace, edit, or delete those files until an administrator unlocks them. Moving a status forward within the same phase does not auto-lock files. Downloads and read-only views remain available; uploading a new version, editing a Word document, changing visibility, changing the customer-shown version, removing, or restoring returns a conflict until unlocked.
+- **Reopening a phase.** When staff reopen a phase (`orders.phases.unlock` or `orders.stages.reopen`) or move an order back to an earlier phase, automatic submission locks on that phase and any intervening phases back to the previous phase are lifted while manual locks remain in place. Submitting a phase again re-applies automatic locks.
+- **Manual locks and phase actions.** Staff with `files.manage` can lock an individual file (`Lock file`) or use **Lock all in phase** on the console Files tab. Only administrators can unlock an individual file (`Unlock file`) or use **Unlock all in phase**; unlocking lets team members change the file again, while customer permissions continue to follow the order's phase rules as before. Phase actions select only files needing the change, process up to 100 files per run, and can be repeated until complete.
+- **Files added later and earlier orders.** Files added to a phase after it has already been submitted are not locked automatically, and phases submitted before file locking was enabled are not backfilled. Use **Lock file** or **Lock all in phase** when you want those files locked.
+- **Order-level precedence.** Order-level locks, legal holds, completed orders, and canceled orders always take precedence over individual file locks.
+- **File history.** Console users with `files.read_all` can open **File history** from a file's action menu to review its lock status, versions, and recent change events (downloads, playback, and access denials are excluded). Up to the latest 100 changes are shown, and event history is limited by the workspace's audit retention window.
+- **Portable transfer and backups.** File locks are not transferred in portable export/import packages; full database backups include `order_file_locks` rows.
+
 ## Feature status summary
 
 | Area | Status |

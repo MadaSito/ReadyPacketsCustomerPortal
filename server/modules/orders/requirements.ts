@@ -17,8 +17,9 @@ import type { Services } from "../../container.js";
 import type { ActorCheck } from "./actor.js";
 import type { OrderGatesService } from "./gates.js";
 import { ORDER_NOT_FOUND, orderLocked, type OrderPolicy } from "./policy.js";
-import { engagementPort } from "./ports.js";
+import { engagementPort, fileLockPort } from "./ports.js";
 import { orderAcknowledgements, orderNotes, orderPhaseLocks, orders, orderTaskNotes, orderTaskWaivers } from "./schema.js";
+import { stageModelOf } from "./stageModel.js";
 import type { OrderAccessView } from "./types.js";
 import type { BoundWorkflow, WorkflowService } from "./workflows.js";
 import {
@@ -838,7 +839,22 @@ export function createRequirementsService(deps: RequirementsDeps) {
           tx,
         );
         const bound = await workflows.byVersionId(tx, view.workflowVersionId);
-        const label = bound.definition.phases?.find((phase) => phase.key === input.phaseKey)?.label ?? input.phaseKey;
+        const model = stageModelOf(bound.definition);
+        const stage = model.stages.find((s) => s.key === input.phaseKey);
+        const phase = bound.definition.phases?.find((p) => p.key === input.phaseKey);
+        const label = stage?.staffLabel ?? phase?.label ?? input.phaseKey;
+        const phaseStatusKeys = stage?.statusKeys ?? bound.definition.states.filter((s) => s.phase === input.phaseKey).map((s) => s.key);
+        // Increment 28.5 (R5 / L3): lift auto_submission locks on this phase in the same transaction; manual locks stay.
+        // Use the stage key for format-3 workflows and status keys for derived workflows (same rule as stageRuntime).
+        if (!model.derived || phaseStatusKeys.length > 0) {
+          await fileLockPort(deps.services)?.liftAutoSubmissionLocksInTx(tx, {
+            orderId: view.id,
+            orderPublicId: view.publicId,
+            stageKey: model.derived ? null : (stage?.key ?? input.phaseKey),
+            statusKeys: phaseStatusKeys,
+            trigger: "phase_unlock",
+          });
+        }
         return { view, label };
       });
       if (input.notifyCustomer) {

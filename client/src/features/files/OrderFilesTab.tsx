@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, FileText, MoreHorizontal, Trash2 } from "lucide-react";
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { Download, FileText, History, Lock, MoreHorizontal, Trash2, Unlock } from "lucide-react";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "wouter";
 import type { inferRouterOutputs } from "@trpc/server";
 import type { FileRecord, UploadIntent } from "@server/modules/files/index";
@@ -17,6 +17,7 @@ import {
   CustomerFileRemoveDialog,
   EARLIER_SUBMISSION_HINT,
   FILE_REMOVED_ANNOUNCEMENT,
+  LOCKED_FILE_HINT,
 } from "./CustomerFileRemoveDialog";
 import { FileAudioDialog } from "./FileAudioDialog";
 import { categoryLabels, FileUploadPanel, type UploadedFileSummary } from "./FileUploadPanel";
@@ -73,6 +74,14 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   const librarySectionRef = useRef<HTMLDivElement>(null);
   const [playing, setPlaying] = useState<FileRecord | null>(null);
   const [showVersionConfirm, setShowVersionConfirm] = useState<LibraryFileRecord | null>(null);
+  const [historyTarget, setHistoryTarget] = useState<LibraryFileRecord | null>(null);
+  const [lockConfirm, setLockConfirm] = useState<
+    | { kind: "unlock_file"; file: LibraryFileRecord }
+    | { kind: "lock_phase"; phaseKey: string; phaseLabel: string }
+    | { kind: "unlock_phase"; phaseKey: string; phaseLabel: string }
+    | null
+  >(null);
+  const lockConfirmReturnFocusRef = useRef<HTMLElement | null>(null);
   const [uploadPhaseKey, setUploadPhaseKey] = useState("");
   const [archivePhaseKey, setArchivePhaseKey] = useState("");
   const [intent, setIntent] = useState<UploadIntent>("document");
@@ -95,6 +104,24 @@ export default function OrderFilesTab({ orderId, area }: Props) {
   });
   const remove = useMutation(trpc.files.remove.mutationOptions());
   const restore = useMutation(trpc.files.restore.mutationOptions());
+  const lockFileMut = useMutation({
+    mutationFn: (input: { orderPublicId: string; filePublicId: string }) => api.files.lock.mutate(input),
+  });
+  const unlockFileMut = useMutation({
+    mutationFn: (input: { orderPublicId: string; filePublicId: string }) => api.files.unlock.mutate(input),
+  });
+  const lockPhaseMut = useMutation({
+    mutationFn: (input: { orderPublicId: string; stageKey: string }) => api.files.lockPhase.mutate(input),
+  });
+  const unlockPhaseMut = useMutation({
+    mutationFn: (input: { orderPublicId: string; stageKey: string }) => api.files.unlockPhase.mutate(input),
+  });
+  const historyQuery = useQuery({
+    queryKey: ["files.history", orderId, historyTarget?.publicId ?? null],
+    queryFn: () => api.files.history.query({ orderPublicId: orderId, filePublicId: historyTarget!.publicId }),
+    enabled: consoleArea && !!historyTarget,
+    retry: false,
+  });
   const loadedRows = list.data?.pages.flatMap((page) => page.items) ?? [];
   const first = list.data?.pages[0];
   const phases = first?.phases ?? [];
@@ -125,6 +152,12 @@ export default function OrderFilesTab({ orderId, area }: Props) {
       canRemove: false,
       removeBlockedReason: null,
       removedByCustomer: false,
+      locked: false,
+      lockSource: null,
+      lockLabel: null,
+      lockedAt: null,
+      canLock: false,
+      canUnlock: false,
     }];
   }) : [];
   const rows = fallbackUploadedRows.length ? [...loadedRows, ...fallbackUploadedRows] : loadedRows;
@@ -281,10 +314,16 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                     {consoleArea && file.deletedAt && file.removedByCustomer ? (
                       <Badge tone="neutral">Removed by customer</Badge>
                     ) : null}
+                    {file.locked && file.lockLabel ? (
+                      <Badge tone="warning">{file.lockLabel}</Badge>
+                    ) : null}
                   </div>
                   <span className="text-sm text-muted">{file.extension.toUpperCase()} · {formatBytes(file.size)}</span>
                   {!consoleArea && !file.deletedAt && !file.canRemove && file.removeBlockedReason === "earlier_submission" ? (
                     <span className="block text-xs text-muted">{EARLIER_SUBMISSION_HINT}</span>
+                  ) : null}
+                  {!consoleArea && !file.deletedAt && !file.canRemove && file.removeBlockedReason === "locked" ? (
+                    <span className="block text-xs text-muted">{LOCKED_FILE_HINT}</span>
                   ) : null}
                   {file.conversionState ? <span className="block text-sm text-body">
                     {file.conversionState === "converting" ? "Re-encoding to WebM/Opus. Original kept." : file.conversionState === "converted" ? "Original audio. WebM/Opus copy available." :
@@ -309,20 +348,50 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                 { key: "created", header: "Uploaded", className: "whitespace-nowrap px-2.5", cell: (file) => <span className="whitespace-nowrap"><DateTime value={file.createdAt} format="date" /></span> },
               ]}
               rowActions={(file) => {
-                const canReplace = canChange && !!policy?.extensions.length && !file.deletedAt && !file.supersededAt && !file.derivedFromPublicId &&
+                const canReplace = canChange && !file.locked && !!policy?.extensions.length && !file.deletedAt && !file.supersededAt && !file.derivedFromPublicId &&
                   (!first?.stageUploadsRequired || !!file.stageKey) &&
                   (consoleArea || (file.category !== "deliverable" && file.uploadedByTeam !== true)) &&
                   (!file.slotKey || (!!slots?.slots.some((slot) => slot.key === file.slotKey) && file.statusKey === slots?.statusKey));
                 const staffActions = consoleArea && canChange && !file.derivedFromPublicId;
+                const staffMutate = staffActions && !file.locked;
+                const menuItems = [
+                  ...(canReplace ? [{ label: "Upload new version", onSelect: () => setReplacement(file) }] : []),
+                  ...(consoleArea && file.canLock ? [{
+                    label: "Lock file",
+                    onSelect: () => {
+                      void (async () => {
+                        try {
+                          await lockFileMut.mutateAsync({ orderPublicId: orderId, filePublicId: file.publicId });
+                          await reload();
+                          toast.show({ tone: "success", title: "File locked" });
+                        } catch (error) {
+                          toast.show({ tone: "danger", title: "Could not lock file", description: errorMessage(error, "Try again.") });
+                        }
+                      })();
+                    },
+                  }] : []),
+                  ...(consoleArea && file.canUnlock ? [{
+                    label: "Unlock file",
+                    onSelect: () => {
+                      lockConfirmReturnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+                      setLockConfirm({ kind: "unlock_file", file });
+                    },
+                  }] : []),
+                  ...(consoleArea ? [{ label: "File history", onSelect: () => setHistoryTarget(file) }] : []),
+                  ...(staffMutate && !file.deletedAt ? [
+                    { label: "Move to trash", destructive: true, onSelect: () => setAction({ file, kind: "remove" }) },
+                  ] : []),
+                  ...(staffMutate && file.deletedAt ? [{ label: "Restore file", onSelect: () => setAction({ file, kind: "restore" }) }] : []),
+                ];
                 return <div className="flex flex-wrap items-center gap-1">
                   {!file.deletedAt ? <Button size="sm" variant="secondary" leadingIcon={<Download aria-hidden />} aria-disabled={!!downloading || undefined}
                     loading={downloading === file.publicId} onClick={() => { void download(file); }} aria-label={`Download ${file.displayName}`}>Download</Button> : null}
                   {!file.deletedAt && !file.supersededAt && file.contentType.startsWith("audio/") ?
                     <Button size="sm" variant="secondary" onClick={() => setPlaying(file)} aria-label={`Listen to ${file.displayName}`}>Listen</Button> : null}
-                  {!file.deletedAt && !file.supersededAt && file.extension === "docx" ? <Button asChild size="sm" variant="secondary">
+                  {!file.deletedAt && !file.supersededAt && !file.locked && file.extension === "docx" ? <Button asChild size="sm" variant="secondary">
                     <Link href={orderDocumentEditHref(orderId, file.publicId, { area })}>Edit document<span className="sr-only">: {file.displayName}</span></Link>
                   </Button> : null}
-                  {!consoleArea && !file.deletedAt && file.canRemove === true ? (
+                  {!consoleArea && !file.deletedAt && !file.locked && file.canRemove === true ? (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -335,13 +404,13 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                       Remove
                     </Button>
                   ) : null}
-                  {staffActions && !file.deletedAt ? (
+                  {staffMutate && !file.deletedAt ? (
                     <Button size="sm" variant="secondary" onClick={() => setAction({ file, kind: "visibility" })}>
                       {file.visibility === "staff_only" ? "Show to customer" : "Hide from customer"}
                       <span className="sr-only">: {file.displayName}</span>
                     </Button>
                   ) : null}
-                  {staffActions && !file.deletedAt && !file.slotKey && file.isCustomerVersion === false ? (
+                  {staffMutate && !file.deletedAt && !file.slotKey && file.isCustomerVersion === false ? (
                     <Button
                       size="sm"
                       variant="secondary"
@@ -374,15 +443,9 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                       <span className="sr-only">: {file.displayName} v{file.version}</span>
                     </Button>
                   ) : null}
-                  {canReplace || staffActions ? <DropdownMenu
+                  {menuItems.length > 0 ? <DropdownMenu
                     trigger={<IconButton variant="ghost" label={`Actions for ${file.displayName}`} icon={<MoreHorizontal aria-hidden />} />}
-                    items={[
-                      ...(canReplace ? [{ label: "Upload new version", onSelect: () => setReplacement(file) }] : []),
-                      ...(staffActions && !file.deletedAt ? [
-                        { label: "Move to trash", destructive: true, onSelect: () => setAction({ file, kind: "remove" }) },
-                      ] : []),
-                      ...(staffActions && file.deletedAt ? [{ label: "Restore file", onSelect: () => setAction({ file, kind: "restore" }) }] : []),
-                    ]}
+                    items={menuItems}
                   /> : null}
                 </div>;
               }}
@@ -475,9 +538,44 @@ export default function OrderFilesTab({ orderId, area }: Props) {
                       </div>
                     ) : null}
                     <PhaseArchiveAction orderId={orderId} stageKey={selectedArchivePhase.key} phaseName={selectedArchivePhase.label} />
+                    {consoleArea && first?.canLockPhase ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-11"
+                        leadingIcon={<Lock aria-hidden />}
+                        loading={lockPhaseMut.isPending}
+                        onClick={(event) => {
+                          lockConfirmReturnFocusRef.current = event.currentTarget;
+                          setLockConfirm({ kind: "lock_phase", phaseKey: selectedArchivePhase.key, phaseLabel: selectedArchivePhase.label });
+                        }}
+                      >
+                        Lock all in phase
+                      </Button>
+                    ) : null}
+                    {consoleArea && first?.canUnlockPhase ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className="min-h-11"
+                        leadingIcon={<Unlock aria-hidden />}
+                        loading={unlockPhaseMut.isPending}
+                        onClick={(event) => {
+                          lockConfirmReturnFocusRef.current = event.currentTarget;
+                          setLockConfirm({ kind: "unlock_phase", phaseKey: selectedArchivePhase.key, phaseLabel: selectedArchivePhase.label });
+                        }}
+                      >
+                        Unlock all in phase
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
               </div>
+              {consoleArea ? (
+                <p className="text-xs text-muted">
+                  Files lock automatically when a phase is submitted. Files added later to a submitted phase, or phases submitted before file locking was enabled, are not locked automatically; use Lock all in phase when needed.
+                </p>
+              ) : null}
               {fileTable(sortedRows, "Files for this order")}
               <LoadMore hasMore={list.hasNextPage} loading={list.isFetchingNextPage} onLoadMore={() => { void list.fetchNextPage(); }}
                 summary={rows.length ? `Showing ${rows.length} ${rows.length === 1 ? "file" : "files"}` : undefined} />
@@ -501,6 +599,143 @@ export default function OrderFilesTab({ orderId, area }: Props) {
           }} /> : null}
       </Dialog>
       <FileAudioDialog orderId={orderId} file={playing} onClose={() => setPlaying(null)} />
+      {consoleArea ? (
+        <Dialog
+          title="File history"
+          description={historyTarget ? historyTarget.displayName : undefined}
+          open={!!historyTarget}
+          onOpenChange={(open) => { if (!open) setHistoryTarget(null); }}
+        >
+          {historyQuery.isPending ? (
+            <p className="text-sm text-muted">Loading file history...</p>
+          ) : historyQuery.isError ? (
+            <Callout tone="danger" title="Could not load file history">
+              {errorMessage(historyQuery.error, "Reload and try again.")}
+            </Callout>
+          ) : historyQuery.data ? (
+            <div className="grid gap-4 text-sm">
+              <div className="flex flex-wrap items-center gap-2">
+                <History className="h-4 w-4 text-muted" aria-hidden />
+                <span className="font-medium text-ink">Lock status:</span>
+                {historyQuery.data.lockLabel ? (
+                  <Badge tone="warning">{historyQuery.data.lockLabel}</Badge>
+                ) : (
+                  <Badge tone="neutral">Unlocked</Badge>
+                )}
+              </div>
+              <div>
+                <h4 className="mb-1 font-medium text-ink">Versions ({historyQuery.data.versions.length})</h4>
+                <ul className="grid gap-1 text-muted">
+                  {historyQuery.data.versions.map((v) => (
+                    <li key={v.filePublicId}>
+                      v{v.version} · {formatBytes(v.byteSize)} · {v.uploadedByLabel} · {rowVisibilityLabels[v.visibility]}
+                      {v.deletedAt ? " · Trash" : v.supersededAt ? " · Previous" : " · Current"}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <h4 className="mb-1 font-medium text-ink">Changes ({historyQuery.data.events.length})</h4>
+                <p className="mb-2 text-xs text-muted">
+                  Event history is limited by the workspace&apos;s audit retention window.
+                </p>
+                {historyQuery.data.hasMore ? (
+                  <p className="mb-2 text-xs font-medium text-ink">Showing the latest 100 changes</p>
+                ) : null}
+                {historyQuery.data.events.length === 0 ? (
+                  <p className="text-muted">No recorded changes yet.</p>
+                ) : (
+                  <ul className="grid gap-1 text-muted">
+                    {historyQuery.data.events.map((ev, idx) => (
+                      <li key={`${ev.occurredAt}-${ev.label}-${idx}`}>
+                        <span className="font-medium text-ink">{ev.label}</span> · {ev.actorLabel} · <DateTime value={ev.occurredAt} format="datetime" />
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          ) : null}
+        </Dialog>
+      ) : null}
+      <ConfirmDialog
+        open={!!lockConfirm}
+        onOpenChange={(open) => {
+          if (!open) {
+            setLockConfirm(null);
+            const target = lockConfirmReturnFocusRef.current;
+            lockConfirmReturnFocusRef.current = null;
+            queueMicrotask(() => target?.focus());
+          }
+        }}
+        title={
+          lockConfirm?.kind === "unlock_file"
+            ? "Unlock file?"
+            : lockConfirm?.kind === "lock_phase"
+              ? `Lock all files in ${lockConfirm.phaseLabel}?`
+              : lockConfirm?.kind === "unlock_phase"
+                ? `Unlock all files in ${lockConfirm.phaseLabel}?`
+                : ""
+        }
+        description={
+          lockConfirm?.kind === "unlock_file"
+            ? `Unlocking lets team members change this file again. Customer permissions continue to follow the phase rules as before. File: ${lockConfirm.file.displayName}`
+            : lockConfirm?.kind === "lock_phase"
+              ? `Locking stops both customers and team members from changing, replacing, or deleting files in ${lockConfirm.phaseLabel} until an administrator unlocks them.`
+              : lockConfirm?.kind === "unlock_phase"
+                ? `Unlocking lets team members change locked files in ${lockConfirm.phaseLabel} again. Customer permissions continue to follow the phase rules as before.`
+                : undefined
+        }
+        confirmLabel={
+          lockConfirm?.kind === "unlock_file"
+            ? "Unlock file"
+            : lockConfirm?.kind === "lock_phase"
+              ? "Lock all in phase"
+              : "Unlock all in phase"
+        }
+        onConfirm={async () => {
+          const pending = lockConfirm;
+          if (!pending) return;
+          try {
+            if (pending.kind === "unlock_file") {
+              await unlockFileMut.mutateAsync({ orderPublicId: orderId, filePublicId: pending.file.publicId });
+              await reload();
+              toast.show({ tone: "success", title: "File unlocked" });
+            } else if (pending.kind === "lock_phase") {
+              const res = await lockPhaseMut.mutateAsync({ orderPublicId: orderId, stageKey: pending.phaseKey });
+              await reload();
+              toast.show({
+                tone: "success",
+                title: `Locked files in ${pending.phaseLabel}`,
+                description: `${res.lockedCount + res.promotedCount} updated.${res.capped ? " First batch processed; run again for remaining files." : ""}`,
+              });
+            } else {
+              const res = await unlockPhaseMut.mutateAsync({ orderPublicId: orderId, stageKey: pending.phaseKey });
+              await reload();
+              toast.show({
+                tone: "success",
+                title: `Unlocked files in ${pending.phaseLabel}`,
+                description: `${res.unlockedCount} unlocked.${res.capped ? " First batch processed; run again for remaining files." : ""}`,
+              });
+            }
+          } catch (error) {
+            toast.show({
+              tone: "danger",
+              title: pending.kind === "unlock_file"
+                ? "Could not unlock file"
+                : pending.kind === "lock_phase"
+                  ? "Could not lock phase files"
+                  : "Could not unlock phase files",
+              description: errorMessage(error, "Try again."),
+            });
+          } finally {
+            setLockConfirm(null);
+            const target = lockConfirmReturnFocusRef.current;
+            lockConfirmReturnFocusRef.current = null;
+            queueMicrotask(() => target?.focus());
+          }
+        }}
+      />
       <ConfirmDialog open={!!action} onOpenChange={(open) => { if (!open) setAction(null); }}
         title={action?.kind === "remove" ? "Move file to trash?" : action?.kind === "restore" ? "Restore this file?" : "Change file visibility?"}
         description={action ? `${descriptions[action.kind]} File: ${action.file.displayName}` : undefined}

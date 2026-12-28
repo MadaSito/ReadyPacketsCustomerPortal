@@ -98,6 +98,7 @@ Gap: O-1 (camelCase keys; now normalised, but should be fixed at the source).
 | download (HTTP) | `file.download` attempted/denied, `file.download.result`, plus file_access_log row | D | index.ts:176–183 |
 | setVisibility/remove/restore | `file.visibility.changed`, `file.removed`, `file.restored` | D | index.ts:386 |
 | setTypeRules | `file.rules.changed`, `file.rules.custom_extensions.changed` | D | index.ts:2299 |
+| file locking (auto & manual) | `file.locked`, `file.unlocked`, `file.phase.auto_locked`, `file.phase.auto_unlocked`, `file.phase.locked`, `file.phase.unlocked` | D | locks.ts, index.ts |
 | retention purge (job) | `file.retention.purged` attempted (pre-tx) then completed (in-tx, before unlink) | D | index.ts:413–426 |
 | export open | `file.export.open` | D | index.ts:551 |
 

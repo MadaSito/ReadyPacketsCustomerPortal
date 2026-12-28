@@ -15,7 +15,18 @@ import { PhaseFileItems, PhaseOverviewFiles, PhaseReviewFiles, PhaseUploadedFile
 import { RecordingPreflight } from "./RecordingPreflight";
 import { formatAudioTimeRemaining } from "./format";
 
-const { fetchMock, view, phasePolicy, customerRemoveMock, setCustomerVersionMock } = vi.hoisted(() => ({
+const {
+  fetchMock,
+  view,
+  phasePolicy,
+  customerRemoveMock,
+  setCustomerVersionMock,
+  lockMock,
+  unlockMock,
+  lockPhaseMock,
+  unlockPhaseMock,
+  historyMock,
+} = vi.hoisted(() => ({
   fetchMock: vi.fn(),
   view: vi.fn(),
   phasePolicy: vi.fn(),
@@ -23,6 +34,23 @@ const { fetchMock, view, phasePolicy, customerRemoveMock, setCustomerVersionMock
   setCustomerVersionMock: vi.fn<(input: Record<string, unknown>) => Promise<{ filePublicId: string; customerVersionLock: number | null }>>(
     async () => ({ filePublicId: "01JFILE0000000000000000002", customerVersionLock: null }),
   ),
+  lockMock: vi.fn(async () => ({ locked: true, source: "manual" as const })),
+  unlockMock: vi.fn(async () => ({ unlocked: true })),
+  lockPhaseMock: vi.fn(async () => ({ lockedCount: 1, promotedCount: 0, alreadyLockedCount: 0, capped: false, items: [] })),
+  unlockPhaseMock: vi.fn(async () => ({ unlockedCount: 1, alreadyUnlockedCount: 0, capped: false, items: [] })),
+  historyMock: vi.fn(async () => ({
+    filePublicId: "01JTEST0000000000000000000",
+    logicalPublicId: "01JTEST0000000000000000000",
+    lock: { locked: true, source: "auto_submission" as const, stageKey: "phase_1_intake", lockedAt: "2026-12-28T10:00:00.000Z" },
+    lockLabel: "Locked (submitted)",
+    hasMore: true,
+    versions: [
+      { filePublicId: "01JTEST0000000000000000000", version: 1, byteSize: 4096, visibility: "customer_visible" as const, uploadedByLabel: "Zeus Greene (Customer)", deletedAt: null, supersededAt: null, createdAt: "2026-12-28T09:00:00.000Z" },
+    ],
+    events: [
+      { label: "Locked on submission", actorLabel: "Automation", occurredAt: "2026-12-28T10:00:00.000Z", correlationId: null, stageKey: "phase_1_intake" },
+    ],
+  })),
 }));
 vi.mock("@/lib/agreementGate", () => ({
   AgreementDialog: ({ onAccepted }: { onAccepted: () => Promise<void> }) => <button type="button" onClick={() => { void onAccepted(); }}>Accept test agreement</button>,
@@ -43,6 +71,11 @@ vi.mock("@/lib/trpc", async (original) => ({
     issuePlaybackTicket: { mutate: async () => ({ ticket: "synthetic-playback-ticket" }) },
     readTranscript: { mutate: async () => ({ transcript: "Synthetic transcript" }) },
     setCustomerVersion: { mutate: setCustomerVersionMock },
+    lock: { mutate: lockMock },
+    unlock: { mutate: unlockMock },
+    lockPhase: { mutate: lockPhaseMock },
+    unlockPhase: { mutate: unlockPhaseMock },
+    history: { query: historyMock },
   } }),
   useTRPC: () => {
     const mutation = { mutationOptions: () => ({ mutationFn: async () => ({}) }) };
@@ -781,8 +814,8 @@ describe("order file tab", () => {
           data: {
             pages: [{
               items: [
-                { ...sample, uploadedByTeam: false, phaseLabel: "Initial intake", uploadedByLabel: "You", canRemove: false, removeBlockedReason: null, removedByCustomer: false },
-                { ...audioUpload, uploadedByTeam: false, phaseLabel: "Initial intake", uploadedByLabel: "You", canRemove: false, removeBlockedReason: null, removedByCustomer: false },
+                { ...sample, uploadedByTeam: false, phaseLabel: "Initial intake", uploadedByLabel: "You", canRemove: false, removeBlockedReason: null, removedByCustomer: false, locked: false, lockSource: null, lockLabel: null, lockedAt: null, canLock: false, canUnlock: false },
+                { ...audioUpload, uploadedByTeam: false, phaseLabel: "Initial intake", uploadedByLabel: "You", canRemove: false, removeBlockedReason: null, removedByCustomer: false, locked: false, lockSource: null, lockLabel: null, lockedAt: null, canLock: false, canUnlock: false },
               ],
             }],
           },
@@ -1302,6 +1335,123 @@ describe("staff Show this version to the customer (Item 6)", () => {
       }),
     );
     expect(setCustomerVersionMock.mock.calls[0]?.[0]).not.toHaveProperty("makeVisible");
+  });
+
+  it("shows server-owned lock badges, locked hint for customers, confirm dialogs for lock/unlock actions, and plain-language history dialog (L6/L7)", async () => {
+    const customerLockedRow = {
+      ...sample,
+      publicId: `01JTEST${"0".repeat(18)}8`,
+      logicalPublicId: `01JTEST${"0".repeat(18)}8`,
+      displayName: "submitted-intake.pdf",
+      stageKey: "phase_1_intake",
+      stageLabel: "Intake",
+      locked: true,
+      lockSource: "manual" as const,
+      lockLabel: "Locked by our team",
+      lockedAt: "2026-12-28T10:00:00.000Z",
+      canLock: false,
+      canUnlock: false,
+      canRemove: false,
+      removeBlockedReason: "locked" as const,
+      isCustomerVersion: false,
+    };
+    view.mockResolvedValueOnce({
+      items: [customerLockedRow],
+      nextCursor: null,
+      canUpload: true,
+      canArchiveOrder: false,
+      canLockPhase: false,
+      canUnlockPhase: false,
+      phases: [{ key: "phase_1_intake", label: "Intake" }],
+      uploadPolicy: policy,
+    });
+
+    const user = userEvent.setup();
+    const { unmount } = renderUi(<OrderFilesTab orderId={orderId} area="customer" />);
+    expect((await screen.findAllByText("Locked by our team")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("This file is locked and can't be changed or removed.")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("button", { name: /Remove submitted-intake\.pdf/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /Download submitted-intake\.pdf/i }).length).toBeGreaterThan(0);
+    unmount();
+
+    const consoleLockedRow = {
+      ...customerLockedRow,
+      lockSource: "auto_submission" as const,
+      lockLabel: "Locked (submitted)",
+      canLock: true,
+      canUnlock: true,
+      removeBlockedReason: null,
+    };
+    // canArchiveOrder is FALSE, but canLockPhase and canUnlockPhase are TRUE (proves L7a decoupling!)
+    view.mockResolvedValue({
+      items: [consoleLockedRow],
+      nextCursor: null,
+      canUpload: true,
+      canArchiveOrder: false,
+      canLockPhase: true,
+      canUnlockPhase: true,
+      phases: [{ key: "phase_1_intake", label: "Intake" }],
+      uploadPolicy: policy,
+    });
+
+    lockPhaseMock.mockClear();
+    unlockPhaseMock.mockClear();
+    unlockMock.mockClear();
+    historyMock.mockClear();
+    renderUi(<OrderFilesTab orderId={orderId} area="console" />);
+    expect((await screen.findAllByText("Locked (submitted)")).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Files added later to a submitted phase, or phases submitted before file locking was enabled, are not locked automatically/),
+    ).toBeInTheDocument();
+
+    // L7b: Lock all in phase requires confirmation
+    await user.click(screen.getByRole("button", { name: "Lock all in phase" }));
+    expect(lockPhaseMock).not.toHaveBeenCalled();
+    const lockPhaseDialog = await screen.findByRole("alertdialog", { name: "Lock all files in Intake?" });
+    await user.click(within(lockPhaseDialog).getByRole("button", { name: "Lock all in phase" }));
+    await waitFor(() =>
+      expect(lockPhaseMock).toHaveBeenCalledWith({ orderPublicId: orderId, stageKey: "phase_1_intake" }),
+    );
+
+    // L7b: Unlock all in phase requires confirmation with true consequence wording
+    await user.click(screen.getByRole("button", { name: "Unlock all in phase" }));
+    expect(unlockPhaseMock).not.toHaveBeenCalled();
+    const unlockPhaseDialog = await screen.findByRole("alertdialog", { name: "Unlock all files in Intake?" });
+    expect(
+      within(unlockPhaseDialog).getByText(/Customer permissions continue to follow the phase rules as before\./),
+    ).toBeInTheDocument();
+    await user.click(within(unlockPhaseDialog).getByRole("button", { name: "Unlock all in phase" }));
+    await waitFor(() =>
+      expect(unlockPhaseMock).toHaveBeenCalledWith({ orderPublicId: orderId, stageKey: "phase_1_intake" }),
+    );
+
+    // L7b: Unlock file requires confirmation with true consequence wording
+    await user.click(screen.getAllByRole("button", { name: /Actions for submitted-intake\.pdf/i })[0]!);
+    expect(screen.queryByRole("menuitem", { name: "Move to trash" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "Upload new version" })).not.toBeInTheDocument();
+    await user.click(await screen.findByRole("menuitem", { name: "Unlock file" }));
+    expect(unlockMock).not.toHaveBeenCalled();
+    const unlockFileDialog = await screen.findByRole("alertdialog", { name: "Unlock file?" });
+    expect(
+      within(unlockFileDialog).getByText(/Unlocking lets team members change this file again\. Customer permissions continue to follow the phase rules as before\./),
+    ).toBeInTheDocument();
+    await user.click(within(unlockFileDialog).getByRole("button", { name: "Unlock file" }));
+    await waitFor(() =>
+      expect(unlockMock).toHaveBeenCalledWith({ orderPublicId: orderId, filePublicId: consoleLockedRow.publicId }),
+    );
+
+    // L6: History dialog shows plain labels, actor labels, hasMore notice, retention note, and NO raw event names or logical ID
+    await user.click(screen.getAllByRole("button", { name: /Actions for submitted-intake\.pdf/i })[0]!);
+    await user.click(await screen.findByRole("menuitem", { name: "File history" }));
+    const histDialog = await screen.findByRole("dialog", { name: "File history" });
+    expect(within(histDialog).getByText(/limited by the workspace's audit retention window/i)).toBeInTheDocument();
+    expect(within(histDialog).getByText("Showing the latest 100 changes")).toBeInTheDocument();
+    expect(within(histDialog).getByText("Locked on submission")).toBeInTheDocument();
+    expect(within(histDialog).getByText(/Automation/)).toBeInTheDocument();
+    expect(within(histDialog).getByText(/Zeus Greene \(Customer\)/)).toBeInTheDocument();
+    expect(within(histDialog).queryByText(/file\.locked/i)).not.toBeInTheDocument();
+    expect(within(histDialog).queryByText(/auto_submission/i)).not.toBeInTheDocument();
+    expect(within(histDialog).queryByText(/logical ID/i)).not.toBeInTheDocument();
   });
 });
 

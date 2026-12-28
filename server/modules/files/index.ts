@@ -38,7 +38,20 @@ import {
   type FileReader,
 } from "./classification.js";
 import { audioJob, AudioConversionError, convertAudio, maxAudioOutputBytes, measureTaskAudio, probeAudioBinary } from "./audio.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
+import {
+  FILE_LOCK_BULK_CAP,
+  assertFileNotLocked,
+  autoLockPhaseFilesInTx,
+  liftAutoSubmissionLocksInTx,
+  loadLocksForOrder,
+  phaseHeadFilePredicate,
+  toFileLockInfo,
+  type AutoLockSummary,
+  type AutoUnlockSummary,
+  type FileLockInfo,
+  type PhaseLockTarget,
+} from "./locks.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks, orderFiles, type FileCategory, type FileLockSource, type FileVisibility } from "./schema.js";
 import { parseAudioRange, type AudioRange } from "./playback.js";
 import { assertPhaseRoom, limitsForPhase, verifyPhaseCapacity, type PhaseUsage, type UploadIntent } from "./governance.js";
 export type { UploadIntent } from "./governance.js";
@@ -210,6 +223,13 @@ export interface FilesModule extends ModuleLifecycle {
     canRemove: boolean; removeBlockedReason: RemoveBlockedReason; removedByCustomer: boolean;
     /** Increment 21 (R22): staff only — whether customers see this row, and the pointer row's version (null = following the latest). */
     isCustomerVersion?: boolean; customerVersionLock?: number | null;
+    /** Increment 28.5 (R5 / L7): per-file lock state, server-owned per-caller badge label, and caller capabilities. */
+    locked: boolean;
+    lockSource: FileLockSource | null;
+    lockLabel: string | null;
+    lockedAt: string | null;
+    canLock: boolean;
+    canUnlock: boolean;
   }> & {
     canUpload: boolean; uploadPolicy: UploadPolicy | null; uploadSlots: { statusKey: string; slots: FileUploadSlot[] } | null;
     audio: { enabled: boolean; maxMinutes: number } | null;
@@ -217,6 +237,8 @@ export interface FilesModule extends ModuleLifecycle {
     currentStageKey: string | null;
     stageUploadsRequired: boolean;
     canArchiveOrder: boolean;
+    canLockPhase: boolean;
+    canUnlockPhase: boolean;
   }>;
   countFilesInSlot(orderId: number, slotKey: string, tx?: Tx, options?: { statusKey?: string }): Promise<number>;
   readTranscript(principal: SessionPrincipal, filePublicId: string): Promise<{ transcript: string | null }>;
@@ -247,6 +269,51 @@ export interface FilesModule extends ModuleLifecycle {
   /** Increment 18 (R5-R7, R27-R29): a customer removes an own upload from the open phase (see customerRemoval.ts). */
   customerRemove(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; idempotencyKey: string }): Promise<CustomerRemovalResult>;
   restore(principal: SessionPrincipal, filePublicId: string): Promise<FileRecord>;
+  /** Increment 28.5 (R5): manual per-file lock (`files.manage`, source `manual`, idempotent). */
+  lockFile(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string }): Promise<{
+    filePublicId: string; logicalPublicId: string; locked: true; source: "manual"; lockedAt: string; alreadyLocked: boolean; promotedFromAuto: boolean;
+  }>;
+  /** Increment 28.5 (R5): manual per-file unlock (administrator role, idempotent). */
+  unlockFile(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string }): Promise<{
+    filePublicId: string; logicalPublicId: string; locked: false; alreadyUnlocked: boolean; previousSource: FileLockSource | null;
+  }>;
+  /** Increment 28.5 (R5): manual phase-level lock-all (`files.manage`, bulk cap 100, idempotent, per-item results). */
+  lockPhaseFiles(principal: SessionPrincipal, input: { orderPublicId: string; stageKey: string }): Promise<{
+    stageKey: string; lockedCount: number; alreadyLockedCount: number; promotedCount: number; totalCount: number; capped: boolean;
+    correlationId: string;
+    items: Array<{ filePublicId: string; logicalPublicId: string; outcome: "locked" | "already_locked" | "promoted_to_manual" }>;
+  }>;
+  /** Increment 28.5 (R5): manual phase-level unlock-all (administrator role, bulk cap 100, idempotent, per-item results). */
+  unlockPhaseFiles(principal: SessionPrincipal, input: { orderPublicId: string; stageKey: string }): Promise<{
+    stageKey: string; unlockedCount: number; alreadyUnlockedCount: number; totalCount: number; capped: boolean;
+    correlationId: string;
+    items: Array<{ filePublicId: string; logicalPublicId: string; outcome: "unlocked" | "already_unlocked"; previousSource: FileLockSource | null }>;
+  }>;
+  /** Increment 28.5 (R5 / L5 / L6): staff-only file history (lock state, versions, and allowlisted change events). */
+  history(principal: SessionPrincipal, input: { orderPublicId: string; filePublicId: string; limit?: number }): Promise<{
+    filePublicId: string;
+    logicalPublicId: string;
+    displayName: string;
+    lock: FileLockInfo;
+    lockLabel: string | null;
+    hasMore: boolean;
+    versions: Array<{
+      filePublicId: string; version: number; byteSize: number; contentType: string; visibility: FileVisibility;
+      uploadedByLabel: string;
+      createdAt: string; supersededAt: string | null; deletedAt: string | null;
+    }>;
+    events: Array<{
+      label: string;
+      actorLabel: string;
+      occurredAt: string;
+      correlationId: string | null;
+      stageKey: string | null;
+    }>;
+  }>;
+  /** Increment 28.5 (R5): internal tx port for orders — auto-lock phase files on submission (actor = system). */
+  autoLockPhaseFilesInTx(tx: Tx, input: PhaseLockTarget): Promise<AutoLockSummary>;
+  /** Increment 28.5 (R5): internal tx port for orders — lift auto_submission locks when moving back into a phase. */
+  liftAutoSubmissionLocksInTx(tx: Tx, input: PhaseLockTarget): Promise<AutoUnlockSummary>;
   adminOverview(principal: SessionPrincipal): Promise<{
     rules: FileRules; storedFiles: number; storedBytes: string; retainedFiles: number; antivirus: "not_configured" | "configured";
     supported: SupportedUploadLimits;
@@ -790,6 +857,9 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const removedByCustomer = staff && options.includeDeleted
       ? await customerRemoval.removedByCustomer(order.id, pageRows.filter((row) => row.deletedAt).map((row) => row.id), tx) : new Set<number>();
     const customerVersions = staff ? await customerVersionMarks(order.id, pageRows, tx) : null;
+    const fileLocks = await loadLocksForOrder(tx, order.id, pageRows.map((row) => row.logicalPublicId));
+    const canManageLocks = staff && roleHasCapability(principal.role, "files.manage") && canUpload;
+    const canAdminUnlock = principal.role === "admin" && canUpload;
     const viewablePhases = stages?.stages
       .filter((entry) => entry.viewable)
       .map((entry) => ({ key: entry.key, label: staff ? entry.staffLabel : entry.customerLabel })) ?? [];
@@ -798,14 +868,27 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       items: pageRows.map((row) => {
         const groupStageKey = row.stageKey ?? (stages?.format !== 3 ? statusStage(stages, row.statusKey) : null);
         const phaseLabel = (groupStageKey ? stageLabels.get(groupStageKey) : undefined) ?? "No phase";
+        const lockRow = fileLocks.get(row.logicalPublicId);
+        const isLocked = Boolean(lockRow);
+        const baseRemoval = removal.get(row.id);
+        const removeBlockedReason: RemoveBlockedReason = isLocked
+          ? (baseRemoval?.removeBlockedReason ?? (principal.role === "customer" && row.uploadedByUserId === principal.userId && !row.deletedAt && !row.supersededAt ? "locked" : null))
+          : (baseRemoval?.removeBlockedReason ?? null);
         return {
           ...output(row),
           groupStageKey,
           phaseLabel,
-          canRemove: removal.get(row.id)?.canRemove ?? false, removeBlockedReason: removal.get(row.id)?.removeBlockedReason ?? null,
+          canRemove: isLocked ? false : (baseRemoval?.canRemove ?? false),
+          removeBlockedReason,
           removedByCustomer: removedByCustomer.has(row.id),
           ...(customerVersions ? { isCustomerVersion: customerVersions.visible.has(row.id),
             customerVersionLock: customerVersions.locks.get(row.logicalPublicId) ?? null } : {}),
+          locked: isLocked,
+          lockSource: lockRow?.source ?? null,
+          lockLabel: formatFileLockLabel(lockRow?.source ?? null, staff),
+          lockedAt: lockRow?.lockedAt.toISOString() ?? null,
+          canLock: canManageLocks && !row.deletedAt && !row.derivedFromPublicId && lockRow?.source !== "manual",
+          canUnlock: canAdminUnlock && isLocked && !row.deletedAt && !row.derivedFromPublicId,
         };
       }),
       nextCursor: rows.length > limit ? encodeCursor(rows[limit - 1]!.publicId) : null,
@@ -814,6 +897,8 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       currentStageKey,
       stageUploadsRequired: stages?.format === 3,
       canArchiveOrder: principal.role === "admin" && roleHasCapability(principal.role, "files.archive.order"),
+      canLockPhase: canManageLocks,
+      canUnlockPhase: canAdminUnlock,
     };
   }
 
@@ -901,6 +986,60 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (provenance.actorRole === "system") return "Automation";
     if (provenance.actorRole === "api_key") return "API key";
     return "Not recorded";
+  }
+
+  /** Increment 28.5 (L7): server-owned per-caller lock badge text. */
+  function formatFileLockLabel(source: FileLockSource | null, staff: boolean): string | null {
+    if (!source) return null;
+    if (source === "auto_submission") return "Locked (submitted)";
+    return staff ? "Locked (manual)" : "Locked by our team";
+  }
+
+  /** Increment 28.5 (L6): allowlisted file-change events shown in the file history dialog (read/download/denial events excluded). */
+  const FILE_HISTORY_EVENT_ALLOWLIST = [
+    "file.uploaded",
+    "file.imported",
+    "file.edited_version_created",
+    "file.visibility.changed",
+    "file.customer_version.changed",
+    "file.removed",
+    "file.restored",
+    "file.locked",
+    "file.unlocked",
+  ] as const;
+
+  function formatFileHistoryEventLabel(
+    row: { eventName: string; actorRole: string; resourcePublicId: string | null },
+    attrs: Record<string, unknown>,
+    versionByPublicId: ReadonlyMap<string, number>,
+  ): string {
+    switch (row.eventName) {
+      case "file.uploaded": {
+        const ver = row.resourcePublicId ? versionByPublicId.get(row.resourcePublicId) : undefined;
+        return ver && ver > 1 ? "New version uploaded" : "Uploaded";
+      }
+      case "file.imported":
+        return "Imported";
+      case "file.edited_version_created":
+        return "Edited in the portal";
+      case "file.visibility.changed": {
+        if (attrs.to_visibility === "customer_visible") return "Shown to customer";
+        if (attrs.to_visibility === "staff_only") return "Hidden from customer";
+        return "Visibility changed";
+      }
+      case "file.customer_version.changed":
+        return "Customer-shown version changed";
+      case "file.removed":
+        return row.actorRole === "customer" ? "Removed by customer" : "Moved to trash";
+      case "file.restored":
+        return "Restored";
+      case "file.locked":
+        return attrs.source === "auto_submission" ? "Locked on submission" : "Locked by team";
+      case "file.unlocked":
+        return row.actorRole === "system" ? "Unlocked (phase reopened)" : "Unlocked by administrator";
+      default:
+        return "Updated";
+    }
   }
 
   async function classifyObject(info: StoredObjectInfo, displayName: string, options: FileRules) {
@@ -1205,6 +1344,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (!row.stageKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, order.statusKey, tx);
     if (!isDocx(row)) throw validation("DOCUMENT_NOT_EDITABLE", "Only supported Word documents can be edited in the portal.");
     if (row.supersededAt) throw conflict("FILE_VERSION_CHANGED", "This file already has a newer version.");
+    await assertFileNotLocked(tx, order.id, row.logicalPublicId, { forUpdate: true });
     if (row.slotKey && row.statusKey !== order.statusKey) {
       throw conflict("UPLOAD_SLOT_STATUS_CHANGED", "The document is not part of the current task.");
     }
@@ -1334,6 +1474,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }, tx) : undefined;
       if (row.stageKey && stages?.format === 3 && !stage) throw notFound("STAGE_NOT_FOUND");
       if (!stage && row.statusKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, row.statusKey, tx);
+      await assertFileNotLocked(tx, order.id, row.logicalPublicId, { forUpdate: true });
       if (row.slotKey && row.statusKey && !row.supersededAt &&
           ((typeof change === "object" && change.visibility === "customer_visible" && row.visibility === "staff_only") ||
             (change === "restore" && row.visibility === "customer_visible"))) {
@@ -1620,6 +1761,12 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             statusKey: stage?.statusKey ?? options.statusKey ?? null,
           });
           if (options.slotKey && options.visibility !== "customer_visible") throw validation("UPLOAD_SLOT_PRIVATE", "Workflow slot files must be customer-visible.");
+          if (options.versionOf) {
+            const previous = await findFile(options.versionOf, tx);
+            if (previous.orderId === order.id && previous.orderPublicId === order.publicId) {
+              await assertFileNotLocked(tx, order.id, previous.logicalPublicId);
+            }
+          }
           const slot = await resolveSlot(principal, order.publicId, order.statusKey, options.slotKey, tx);
           assertSlotCapture(slot, source);
           const [fullPolicy, audio] = await Promise.all([rules(tx), audioRules(tx)]);
@@ -1905,6 +2052,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
             await enforceVisibility(previous, principal, order.ownerUserId, tx);
             if (seesCustomerVersionOnly(principal)) await assertNotPinnedForCustomer(previous, tx);
             if (previous.supersededAt) throw conflict("FILE_VERSION_CHANGED", "This file already has a newer version.");
+            await assertFileNotLocked(tx, order.id, previous.logicalPublicId, { forUpdate: true });
             if (previous.stageKey !== (stage?.stageKey ?? null) && !(edit?.replyBranch && !previous.stageKey)) {
               throw validation("FILE_VERSION_SCOPE", "A new version must preserve its original phase.");
             }
@@ -2219,6 +2367,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           await requireStageRead(principal, row, tx);
           if (!row.stageKey && row.statusKey) await deps.services.orders.assertFileStatusWritable(principal, order.publicId, row.statusKey, tx);
           if (row.derivedFromPublicId) throw new DomainError("FORBIDDEN", "AUDIO_DERIVATIVE_READ_ONLY", "Change or remove the original recording instead.");
+          await assertFileNotLocked(tx, order.id, row.logicalPublicId, { forUpdate: true });
           if (row.slotKey) throw validation("FILE_CUSTOMER_VERSION_UNAVAILABLE", "Task files always show customers the latest version.");
           if (row.visibility !== "customer_visible" && input.makeVisible !== true) {
             throw validation("FILE_CUSTOMER_VERSION_HIDDEN", "Make this version visible to customers before showing it to them.");
@@ -2261,6 +2410,405 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     remove: (principal, publicId) => writeFile(principal, publicId, "delete"),
     customerRemove: (principal, input) => customerRemoval.remove(principal, input),
     restore: (principal, publicId) => writeFile(principal, publicId, "restore"),
+    async lockFile(principal, input) {
+      fullCapability(principal, "files.manage");
+      try {
+        return await currentTx(async (tx) => {
+          const order = await deps.services.orders.assertCanWriteOrder(principal, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+          const current = await requireCurrent(principal, tx);
+          fullCapability({ ...principal, role: current.role, stepUpAt: current.stepUpAt }, "files.manage");
+          const row = await findFile(input.filePublicId, tx, true);
+          if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
+          if (row.deletedAt || row.purgedAt) throw notFound("FILE_NOT_FOUND");
+          if (row.derivedFromPublicId) throw new DomainError("FORBIDDEN", "AUDIO_DERIVATIVE_READ_ONLY", "Lock or unlock the original recording instead.");
+          const now = clock.now();
+          const [existing] = await tx
+            .select()
+            .from(orderFileLocks)
+            .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, row.logicalPublicId)))
+            .limit(1)
+            .for("update");
+          if (existing?.source === "manual") {
+            return {
+              filePublicId: row.publicId,
+              logicalPublicId: row.logicalPublicId,
+              locked: true as const,
+              source: "manual" as const,
+              lockedAt: existing.lockedAt.toISOString(),
+              alreadyLocked: true,
+              promotedFromAuto: false,
+            };
+          }
+          const promotedFromAuto = existing?.source === "auto_submission";
+          if (existing) {
+            await tx
+              .update(orderFileLocks)
+              .set({ source: "manual", lockedByUserId: principal.userId, lockedAt: now, version: existing.version + 1 })
+              .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, row.logicalPublicId)));
+          } else {
+            await tx.insert(orderFileLocks).values({
+              orderId: order.id,
+              logicalPublicId: row.logicalPublicId,
+              source: "manual",
+              stageKey: row.stageKey ?? null,
+              lockedByUserId: principal.userId,
+              lockedAt: now,
+              version: 1,
+            });
+          }
+          await audit.record(
+            {
+              ...event(principal, "file.locked", "lock", "completed", row.publicId),
+              attributes: {
+                order_public_id: order.publicId,
+                logical_public_id: row.logicalPublicId,
+                source: "manual",
+                ...(promotedFromAuto ? { previous_source: "auto_submission" } : {}),
+                ...(row.stageKey ? { stage_key: row.stageKey } : {}),
+              },
+            },
+            tx,
+          );
+          return {
+            filePublicId: row.publicId,
+            logicalPublicId: row.logicalPublicId,
+            locked: true as const,
+            source: "manual" as const,
+            lockedAt: now.toISOString(),
+            alreadyLocked: false,
+            promotedFromAuto,
+          };
+        });
+      } catch (error) {
+        await recordWriteDenied(principal, input.filePublicId, "lock", error);
+        throw error;
+      }
+    },
+    async unlockFile(principal, input) {
+      requireFull(principal);
+      if (principal.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+      try {
+        return await currentTx(async (tx) => {
+          const order = await deps.services.orders.assertCanWriteOrder(principal, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+          const current = await requireCurrent(principal, tx);
+          if (current.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+          const row = await findFile(input.filePublicId, tx, true);
+          if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
+          if (row.deletedAt || row.purgedAt) throw notFound("FILE_NOT_FOUND");
+          if (row.derivedFromPublicId) throw new DomainError("FORBIDDEN", "AUDIO_DERIVATIVE_READ_ONLY", "Lock or unlock the original recording instead.");
+          const [existing] = await tx
+            .select()
+            .from(orderFileLocks)
+            .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, row.logicalPublicId)))
+            .limit(1)
+            .for("update");
+          if (!existing) {
+            return {
+              filePublicId: row.publicId,
+              logicalPublicId: row.logicalPublicId,
+              locked: false as const,
+              alreadyUnlocked: true,
+              previousSource: null,
+            };
+          }
+          await tx
+            .delete(orderFileLocks)
+            .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, row.logicalPublicId)));
+          await audit.record(
+            {
+              ...event(principal, "file.unlocked", "unlock", "completed", row.publicId),
+              attributes: {
+                order_public_id: order.publicId,
+                logical_public_id: row.logicalPublicId,
+                previous_source: existing.source,
+                ...(row.stageKey ? { stage_key: row.stageKey } : {}),
+              },
+            },
+            tx,
+          );
+          return {
+            filePublicId: row.publicId,
+            logicalPublicId: row.logicalPublicId,
+            locked: false as const,
+            alreadyUnlocked: false,
+            previousSource: existing.source,
+          };
+        });
+      } catch (error) {
+        await recordWriteDenied(principal, input.filePublicId, "unlock", error);
+        throw error;
+      }
+    },
+    async lockPhaseFiles(principal, input) {
+      fullCapability(principal, "files.manage");
+      return currentTx(async (tx) => {
+        const order = await deps.services.orders.assertCanWriteOrder(principal, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+        const current = await requireCurrent(principal, tx);
+        fullCapability({ ...principal, role: current.role, stepUpAt: current.stepUpAt }, "files.manage");
+        const stages = await listStages(principal, order.publicId, tx);
+        const statusKeys = stageStatusKeys(stages, input.stageKey);
+        const predicate = phaseHeadFilePredicate(order.id, input.stageKey, statusKeys);
+        const now = clock.now();
+        const correlationId = getRequestContext()?.correlationId ?? getRequestContext()?.requestId ?? ulid(now.getTime());
+        const rows = predicate
+          ? await tx
+              .select({ id: orderFiles.id, publicId: orderFiles.publicId, logicalPublicId: orderFiles.logicalPublicId, stageKey: orderFiles.stageKey })
+              .from(orderFiles)
+              .leftJoin(
+                orderFileLocks,
+                and(eq(orderFileLocks.orderId, orderFiles.orderId), eq(orderFileLocks.logicalPublicId, orderFiles.logicalPublicId)),
+              )
+              .where(and(predicate, or(isNull(orderFileLocks.orderId), ne(orderFileLocks.source, "manual"))))
+              .orderBy(asc(orderFiles.id))
+              .limit(FILE_LOCK_BULK_CAP + 1)
+          : [];
+        const capped = rows.length > FILE_LOCK_BULK_CAP;
+        const targets = rows.slice(0, FILE_LOCK_BULK_CAP);
+        const existingMap = await loadLocksForOrder(tx, order.id, targets.map((t) => t.logicalPublicId));
+        const items: Array<{ filePublicId: string; logicalPublicId: string; outcome: "locked" | "already_locked" | "promoted_to_manual" }> = [];
+        let lockedCount = 0;
+        let alreadyLockedCount = 0;
+        let promotedCount = 0;
+        for (const file of targets) {
+          const existing = existingMap.get(file.logicalPublicId);
+          if (existing?.source === "manual") {
+            alreadyLockedCount += 1;
+            items.push({ filePublicId: file.publicId, logicalPublicId: file.logicalPublicId, outcome: "already_locked" });
+            continue;
+          }
+          if (existing) {
+            await tx
+              .update(orderFileLocks)
+              .set({ source: "manual", lockedByUserId: principal.userId, lockedAt: now, version: existing.version + 1 })
+              .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, file.logicalPublicId)));
+            promotedCount += 1;
+            items.push({ filePublicId: file.publicId, logicalPublicId: file.logicalPublicId, outcome: "promoted_to_manual" });
+          } else {
+            await tx.insert(orderFileLocks).values({
+              orderId: order.id,
+              logicalPublicId: file.logicalPublicId,
+              source: "manual",
+              stageKey: file.stageKey ?? input.stageKey,
+              lockedByUserId: principal.userId,
+              lockedAt: now,
+              version: 1,
+            });
+            lockedCount += 1;
+            items.push({ filePublicId: file.publicId, logicalPublicId: file.logicalPublicId, outcome: "locked" });
+          }
+          await audit.record(
+            {
+              ...event(principal, "file.locked", "lock", "completed", file.publicId),
+              correlationId,
+              attributes: {
+                order_public_id: order.publicId,
+                logical_public_id: file.logicalPublicId,
+                source: "manual",
+                ...(existing ? { previous_source: existing.source } : {}),
+                stage_key: file.stageKey ?? input.stageKey,
+              },
+            },
+            tx,
+          );
+        }
+        await audit.record(
+          {
+            category: "business",
+            eventName: "file.phase.locked",
+            action: "lock",
+            outcome: "completed",
+            actor: actor(principal),
+            resource: { type: "order", publicId: order.publicId },
+            correlationId,
+            attributes: {
+              stage_key: input.stageKey,
+              locked_count: lockedCount,
+              already_locked_count: alreadyLockedCount,
+              promoted_count: promotedCount,
+              total_count: targets.length,
+              capped,
+            },
+          },
+          tx,
+        );
+        return { stageKey: input.stageKey, lockedCount, alreadyLockedCount, promotedCount, totalCount: targets.length, capped, correlationId, items };
+      });
+    },
+    async unlockPhaseFiles(principal, input) {
+      requireFull(principal);
+      if (principal.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+      return currentTx(async (tx) => {
+        const order = await deps.services.orders.assertCanWriteOrder(principal, input.orderPublicId, { kind: "file", tx, forUpdate: true });
+        const current = await requireCurrent(principal, tx);
+        if (current.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+        const stages = await listStages(principal, order.publicId, tx);
+        const statusKeys = stageStatusKeys(stages, input.stageKey);
+        const predicate = phaseHeadFilePredicate(order.id, input.stageKey, statusKeys);
+        const now = clock.now();
+        const correlationId = getRequestContext()?.correlationId ?? getRequestContext()?.requestId ?? ulid(now.getTime());
+        const rows = predicate
+          ? await tx
+              .select({ id: orderFiles.id, publicId: orderFiles.publicId, logicalPublicId: orderFiles.logicalPublicId, stageKey: orderFiles.stageKey })
+              .from(orderFiles)
+              .innerJoin(
+                orderFileLocks,
+                and(eq(orderFileLocks.orderId, orderFiles.orderId), eq(orderFileLocks.logicalPublicId, orderFiles.logicalPublicId)),
+              )
+              .where(predicate)
+              .orderBy(asc(orderFiles.id))
+              .limit(FILE_LOCK_BULK_CAP + 1)
+          : [];
+        const capped = rows.length > FILE_LOCK_BULK_CAP;
+        const targets = rows.slice(0, FILE_LOCK_BULK_CAP);
+        const existingMap = await loadLocksForOrder(tx, order.id, targets.map((t) => t.logicalPublicId));
+        const items: Array<{ filePublicId: string; logicalPublicId: string; outcome: "unlocked" | "already_unlocked"; previousSource: FileLockSource | null }> = [];
+        let unlockedCount = 0;
+        let alreadyUnlockedCount = 0;
+        for (const file of targets) {
+          const existing = existingMap.get(file.logicalPublicId);
+          if (!existing) {
+            alreadyUnlockedCount += 1;
+            items.push({ filePublicId: file.publicId, logicalPublicId: file.logicalPublicId, outcome: "already_unlocked", previousSource: null });
+            continue;
+          }
+          await tx
+            .delete(orderFileLocks)
+            .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, file.logicalPublicId)));
+          unlockedCount += 1;
+          items.push({ filePublicId: file.publicId, logicalPublicId: file.logicalPublicId, outcome: "unlocked", previousSource: existing.source });
+          await audit.record(
+            {
+              ...event(principal, "file.unlocked", "unlock", "completed", file.publicId),
+              correlationId,
+              attributes: {
+                order_public_id: order.publicId,
+                logical_public_id: file.logicalPublicId,
+                previous_source: existing.source,
+                stage_key: file.stageKey ?? input.stageKey,
+              },
+            },
+            tx,
+          );
+        }
+        await audit.record(
+          {
+            category: "business",
+            eventName: "file.phase.unlocked",
+            action: "unlock",
+            outcome: "completed",
+            actor: actor(principal),
+            resource: { type: "order", publicId: order.publicId },
+            correlationId,
+            attributes: {
+              stage_key: input.stageKey,
+              unlocked_count: unlockedCount,
+              already_unlocked_count: alreadyUnlockedCount,
+              total_count: targets.length,
+              capped,
+            },
+          },
+          tx,
+        );
+        return { stageKey: input.stageKey, unlockedCount, alreadyUnlockedCount, totalCount: targets.length, capped, correlationId, items };
+      });
+    },
+    async history(principal, input) {
+      fullCapability(principal, "files.read_all");
+      const maxEvents = Math.min(Math.max(input.limit ?? 100, 1), 100);
+      return currentTx(async (tx) => {
+        const order = await deps.services.orders.assertCanReadOrder(principal, input.orderPublicId, { tx });
+        const current = await requireCurrent(principal, tx);
+        fullCapability({ ...principal, role: current.role, stepUpAt: current.stepUpAt }, "files.read_all");
+        const row = await findFile(input.filePublicId, tx);
+        if (row.orderId !== order.id || row.orderPublicId !== order.publicId) throw notFound("FILE_NOT_FOUND");
+        await requireStageRead(principal, row, tx);
+        const versionRows = await tx
+          .select()
+          .from(orderFiles)
+          .where(and(eq(orderFiles.orderId, order.id), eq(orderFiles.logicalPublicId, row.logicalPublicId), isNull(orderFiles.purgedAt)))
+          .orderBy(desc(orderFiles.version));
+        const [lockRow] = await tx
+          .select()
+          .from(orderFileLocks)
+          .where(and(eq(orderFileLocks.orderId, order.id), eq(orderFileLocks.logicalPublicId, row.logicalPublicId)))
+          .limit(1);
+        const filePublicIds = [...new Set([row.publicId, row.logicalPublicId, ...versionRows.map((v) => v.publicId)])];
+        const rawAuditRows = await tx
+          .select({
+            eventName: auditEvents.eventName,
+            actorRole: auditEvents.actorRole,
+            actorUserId: auditEvents.actorUserId,
+            resourcePublicId: auditEvents.resourcePublicId,
+            occurredAt: auditEvents.occurredAt,
+            correlationId: auditEvents.correlationId,
+            attributes: auditEvents.attributes,
+          })
+          .from(auditEvents)
+          .where(
+            and(
+              eq(auditEvents.resourceType, "file"),
+              inArray(auditEvents.resourcePublicId, filePublicIds),
+              inArray(auditEvents.eventName, [...FILE_HISTORY_EVENT_ALLOWLIST]),
+              eq(auditEvents.outcome, "completed"),
+              eq(auditEvents.durability, "durable"),
+            ),
+          )
+          .orderBy(desc(auditEvents.id))
+          .limit(maxEvents + 1);
+        const hasMore = rawAuditRows.length > maxEvents;
+        const auditRows = rawAuditRows.slice(0, maxEvents);
+        const versionOutputs = versionRows.map((v) => output(v));
+        const provenance = await uploadProvenance(order.publicId, versionOutputs, tx);
+        const userIds = [
+          ...new Set([
+            ...Array.from(provenance.values())
+              .map((p) => p.actorUserId)
+              .filter((id): id is number => id !== null),
+            ...auditRows
+              .map((e) => e.actorUserId)
+              .filter((id): id is number => id !== null),
+          ]),
+        ];
+        const displayNames = await resolveUploaderNames(order.publicId, userIds, tx);
+        const versionByPublicId = new Map<string, number>(versionRows.map((v) => [v.publicId, v.version]));
+        return {
+          filePublicId: row.publicId,
+          logicalPublicId: row.logicalPublicId,
+          displayName: output(row).displayName,
+          lock: toFileLockInfo(lockRow),
+          lockLabel: formatFileLockLabel(lockRow?.source ?? null, true),
+          hasMore,
+          versions: versionRows.map((v) => ({
+            filePublicId: v.publicId,
+            version: v.version,
+            byteSize: v.byteSize,
+            contentType: v.contentType,
+            visibility: v.visibility,
+            uploadedByLabel: formatUploadedByLabel(principal, true, provenance.get(v.publicId), displayNames),
+            createdAt: v.createdAt.toISOString(),
+            supersededAt: v.supersededAt?.toISOString() ?? null,
+            deletedAt: v.deletedAt?.toISOString() ?? null,
+          })),
+          events: auditRows.map((e) => {
+            const attrs = (e.attributes && typeof e.attributes === "object" ? e.attributes : {}) as Record<string, unknown>;
+            return {
+              label: formatFileHistoryEventLabel(e, attrs, versionByPublicId),
+              actorLabel: formatUploadedByLabel(
+                principal,
+                true,
+                { actorRole: e.actorRole, actorUserId: e.actorUserId, uploadedByTeam: isTeamActorRole(e.actorRole) },
+                displayNames,
+              ),
+              occurredAt: e.occurredAt.toISOString(),
+              correlationId: e.correlationId ?? null,
+              stageKey: typeof attrs.stage_key === "string" ? attrs.stage_key : null,
+            };
+          }),
+        };
+      });
+    },
+    autoLockPhaseFilesInTx: (tx, input) => autoLockPhaseFilesInTx(tx, { audit, clock }, input),
+    liftAutoSubmissionLocksInTx: (tx, input) => liftAutoSubmissionLocksInTx(tx, { audit, clock }, input),
     async adminOverview(principal) {
       requireFull(principal);
       if (principal.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");

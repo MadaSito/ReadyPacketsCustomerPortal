@@ -17,12 +17,12 @@ import { createTrashCopies } from "../storage/trashCopies.js";
 import { storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots } from "../storage/schema.js";
 import { unfencedPurgeRunForTests, type TrashEntityRef } from "../trash/ports.js";
 import { fileArchives, fileArchiveTickets } from "./archivesSchema.js";
-import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
+import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks, orderFiles } from "./schema.js";
 import { archiveObjectAad, createFilesTrashParticipant } from "./trash.js";
 
 const schema = { auditExports, users, jobRuns, knowledgeArticleAttachments, orders, platformPresentationImages, portableExports,
   storageConnections, storageCopyAttempts, storageFileCopies, storageManagedFileCopies, storageManagedOrderRoots,
-  fileArchives, fileArchiveTickets, fileDownloadTickets, filePlaybackGrants, orderFiles, orderFileCustomerRemovals, orderFileCustomerVersions };
+  fileArchives, fileArchiveTickets, fileDownloadTickets, filePlaybackGrants, orderFiles, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks };
 let t: TestDb;
 let h: TestHarness;
 let trash: ReturnType<typeof createFilesTrashParticipant>;
