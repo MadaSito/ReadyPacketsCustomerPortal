@@ -123,7 +123,18 @@ export default function MailPage() {
       empty={<EmptyState icon={MailOpen} title="No matching messages" description="Mail appears here after it is queued by portal activity." />}
       columns={[
         { key: "template", header: "Template", primary: true, cell: (row) => <Id value={row.template} /> },
-        { key: "status", header: "Status", cell: (row) => <MailStatus state={row.state} /> },
+        { key: "status", header: "Status", cell: (row) => <div className="space-y-1">
+          <MailStatus state={row.state} />
+          {row.state === "expired" ? (
+            <p className="text-xs text-[var(--color-text-muted)]">
+              Not sent within its validity window; content removed and cannot be resent.
+            </p>
+          ) : (row.canResend || row.state === "queued") && row.expiresAt ? (
+            <p className="text-xs text-[var(--color-text-muted)]">
+              Valid until <DateTime value={row.expiresAt} />
+            </p>
+          ) : null}
+        </div> },
         { key: "reason", header: "Reason", cell: (row) => <Id value={row.reasonCode} /> },
         { key: "updated", header: "Updated", cell: (row) => <DateTime value={row.updatedAt} format="relative" /> },
       ]}

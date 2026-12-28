@@ -33,6 +33,7 @@ import {
 } from "@/ui";
 import { useMailClient, useMailTRPC } from "./api";
 import {
+  describeMailRetrySpan,
   EMAIL_BRANDING_PATH,
   hasControlChars,
   isValidEmailAddress,
@@ -43,6 +44,7 @@ import {
   providerBadgeMeta,
   readAuditCopySetting,
   readRetentionSettings,
+  readRetryPolicySettings,
   readRoutingSetting,
   readSenderSetting,
   SECONDARY_TRANSPORT_OPTIONS,
@@ -171,6 +173,13 @@ export default function EmailDeliveryPage() {
   const [retentionErrors, setRetentionErrors] = useState<Record<string, string>>({});
   const [savingRetention, setSavingRetention] = useState(false);
 
+  const [retryDraft, setRetryDraft] = useState<{
+    maxAttempts: string;
+    retryWindowHours: string;
+  } | null>(null);
+  const [retryErrors, setRetryErrors] = useState<Record<string, string>>({});
+  const [savingRetry, setSavingRetry] = useState(false);
+
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: mailTrpc.platformSettingsList.queryKey() }),
@@ -229,6 +238,7 @@ export default function EmailDeliveryPage() {
   const routingSetting = readRoutingSetting(settingRows);
   const auditSetting = readAuditCopySetting(settingRows);
   const retentionSetting = readRetentionSettings(settingRows);
+  const retryPolicySetting = readRetryPolicySettings(settingRows);
   const smtpData = smtpQuery.data;
   const graphData = graphQuery.data;
   const auditVerified = auditStatusQuery.data.verified;
@@ -244,6 +254,20 @@ export default function EmailDeliveryPage() {
     retainContent: retentionSetting.retainContent,
     retentionDays: String(retentionSetting.retentionDays),
   };
+  const currentRetry = retryDraft ?? {
+    maxAttempts: String(retryPolicySetting.maxAttempts),
+    retryWindowHours: String(retryPolicySetting.retryWindowHours),
+  };
+  const parsedMaxAttempts = Number(currentRetry.maxAttempts.trim());
+  const displayMaxAttempts =
+    Number.isInteger(parsedMaxAttempts) && parsedMaxAttempts >= 1 && parsedMaxAttempts <= 15
+      ? parsedMaxAttempts
+      : retryPolicySetting.maxAttempts;
+  const parsedWindowHours = Number(currentRetry.retryWindowHours.trim());
+  const displayWindowHours =
+    Number.isInteger(parsedWindowHours) && parsedWindowHours >= 24 && parsedWindowHours <= 168
+      ? parsedWindowHours
+      : retryPolicySetting.retryWindowHours;
 
   const primaryConfig = routingSetting.value.primary === "graph" ? graphData : smtpData;
 
@@ -621,6 +645,52 @@ export default function EmailDeliveryPage() {
       setRetentionErrors({ form: errorMessage(err, "Retention settings could not be saved.") });
     } finally {
       setSavingRetention(false);
+    }
+  };
+
+  const handleSaveRetryPolicy = async (event: FormEvent) => {
+    event.preventDefault();
+    const errs: Record<string, string> = {};
+    const attempts = Number(currentRetry.maxAttempts.trim());
+    const windowHours = Number(currentRetry.retryWindowHours.trim());
+    if (!Number.isInteger(attempts) || attempts < 1 || attempts > 15) {
+      errs.maxAttempts = "Enter a whole number of attempts between 1 and 15.";
+    }
+    if (!Number.isInteger(windowHours) || windowHours < 24 || windowHours > 168) {
+      errs.retryWindowHours = "Enter a whole number of hours between 24 and 168.";
+    }
+    setRetryErrors(errs);
+    if (Object.keys(errs).length > 0) return;
+
+    setSavingRetry(true);
+    try {
+      await stepUp.run(
+        async () => {
+          if (retryPolicySetting.maxAttemptsRow) {
+            await mailClient.updatePlatformSetting({
+              key: MAIL_SETTING_KEYS.maxAttempts,
+              expectedVersion: retryPolicySetting.maxAttemptsRow.version,
+              value: attempts,
+            });
+          }
+          if (retryPolicySetting.retryWindowRow) {
+            await mailClient.updatePlatformSetting({
+              key: MAIL_SETTING_KEYS.retryWindowHours,
+              expectedVersion: retryPolicySetting.retryWindowRow.version,
+              value: windowHours,
+            });
+          }
+        },
+        { reason: "Updating outgoing mail retry settings requires verification." },
+      );
+      toast.show({ tone: "success", title: "Retry policy settings saved" });
+      setRetryDraft(null);
+      await refreshAll();
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      setRetryErrors({ form: errorMessage(err, "Retry policy settings could not be saved.") });
+    } finally {
+      setSavingRetry(false);
     }
   };
 
@@ -1395,6 +1465,79 @@ export default function EmailDeliveryPage() {
                 </div>
               ) : null}
             </div>
+          </Card>
+
+          <Card
+            as="section"
+            title="Automatic retries and validity window"
+            description="Control how many automatic attempts ordinary outgoing mail makes after a temporary transport refusal and how long unsent encrypted content remains valid."
+            actions={
+              <Badge tone="info">
+                Up to {retryPolicySetting.maxAttempts} attempts · {retryPolicySetting.retryWindowHours}h window
+              </Badge>
+            }
+          >
+            <form
+              noValidate
+              onSubmit={(event) => void handleSaveRetryPolicy(event)}
+              className="flex min-w-0 flex-col gap-4"
+              aria-label="Automatic retries and validity window"
+            >
+              {retryErrors.form ? (
+                <Callout tone="danger" live="assertive">
+                  {retryErrors.form}
+                </Callout>
+              ) : null}
+
+              <Field
+                label="Maximum delivery attempts"
+                hint={`Whole number from 1 to 15 (default 8). Automatic retries run only after definite non-acceptance for a temporary cause, waiting 1 minute and doubling up to 60 minutes (${displayMaxAttempts} ${displayMaxAttempts === 1 ? "attempt" : "attempts"}: ${describeMailRetrySpan(displayMaxAttempts)}). Afterwards the message stays available for manual Resend until its "Valid until" time. Unknown outcomes, unconfigured transports, and permanent refusals are never retried automatically.`}
+                error={retryErrors.maxAttempts}
+              >
+                <Input
+                  value={currentRetry.maxAttempts}
+                  onChange={(e) =>
+                    setRetryDraft({ ...currentRetry, maxAttempts: e.target.value })
+                  }
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={2}
+                />
+              </Field>
+
+              <Field
+                label="Retry validity window (hours)"
+                hint={`Whole hours from 24 to 168 (default 72). Applies only to ordinary mail queued after saving; existing rows, shorter explicit windows, sensitive-link mail, and one-time codes keep their own existing limits and are not affected by this setting. Privacy trade-off: encrypted unsent content for ordinary mail is kept up to ${displayWindowHours} hours until delivery succeeds or the window expires.`}
+                error={retryErrors.retryWindowHours}
+              >
+                <Input
+                  value={currentRetry.retryWindowHours}
+                  onChange={(e) =>
+                    setRetryDraft({ ...currentRetry, retryWindowHours: e.target.value })
+                  }
+                  inputMode="numeric"
+                  autoComplete="off"
+                  maxLength={3}
+                />
+              </Field>
+
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" loading={savingRetry}>
+                  Save retry settings
+                </Button>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={!retryDraft}
+                  onClick={() => {
+                    setRetryDraft(null);
+                    setRetryErrors({});
+                  }}
+                >
+                  Discard changes
+                </Button>
+              </div>
+            </form>
           </Card>
 
           <Card

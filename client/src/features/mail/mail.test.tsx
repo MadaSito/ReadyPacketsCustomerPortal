@@ -97,6 +97,26 @@ vi.mock("@/lib/trpc", () => {
       version: 1,
       updatedAt: null,
     },
+    {
+      key: "jobs.mail.max_attempts",
+      label: "Mail automatic retry attempts",
+      description: "Total delivery attempts for ordinary mail on transient rejection.",
+      group: "jobs",
+      kind: "value",
+      value: 8,
+      version: 1,
+      updatedAt: null,
+    },
+    {
+      key: "jobs.mail.retry_window_hours",
+      label: "Mail validity window (hours)",
+      description: "Hours ordinary mail stays valid for automatic retries or manual resend.",
+      group: "jobs",
+      kind: "value",
+      value: 72,
+      version: 1,
+      updatedAt: null,
+    },
   ];
 
   const makeSmtp = (): SmtpConfigView => ({
@@ -590,6 +610,48 @@ describe("E-mail delivery administration UI", () => {
         key: "jobs.mail.retention_days",
         expectedVersion: 1,
         value: 14,
+      });
+    });
+  });
+
+  it("validates bounds, states the numeric privacy trade-off, and saves automatic retry and validity window settings via step-up", async () => {
+    const stepUp = vi.fn().mockResolvedValue(undefined);
+    renderUi(<EmailDeliveryPage />, {
+      path: "/admin/email-delivery",
+      api: fakeAuthApi({ me: async () => adminSession(), stepUp }),
+    });
+
+    expect(await screen.findByText("Automatic retries and validity window")).toBeTruthy();
+    expect(screen.getByText(/8 attempts: about 2 hours/)).toBeTruthy();
+    expect(screen.getByText(/manual Resend until its "Valid until" time/)).toBeTruthy();
+    expect(screen.getByText(/encrypted unsent content for ordinary mail is kept up to 72 hours/i)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText("Maximum delivery attempts"), { target: { value: "20" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save retry settings" }));
+    expect(await screen.findByText(/between 1 and 15/)).toBeTruthy();
+    expect(updatePlatformSetting).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Maximum delivery attempts"), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText("Retry validity window (hours)"), { target: { value: "12" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save retry settings" }));
+    expect(await screen.findByText(/between 24 and 168/)).toBeTruthy();
+    expect(updatePlatformSetting).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Retry validity window (hours)"), { target: { value: "120" } });
+    expect(screen.getByText(/encrypted unsent content for ordinary mail is kept up to 120 hours/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save retry settings" }));
+    await completeStepUpDialog();
+
+    await waitFor(() => {
+      expect(updatePlatformSetting).toHaveBeenCalledWith({
+        key: "jobs.mail.max_attempts",
+        expectedVersion: 1,
+        value: 10,
+      });
+      expect(updatePlatformSetting).toHaveBeenCalledWith({
+        key: "jobs.mail.retry_window_hours",
+        expectedVersion: 1,
+        value: 120,
       });
     });
   });

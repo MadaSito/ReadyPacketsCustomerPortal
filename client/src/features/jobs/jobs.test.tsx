@@ -197,6 +197,45 @@ describe("Jobs administration pages", () => {
     expect(screen.queryByRole("dialog", { name: "Retained message" })).not.toBeInTheDocument();
   });
 
+  it("shows factual expired wording and valid-until timestamp on /admin/mail", async () => {
+    const validUntil = new Date("2026-12-31T15:00:00Z");
+    renderConsole(<MailPage />, {
+      "jobs.admin.listMail": () => ({
+        items: [
+          {
+            publicId: mailId,
+            template: "order.ready",
+            state: "expired",
+            generation: 1,
+            correlationId: "corr_expired",
+            canResend: false,
+            expiresAt: date,
+            updatedAt: date,
+          },
+          {
+            publicId: jobId,
+            template: "order.update",
+            state: "failed",
+            generation: 1,
+            correlationId: "corr_resendable",
+            canResend: true,
+            expiresAt: validUntil,
+            updatedAt: date,
+          },
+        ],
+        nextCursor: null,
+      }),
+    });
+    const table = await screen.findByRole("table", { name: "Outgoing mail" });
+    expect(
+      within(table).getByText("Not sent within its validity window; content removed and cannot be resent."),
+    ).toBeInTheDocument();
+    expect(within(table).getByText(/Valid until/)).toBeInTheDocument();
+    expect(within(table).queryByRole("button", { name: `Resend message ${mailId}` })).not.toBeInTheDocument();
+    expect(within(table).getByRole("button", { name: `Resend message ${jobId}` })).toBeInTheDocument();
+    await expectNoAxeViolations();
+  });
+
   it("reveals captured mail only on request and keeps it out of the mutation cache", async () => {
     const user = userEvent.setup();
     const html = '<p><a href="https://example.test">Synthetic delivery source</a></p>';
