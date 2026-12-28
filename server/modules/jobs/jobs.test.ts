@@ -2107,6 +2107,79 @@ describe("MySQL transactional mail outbox", () => {
     expect(attemptRow).toMatchObject({ state: "unknown", reasonCode: "MAIL_OUTCOME_UNKNOWN" });
   });
 
+  it("retries when primary ends held (not_configured) and secondary fails transiently, then accepts on attempt 2", async () => {
+    const f = fixture();
+    const smtp = setDelivery(f, "not_configured", false);
+    let secondaryCalls = 0;
+    const graph = vi.fn(async (_message: MailTransportMessage): Promise<SmtpDeliveryResult> => {
+      secondaryCalls += 1;
+      return secondaryCalls === 1 ? { outcome: "rejected", retryable: true } : { outcome: "accepted" };
+    });
+    f.mail.registerMailTransport({ key: "graph", isConfigured: async () => true, send: graph });
+    await f.h.settings.set(MAIL_ROUTING.key, { primary: "smtp", secondary: "graph" });
+    await f.h.settings.set(MAIL_SENDER.key, {
+      fromAddress: "configured@example.test", fromName: "ReadyPackets Ops", replyToAddress: "reply@example.test",
+    });
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+
+    await f.mailer.enqueue({
+      template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" }, idempotencyKey: "retry-failover-held",
+    });
+    await f.engine.execute((await f.engine.claim())!);
+    const [after1] = await t.db.select().from(mailOutbox);
+    expect(after1).toMatchObject({ state: "queued", reasonCode: "MAIL_PROVIDER_TRANSIENT_FAILURE" });
+    expect(smtp.send).toHaveBeenCalledTimes(1);
+    expect(graph).toHaveBeenCalledTimes(1);
+
+    f.h.clock.advance(75_000);
+    await f.engine.execute((await f.engine.claim())!);
+    const [after2] = await t.db.select().from(mailOutbox);
+    expect(after2).toMatchObject({ state: "accepted", payloadEnc: null });
+    expect(smtp.send).toHaveBeenCalledTimes(2);
+    expect(graph).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries when primary Graph returns graph_mail_payload_too_large and secondary SMTP fails transiently, then accepts on attempt 2", async () => {
+    const f = fixture();
+    let smtpCalls = 0;
+    const smtp = setDelivery(f, "rejected", true);
+    smtp.send.mockImplementation(async (): Promise<SmtpDeliveryResult> => {
+      smtpCalls += 1;
+      return smtpCalls === 1 ? { outcome: "rejected", retryable: true } : { outcome: "accepted" };
+    });
+    const graph = vi.fn(async (_message: MailTransportMessage): Promise<SmtpDeliveryResult> => ({
+      outcome: "rejected", retryable: true, safeDetail: "graph_mail_payload_too_large",
+    }));
+    f.mail.registerMailTransport({ key: "graph", isConfigured: async () => true, send: graph });
+    await f.h.settings.set(MAIL_ROUTING.key, { primary: "graph", secondary: "smtp" });
+    await f.h.settings.set(MAIL_SENDER.key, {
+      fromAddress: "configured@example.test", fromName: "ReadyPackets Ops", replyToAddress: "reply@example.test",
+    });
+    f.mailer.registerTemplate({
+      key: "test.ordinary", vars: ["name"],
+      subject: () => "Order update", text: ({ name }) => `Hello ${String(name)}`,
+    });
+
+    await f.mailer.enqueue({
+      template: "test.ordinary", to: { userId: 22 }, vars: { name: "Zeus Greene" }, idempotencyKey: "retry-failover-oversized",
+    });
+    await f.engine.execute((await f.engine.claim())!);
+    const [after1] = await t.db.select().from(mailOutbox);
+    expect(after1).toMatchObject({ state: "queued", reasonCode: "MAIL_PROVIDER_TRANSIENT_FAILURE" });
+    expect(graph).toHaveBeenCalledTimes(1);
+    expect(smtp.send).toHaveBeenCalledTimes(1);
+
+    f.h.clock.advance(75_000);
+    await f.engine.execute((await f.engine.claim())!);
+    const [after2] = await t.db.select().from(mailOutbox);
+    expect(after2).toMatchObject({ state: "accepted", payloadEnc: null });
+    expect(graph).toHaveBeenCalledTimes(2);
+    expect(smtp.send).toHaveBeenCalledTimes(2);
+  });
+
   it("never auto-retries unknown, held/not_configured, permanent refusals, or deterministic Graph oversized payloads", async () => {
     const cases: { name: string; result: SmtpDeliveryResult; expectedMailState: string; expectedJobState: string; payloadKept: boolean }[] = [
       { name: "unknown", result: { outcome: "unknown" }, expectedMailState: "unknown", expectedJobState: "unknown", payloadKept: true },

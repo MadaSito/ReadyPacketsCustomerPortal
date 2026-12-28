@@ -1014,7 +1014,7 @@ export class MailEngine implements Mailer {
       eq(mailTransportAttempts.purpose, purpose),
     )).limit(1).for("update");
     if (existing) {
-      if (existing.state !== "failed" || existing.reasonCode !== "MAIL_PROVIDER_TRANSIENT_FAILURE") {
+      if (existing.state !== "failed" && existing.state !== "held") {
         throw new Error("MAIL_FENCE_INCONSISTENT");
       }
       await tx.update(mailTransportAttempts).set({
