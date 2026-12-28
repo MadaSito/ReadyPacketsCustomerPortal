@@ -26,6 +26,17 @@ export interface FilesPort {
   reassignOrderFiles(orderId: number, ownerUserId: number, tx: Tx): Promise<void>;
 }
 
+export interface FileLockPort {
+  autoLockPhaseFilesInTx(
+    tx: Tx,
+    input: { orderId: number; orderPublicId: string; stageKey?: string | null; statusKeys?: readonly string[]; trigger: string; correlationId?: string },
+  ): Promise<{ lockedCount: number; alreadyLockedCount: number; totalCount: number; correlationId: string }>;
+  liftAutoSubmissionLocksInTx(
+    tx: Tx,
+    input: { orderId: number; orderPublicId: string; stageKey?: string | null; statusKeys?: readonly string[]; trigger: string; correlationId?: string },
+  ): Promise<{ unlockedCount: number; manualPreservedCount: number; correlationId: string }>;
+}
+
 export interface EngagementPort {
   notify(input: { userId: number; kind: string; title: string; body: string; link?: string; idempotencyKey?: string; skipEmail?: boolean }, tx?: Tx): Promise<unknown>;
 }
@@ -107,6 +118,14 @@ export function filesPort(services: Services): FilesPort {
   const fn = method<FilesPort["reassignOrderFiles"]>((services as Partial<Services>).files, "reassignOrderFiles");
   if (!fn) throw unavailable("FILES_UNAVAILABLE");
   return { reassignOrderFiles: fn };
+}
+
+/** Increment 28.5 (R5): optional tx-aware file lock port (absent only in standalone orders unit tests without files). */
+export function fileLockPort(services: Services): FileLockPort | null {
+  const files = (services as Partial<Services>).files;
+  const autoLock = method<FileLockPort["autoLockPhaseFilesInTx"]>(files, "autoLockPhaseFilesInTx");
+  const lift = method<FileLockPort["liftAutoSubmissionLocksInTx"]>(files, "liftAutoSubmissionLocksInTx");
+  return autoLock && lift ? { autoLockPhaseFilesInTx: autoLock, liftAutoSubmissionLocksInTx: lift } : null;
 }
 
 /** Notifications are best-effort side channels; absence is tolerated (returns null). */

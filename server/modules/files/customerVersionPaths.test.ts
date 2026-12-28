@@ -32,7 +32,7 @@ import { ARCHIVE_BUILD_JOB, createFileArchivesModule, type FileArchivesModule } 
 import { fileArchiveTickets, fileArchives } from "./archivesSchema.js";
 import { registerFilesHttpRoutes } from "./http.js";
 import { createFilesModule, type FilesModule, type UploadOptions } from "./index.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks, orderFiles } from "./schema.js";
 import { exampleDocx, exampleWav } from "./fixtures.test-support.js";
 
 const orderPublicId = `01JTEST${"0".repeat(19)}`;
@@ -53,7 +53,7 @@ let stagesOn: boolean;
 beforeAll(async () => {
   t = await createTestDb({ schema: {
     ...auditSchema, users, orders, orderFiles, fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerRemovals,
-    orderFileCustomerVersions, fileArchives, fileArchiveTickets, lockRows,
+    orderFileCustomerVersions, orderFileLocks, fileArchives, fileArchiveTickets, lockRows,
   } });
   await t.db.insert(lockRows).values({ id: orderId });
   await t.db.insert(users).values({ id: 1, publicId: userPublicId, emailEnc: "synthetic", emailIndex: "b".repeat(64), nameEnc: "synthetic", role: "customer" });
@@ -63,7 +63,7 @@ beforeAll(async () => {
 afterAll(() => t?.cleanup());
 
 beforeEach(async () => {
-  for (const table of [fileArchiveTickets, fileArchives, fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerVersions, orderFiles, auditEvents]) {
+  for (const table of [fileArchiveTickets, fileArchives, fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerVersions, orderFileLocks, orderFiles, auditEvents]) {
     await t.db.delete(table);
   }
   h = createTestDeps({ db: t.db });

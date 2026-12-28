@@ -87,6 +87,7 @@ const EXPLICIT: Readonly<Record<string, Category>> = Object.freeze({
   order_files: "order_files",
   order_file_customer_removals: "order_files",
   order_file_customer_versions: "order_files",
+  order_file_locks: "order_files",
   order_policy_acceptances: "policy_acceptances",
   customer_billing_profiles: "payments",
   compliance_provider_events: "payments",

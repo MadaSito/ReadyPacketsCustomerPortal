@@ -149,6 +149,7 @@ export const TABLE_MANIFEST: Readonly<Record<string, TableEntry>> = Object.freez
   order_customer_grants: { class: "REMOVE", note: "order data" },
   order_file_customer_removals: { class: "REMOVE", note: "order data" },
   order_file_customer_versions: { class: "REMOVE", note: "order data" },
+  order_file_locks: { class: "REMOVE", note: "order data" },
   order_files: { class: "REMOVE", note: "order data and files/ objects" },
   order_grants: { class: "REMOVE", note: "order data" },
   order_import_provenance: { class: "REMOVE", note: "order data" },
@@ -307,7 +308,7 @@ export const STAGE_TABLES: Readonly<Record<TableStage, readonly string[]>> = Obj
   ],
   files: [
     "file_access_log", "file_archive_tickets", "file_archives", "file_download_tickets", "file_playback_grants",
-    "order_file_customer_removals", "order_file_customer_versions", "order_files", "storage_copy_attempts",
+    "order_file_customer_removals", "order_file_customer_versions", "order_file_locks", "order_files", "storage_copy_attempts",
     "storage_file_copies", "storage_managed_file_copies",
   ],
   messages: [

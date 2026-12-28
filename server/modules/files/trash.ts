@@ -13,7 +13,7 @@ import { portableExports } from "../portable/schema.js";
 import type { TrashEntityRef, TrashParticipant, TrashPurgeRun } from "../trash/ports.js";
 import { fileArchives, fileArchiveTickets } from "./archivesSchema.js";
 import { audioJob } from "./audio.js";
-import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
+import { fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks, orderFiles } from "./schema.js";
 
 export const archiveObjectAad = (id: string) => `file_archives.object_key:${id}`;
 const fileKey = /^files\/[a-f0-9]{32}$/u;
@@ -171,6 +171,8 @@ export function createFilesTrashParticipant(deps: ModuleDeps): TrashParticipant 
               // Increment 21: a customer-version pointer naming this row goes with it.
               await tx.delete(orderFileCustomerVersions).where(and(eq(orderFileCustomerVersions.fileId, row.id),
                 eq(orderFileCustomerVersions.orderId, Number(entity.id))));
+              await tx.delete(orderFileLocks).where(and(eq(orderFileLocks.orderId, Number(entity.id)),
+                eq(orderFileLocks.logicalPublicId, row.logicalPublicId)));
               await tx.delete(orderFiles).where(and(eq(orderFiles.id, row.id), files(entity)));
             });
             deletedFiles += 1;

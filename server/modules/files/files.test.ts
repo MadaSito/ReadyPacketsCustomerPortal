@@ -25,7 +25,7 @@ import { filesRouter } from "./router.js";
 import { createFilesModule, type FilesModule, type FileUploadSlot, type UploadOptions } from "./index.js";
 import type { ApiCaller, PublicApiProviders } from "../publicApi/ports.js";
 import { createObjectStorage } from "./storage.js";
-import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles } from "./schema.js";
+import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks, orderFiles } from "./schema.js";
 import { ROLE_CAPABILITIES, type Capability } from "../../../shared/capabilities.js";
 import { exampleDocx, exampleMp4, examplePdf, exampleWav, exampleWebm } from "./fixtures.test-support.js";
 
@@ -61,7 +61,7 @@ let extraSlots: FileUploadSlot[];
   let gateActions: { action: string; statusKey: string | null }[];
 
 beforeAll(async () => {
-  t = await createTestDb({ schema: { users, orders, orderFiles, fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerRemovals, orderFileCustomerVersions, lockRows, auditEvents } });
+  t = await createTestDb({ schema: { users, orders, orderFiles, fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerRemovals, orderFileCustomerVersions, orderFileLocks, lockRows, auditEvents } });
   await t.db.insert(lockRows).values({ id: orderId });
   await t.db.insert(users).values({ id: 1, publicId: userPublicId, emailEnc: "synthetic", emailIndex: "a".repeat(64), nameEnc: "synthetic", role: "customer" });
   await t.db.insert(orders).values({ id: orderId, publicId: orderPublicId, reference: "RP-TEST", projectName: "Synthetic", ownerUserId: 1,
@@ -69,7 +69,7 @@ beforeAll(async () => {
 });
 afterAll(() => t?.cleanup());
 beforeEach(async () => {
-  for (const table of [fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerVersions, orderFiles]) await t.db.delete(table);
+  for (const table of [fileDownloadTickets, filePlaybackGrants, fileAccessLog, orderFileCustomerVersions, orderFileLocks, orderFiles]) await t.db.delete(table);
   h = createTestDeps({ db: t.db });
   h.services.trash = createTrashRegistry();
   files = createFilesModule(h.deps);

@@ -1,4 +1,4 @@
-import { bigint, char, index, int, mysqlEnum, mysqlTable, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
+import { bigint, char, index, int, mysqlEnum, mysqlTable, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/mysql-core";
 import { createdAtColumn, idColumn, publicIdColumn, refColumn, utcDateTime, versionColumn } from "../../db/columns.js";
 
 export const fileCategories = ["supporting", "intake_attachment", "deliverable"] as const;
@@ -148,4 +148,26 @@ export const orderFileCustomerRemovals = mysqlTable("order_file_customer_removal
   uniqueIndex("order_file_customer_removals_idem_uq").on(t.actorUserId, t.idempotencyKey),
   index("order_file_customer_removals_order_idx").on(t.orderId, t.removedAt),
   index("order_file_customer_removals_file_idx").on(t.fileId),
+]);
+
+/** Increment 28.5 (R5): lock provenance. Auto-submission locks lift when an order moves back into the phase; manual locks stay. */
+export const fileLockSources = ["auto_submission", "manual"] as const;
+export type FileLockSource = (typeof fileLockSources)[number];
+
+/**
+ * Increment 28.5 (R5): per-file lock state keyed by (order_id, logical_public_id). A row means the logical file
+ * is locked and every mutating file operation returns FILE_LOCKED (409) for both customer and staff (after order-level
+ * lock, legal hold, completed, and canceled checks). Migration 0024.
+ */
+export const orderFileLocks = mysqlTable("order_file_locks", {
+  orderId: refColumn("order_id").notNull(),
+  logicalPublicId: char("logical_public_id", { length: 26 }).notNull(),
+  source: mysqlEnum("source", fileLockSources).notNull(),
+  stageKey: varchar("stage_key", { length: 64 }),
+  lockedByUserId: refColumn("locked_by_user_id"),
+  lockedAt: utcDateTime("locked_at").notNull(),
+  version: versionColumn(),
+}, (t) => [
+  primaryKey({ columns: [t.orderId, t.logicalPublicId], name: "order_file_locks_pk" }),
+  index("order_file_locks_order_source_idx").on(t.orderId, t.source),
 ]);

@@ -169,6 +169,13 @@
       "when": 1798063568021,
       "tag": "0023_increment_25_factory_reset",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "5",
+      "when": 1798469575270,
+      "tag": "0024_increment_28_5_file_locks",
+      "breakpoints": true
     }
   ]
 }

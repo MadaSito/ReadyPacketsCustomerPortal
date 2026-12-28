@@ -168,8 +168,8 @@ describe("factory reset manifest (static rules)", () => {
   it("matches the appendix counts (r2.1 plus factory_reset_runs)", () => {
     const counts: Record<string, number> = {};
     for (const entry of Object.values(TABLE_MANIFEST)) counts[entry.class] = (counts[entry.class] ?? 0) + 1;
-    expect(counts).toEqual({ REMOVE: 119, REMOVE_OWNED: 18, ERASE: 1, KEEP: 37, CONFIG: 48, BACKUP: 1 });
-    expect(Object.keys(TABLE_MANIFEST)).toHaveLength(224);
+    expect(counts).toEqual({ REMOVE: 120, REMOVE_OWNED: 18, ERASE: 1, KEEP: 37, CONFIG: 48, BACKUP: 1 });
+    expect(Object.keys(TABLE_MANIFEST)).toHaveLength(225);
     expect(TABLE_MANIFEST.factory_reset_runs?.class).toBe("KEEP");
     // The test, not the prose, is the source of the number: the contract's appendix line must state these counts.
     const contract = readFileSync(path.join(repoRoot, "docs/engineering/INCREMENT_25_CONTRACT.md"), "utf8");

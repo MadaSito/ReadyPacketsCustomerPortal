@@ -125,3 +125,18 @@
 - **Staff `files.list` items** gain `isCustomerVersion` and `customerVersionLock` (number or null).
 - **Audit.** `file.customer_version.changed` with `{ from_version, to_version }` (file version numbers; 0 = no version).
 - **Activity entries** stay history. They carry no file names, and any link resolves through the same rule.
+
+## File locking and history (increment 28.5)
+
+- **Schema (`order_file_locks`, migration `0024_increment_28_5_file_locks.sql`).** One row per locked logical file `(order_id, logical_public_id)` with `source` (`auto_submission` or `manual`), optional `stage_key`, `locked_by_user_id`, `locked_at`, and `version`.
+- **Automatic locking on submission.** Every forward phase submission / transition path (`orders.stages.submit`, `orders.stages.next`, forward `orders.transition`, forward `transitionAsSystem`, and forward status override `applyStatusInTx`) locks the phase's active head files in the same database transaction (`source: "auto_submission"`, actor `system`, no step-up) and emits per-file `file.locked` events plus one `file.phase.auto_locked` summary event with counts sharing a single `correlationId`. Cancellations never auto-lock.
+- **Automatic unlocking on reopen / backward move.** Moving an order back into a phase (`orders.stages.reopen`, `orders.stages.review` with `changes_requested` returning to an open status, or backward `orders.transition` / `applyStatusInTx`) lifts `auto_submission` locks on that phase's files in the same transaction (`file.unlocked` + `file.phase.auto_unlocked` with `unlocked_count` and `manual_preserved_count`), while preserving `manual` locks. Re-submitting re-applies `auto_submission` locks.
+- **Manual lock and unlock.**
+  - `files.lock({ orderPublicId, filePublicId })` — `staffProcedure` requiring `files.manage`; locks or promotes an existing `auto_submission` lock to `manual` (idempotent).
+  - `files.unlock({ orderPublicId, filePublicId })` — `adminProcedure` (administrator role only); removes any lock (`manual` or `auto_submission`, idempotent).
+  - `files.lockPhase({ orderPublicId, stageKey })` and `files.unlockPhase({ orderPublicId, stageKey })` — bulk phase actions capped at `100` files per call, idempotent, returning per-item outcomes, counts, and `capped` flag, with per-file audit events plus one phase summary event (`file.phase.locked` / `file.phase.unlocked`).
+- **Enforcement (`CONFLICT FILE_LOCKED`, HTTP 409).** Checked after order-level write gates (order lock, legal hold, completed, and canceled states always take precedence) on every mutating file path for both customers and staff: `beginUpload`/`commitUpload` with `versionOf`, `setVisibility`, `setCustomerVersion`, `remove`, `restore`, `customerRemove`, `beginEditedVersion`, and `saveEditedVersion`. Reads, downloads, playback, transcripts, and `document.status`/`document.versions` remain permitted (`document.status` reports `editable: false` when locked).
+- **Later uploads and pre-upgrade phases.** Files uploaded to a phase after it was already submitted are not auto-locked, and phases submitted prior to migration 0024 are not backfilled; staff can use `files.lock` or `files.lockPhase`.
+- **Custom-extension (opaque) files.** Opaque custom-extension files lock, unlock, return `FILE_LOCKED` 409 on mutation, remain downloadable, and appear in `files.history` identically to built-in file types.
+- **`files.history({ orderPublicId, filePublicId })`.** `staffProcedure` (denied to customers); returns current lock state, version chain, and recent audit events for that logical file. Returned events are limited by the workspace's audit retention window.
+

@@ -16,6 +16,7 @@ import { fallbackStatusCatalogLookup, type StatusCatalogLookup } from "../../../
 import type { Services } from "../../container.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, FieldCrypto, Tx } from "../../core/types.js";
 import { applyPhaseTemplatesInTx, hasUnansweredStageQuestions } from "./questions.js";
+import { fileLockPort } from "./ports.js";
 import { orders, orderStageProgress, orderStatusCatalog, type OrderAttention } from "./schema.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { customerChoicesFrom, stageHasCustomerWork, stageIndexOfStatus, stageModelOf, type StageModel } from "./stageModel.js";
@@ -254,7 +255,89 @@ export function createStageRuntime(deps: StageRuntimeDeps) {
           }
         }
       }
+      // Increment 28.5 (R5): auto-lock files on forward transition out of a phase (or forward into a
+      // submitted/review status within the same phase), and lift auto_submission locks when moving BACK
+      // into an earlier phase or back to an earlier editable status within the same phase (both format-3
+      // and derived/format-2 workflows).
+      if (input.fromStatus !== null && input.fromStatus !== input.toStatus) {
+        const fileLocks = fileLockPort(deps.services);
+        if (fileLocks) {
+          const toIndex = stageIndexOfStatus(model, input.toStatus);
+          const fromIndex = stageIndexOfStatus(model, input.fromStatus);
+          if (fromIndex >= 0 && toIndex >= 0) {
+            const [orderRow] = await tx
+              .select({ publicId: orders.publicId })
+              .from(orders)
+              .where(eq(orders.id, input.orderId))
+              .limit(1);
+            if (orderRow) {
+              const lookup = await statusLookup(tx, input.bound, input.toStatus);
+              if (!isCanceledStatus(input.toStatus, lookup)) {
+                if (toIndex > fromIndex) {
+                  for (const stage of model.stages.slice(fromIndex, toIndex)) {
+                    await fileLocks.autoLockPhaseFilesInTx(tx, {
+                      orderId: input.orderId,
+                      orderPublicId: orderRow.publicId,
+                      stageKey: model.derived ? null : stage.key,
+                      statusKeys: stage.statusKeys,
+                      trigger: "status_transition",
+                    });
+                  }
+                } else if (toIndex < fromIndex) {
+                  const targetStage = model.stages[toIndex]!;
+                  await fileLocks.liftAutoSubmissionLocksInTx(tx, {
+                    orderId: input.orderId,
+                    orderPublicId: orderRow.publicId,
+                    stageKey: model.derived ? null : targetStage.key,
+                    statusKeys: targetStage.statusKeys,
+                    trigger: "status_backward",
+                  });
+                } else {
+                  const sameStage = model.stages[toIndex]!;
+                  const fromPos = sameStage.statusKeys.indexOf(input.fromStatus);
+                  const toPos = sameStage.statusKeys.indexOf(input.toStatus);
+                  if (fromPos >= 0 && toPos > fromPos) {
+                    await fileLocks.autoLockPhaseFilesInTx(tx, {
+                      orderId: input.orderId,
+                      orderPublicId: orderRow.publicId,
+                      stageKey: model.derived ? null : sameStage.key,
+                      statusKeys: sameStage.statusKeys,
+                      trigger: "status_transition",
+                    });
+                  } else if (fromPos >= 0 && toPos >= 0 && toPos < fromPos) {
+                    await fileLocks.liftAutoSubmissionLocksInTx(tx, {
+                      orderId: input.orderId,
+                      orderPublicId: orderRow.publicId,
+                      stageKey: model.derived ? null : sameStage.key,
+                      statusKeys: sameStage.statusKeys,
+                      trigger: "status_backward",
+                    });
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
       return { ...(await recalcInTx(tx, input.orderId)), passedWithoutSubmission };
+    },
+
+    /** Increment 28.5 (R5): delegate phase auto-lock inside the active submission transaction. */
+    async autoLockPhaseFilesInTx(
+      tx: Tx,
+      input: { orderId: number; orderPublicId: string; stageKey?: string | null; statusKeys?: readonly string[]; trigger: string; correlationId?: string },
+    ): Promise<void> {
+      const fileLocks = fileLockPort(deps.services);
+      if (fileLocks) await fileLocks.autoLockPhaseFilesInTx(tx, input);
+    },
+
+    /** Increment 28.5 (R5): delegate lifting auto_submission locks inside the active reopen/backward transaction. */
+    async liftAutoSubmissionLocksInTx(
+      tx: Tx,
+      input: { orderId: number; orderPublicId: string; stageKey?: string | null; statusKeys?: readonly string[]; trigger: string; correlationId?: string },
+    ): Promise<void> {
+      const fileLocks = fileLockPort(deps.services);
+      if (fileLocks) await fileLocks.liftAutoSubmissionLocksInTx(tx, input);
     },
 
     /** Port for assurance (D4): after a question is asked, answered or withdrawn. Caller holds the order lock. */
