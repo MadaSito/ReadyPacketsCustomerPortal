@@ -84,6 +84,8 @@ import type {
   TrashItemRef,
   TrashItemResult,
   TrashListOutput,
+  TrashMoveManyItemResult,
+  TrashMoveManyOutput,
   TrashMoveOutput,
   TrashMutationItemRef,
   TrashPerson,
@@ -4660,6 +4662,221 @@ export function createTrashCoordinator(
         await releaseUnmutatedIdempotency(reservation.rowId, reservation.attemptOwner);
         throw err;
       }
+    },
+
+    async moveManyToTrash(principal, input): Promise<TrashMoveManyOutput> {
+      if (input.publicIds.length < 1 || input.publicIds.length > MAX_BULK_ITEMS) {
+        throw validation("INVALID_BULK_COUNT", `Select between 1 and ${MAX_BULK_ITEMS} items.`);
+      }
+      const seen = new Set<string>();
+      for (const publicId of input.publicIds) {
+        if (seen.has(publicId)) {
+          throw validation("DUPLICATE_TARGETS", "Each item may appear at most once in a request.");
+        }
+        seen.add(publicId);
+      }
+
+      const reason = cleanReason(input.reason);
+      const { fingerprintHash, legacyFingerprintHash } = fingerprintsOf(
+        `trash.fp:move_many:${JSON.stringify({ kind: input.kind, publicIds: input.publicIds, reason })}`,
+      );
+      const ordersTrash = requireOrdersTrash();
+
+      const reservation = await reserveIdempotency<{
+        correlationId: string;
+        moved: number;
+        refused: number;
+        dueAtIso: string | null;
+        results: TrashMoveManyItemResult[];
+      }>({
+        principal,
+        capability: "trash.manage",
+        operation: "move_many_to_trash",
+        idempotencyKey: input.idempotencyKey,
+        fingerprintHash,
+        legacyFingerprintHash,
+        verifyBatchGenerations: true,
+      });
+      if (reservation.hit) {
+        return {
+          correlationId: reservation.payload.correlationId,
+          moved: reservation.payload.moved,
+          refused: reservation.payload.refused,
+          dueAt: reservation.payload.dueAtIso ? new Date(reservation.payload.dueAtIso) : null,
+          results: reservation.payload.results,
+        };
+      }
+
+      const correlationId = ulid(deps.clock.now().getTime());
+      const actor: TrashActor = {
+        kind: "user",
+        userId: principal.userId,
+        publicId: principal.userPublicId,
+        sessionId: principal.sessionId,
+      };
+      const participants = registry.participants();
+      const results: TrashMoveManyItemResult[] = [];
+      const batchBindings: Record<string, string | null> = {};
+      let moved = 0;
+      let refused = 0;
+      let latestDueAt: Date | null = null;
+
+      try {
+        for (const publicId of input.publicIds) {
+          try {
+            const one = await withMysqlDeadlockRetry(() =>
+              deps.db.transaction(async (tx) => {
+                await guardActorInTx(tx, principal, "trash.manage");
+                await shareLockRetentionCohortInTx(tx);
+                const now = deps.clock.now();
+                const batchId = ulid(now.getTime());
+                const retention = await readRetentionValues(tx, true);
+                const { entities } = await ordersTrash.trashOrderInTx(tx, {
+                  orderPublicId: publicId,
+                  batchId,
+                  actor,
+                  reason,
+                });
+
+                for (const entity of entities) {
+                  for (const p of participants) {
+                    if (p.onTrashedInTx) await p.onTrashedInTx(tx, entity, actor);
+                  }
+                  await deps.audit.record(
+                    {
+                      category: "admin",
+                      eventName: "order.trashed",
+                      action: "transition",
+                      outcome: "completed",
+                      severity: "INFO",
+                      actor: { userId: principal.userId, role: principal.role },
+                      resource: { type: "order", id: entity.id, publicId: entity.publicId },
+                      orderPublicId: entity.publicId,
+                      correlationId,
+                      attributes: {
+                        order_public_id: entity.publicId,
+                        trash_batch_id: entity.batchId,
+                        reason_present: reason !== null,
+                        bulk_move: true,
+                      },
+                    },
+                    tx,
+                  );
+                }
+
+                const effectiveBatchId = entities[0]?.batchId ?? batchId;
+                const dueAt = retention.autoPurgeEnabled ? addDays(now, retention.orderDays) : null;
+                const cascadedOrders = Math.max(0, entities.length - 1);
+                return { batchId: effectiveBatchId, dueAt, cascadedOrders };
+              }),
+            );
+            moved += 1;
+            latestDueAt = one.dueAt;
+            batchBindings[`order:${publicId}`] = one.batchId;
+            results.push({
+              kind: "order",
+              publicId,
+              ok: true,
+              batchId: one.batchId,
+              cascadedOrders: one.cascadedOrders,
+            });
+          } catch (err) {
+            if (
+              err instanceof DomainError &&
+              (err.reasonCode === "ORDER_ON_LEGAL_HOLD" ||
+                err.reasonCode === "ORDER_ALREADY_IN_TRASH" ||
+                err.reasonCode === "ALREADY_IN_TRASH" ||
+                err.reasonCode === "ORDER_NOT_FOUND" ||
+                err.reasonCode === "CASCADE_TOO_LARGE")
+            ) {
+              refused += 1;
+              await deps.audit
+                .record({
+                  category: "admin",
+                  eventName: "order.trashed",
+                  action: "transition",
+                  outcome: "refused",
+                  severity: "INFO",
+                  reasonCode: err.reasonCode,
+                  actor: { userId: principal.userId, role: principal.role },
+                  resource: { type: "order", publicId },
+                  orderPublicId: publicId,
+                  correlationId,
+                  attributes: {
+                    order_public_id: publicId,
+                    reason_code: err.reasonCode,
+                    bulk_move: true,
+                  },
+                })
+                .catch(() => undefined);
+              results.push({
+                kind: "order",
+                publicId,
+                ok: false,
+                reasonCode: err.reasonCode,
+                safeMessage: err.safeMessage,
+              });
+              continue;
+            }
+            throw err;
+          }
+        }
+      } catch (err) {
+        if (moved > 0) {
+          await failIdempotency(
+            reservation.rowId,
+            reservation.attemptOwner,
+            fingerprintHash,
+            batchBindings,
+            err,
+          );
+        } else {
+          await releaseUnmutatedIdempotency(reservation.rowId, reservation.attemptOwner);
+        }
+        throw err;
+      }
+
+      await deps.audit
+        .record({
+          category: "admin",
+          eventName: "order.trash.bulk_moved",
+          action: "bulk_move_to_trash",
+          outcome: moved > 0 ? "completed" : "refused",
+          severity: "INFO",
+          actor: { userId: principal.userId, role: principal.role },
+          resource: { type: "order" },
+          correlationId,
+          safeCounts: { requested: input.publicIds.length, moved, refused },
+          attributes: {
+            requested: input.publicIds.length,
+            moved,
+            refused,
+            reason_present: reason !== null,
+          },
+        })
+        .catch(() => undefined);
+
+      const stored = {
+        correlationId,
+        moved,
+        refused,
+        dueAtIso: latestDueAt ? latestDueAt.toISOString() : null,
+        results,
+      };
+      await completeIdempotency(
+        reservation.rowId,
+        reservation.attemptOwner,
+        fingerprintHash,
+        batchBindings,
+        stored,
+      );
+      return {
+        correlationId,
+        moved,
+        refused,
+        dueAt: latestDueAt,
+        results,
+      };
     },
 
     async restore(principal, input): Promise<TrashRestoreOutput> {

@@ -1,15 +1,21 @@
 /** Console order list (/admin/orders) with filters and cursor pagination. Owner: orders maintainer. */
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Package } from "lucide-react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Package, Trash2 } from "lucide-react";
 import { useRef, useState } from "react";
 import { Link, useSearch } from "wouter";
+import type { TrashMoveManyOutput } from "@/features/trash/api";
+import { trashErrorMessage } from "@/features/trash/model";
+import { BulkMoveOrdersToTrashDialog, type BulkMoveOrderTarget } from "@/features/trash/TrashDialogs";
+import { TrashNavCount } from "@/features/trash/TrashNavCount";
 import { useSession } from "@/lib/session";
 import { useTRPC } from "@/lib/trpc";
-import { Badge, Button, DataTable, DateTime, EmptyState, Field, FilterBar, Input, LoadMore, Money, PageHeader, Select } from "@/ui";
+import { Badge, Button, Callout, DataTable, DateTime, EmptyState, Field, FilterBar, Input, LoadMore, Money, PageHeader, Select } from "@/ui";
 import { NewOrderForCustomerButton } from "../ConsoleOrderTools";
-import { MoveOrderToTrashButton, useCanTrashOrders } from "../MoveOrderToTrash";
+import { MoveOrderToTrashButton, useCanReadTrash, useCanTrashOrders } from "../MoveOrderToTrash";
 import { LOCK_LABELS, LockBadge, OrderStatusBadge, money, type LockState } from "../shared";
 import { OrderListProgress } from "../stages/OrderListProgress";
+
+const BULK_TRASH_MAX = 100;
 
 const ULID = /^[0-9A-HJKMNP-TV-Z]{26}$/;
 const STATUS_KEY = /^[a-z][a-z0-9_]{1,47}$/;
@@ -42,10 +48,19 @@ function toInput(filters: Filters) {
 
 export default function AdminOrdersPage() {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const { me } = useSession();
   const canTrash = useCanTrashOrders();
+  const canReadTrash = useCanReadTrash();
   const resultsRef = useRef<HTMLDivElement>(null);
   const search = useSearch();
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [bulkOutcome, setBulkOutcome] = useState<{
+    moved: number;
+    refused: number;
+    refusals: Array<{ publicId: string; reference: string; message: string }>;
+  } | null>(null);
   // Deep links such as /admin/orders?status=in_review or /admin/orders?attention=staff_review pre-select filters.
   const [draft, setDraft] = useState<Filters>(() => {
     const params = new URLSearchParams(search);
@@ -76,18 +91,62 @@ export default function AdminOrdersPage() {
     .filter((entry, index, all) => all.findIndex((candidate) => candidate.key === entry.key) === index)
     .map((entry) => ({ value: entry.key, label: entry.label }));
   const activeCount = Object.values(applied).filter((value) => value !== "").length - (applied.referencePrefix ? 1 : 0);
-  const set = (key: keyof Filters) => (event: { target: { value: string } }) => setDraft((current) => ({ ...current, [key]: event.target.value }));
+  const set = (key: keyof Filters) => (event: { target: { value: string } }) => {
+    setDraft((current) => ({ ...current, [key]: event.target.value }));
+    setSelected(new Set());
+  };
+  const chosen: BulkMoveOrderTarget[] = (rows ?? [])
+    .filter((order) => selected.has(order.publicId))
+    .map((order) => ({ publicId: order.publicId, reference: order.reference, projectName: order.projectName }));
+
+  const handleBulkCompleted = (result: TrashMoveManyOutput, targets: readonly BulkMoveOrderTarget[]) => {
+    const refById = new Map(targets.map((target) => [target.publicId, target.reference]));
+    const refusals = result.results
+      .filter((item) => !item.ok)
+      .map((item) => ({
+        publicId: item.publicId,
+        reference: refById.get(item.publicId) ?? item.publicId,
+        message: trashErrorMessage(item.reasonCode, item.safeMessage),
+      }));
+    for (const item of result.results) {
+      if (item.ok) {
+        queryClient.removeQueries({ queryKey: trpc.orders.admin.get.queryKey({ orderId: item.publicId }) });
+      }
+    }
+    setSelected(new Set());
+    setBulkOutcome({ moved: result.moved, refused: result.refused, refusals });
+    void queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey(), refetchType: "all" });
+  };
 
   return (
     <>
-      <PageHeader title="Orders" description="Every customer order. Filter by attention, reference, status, lock, customer or date." actions={<NewOrderForCustomerButton />} />
+      <PageHeader
+        title="Orders"
+        description="Every customer order. Filter by attention, reference, status, lock, customer or date."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {canReadTrash ? (
+              <Link
+                href="/admin/trash"
+                data-testid="orders-open-trash"
+                className="inline-flex min-h-11 items-center gap-2 rounded-md border border-line-strong bg-surface px-3.5 py-2 text-sm font-medium text-ink transition-colors hover:bg-surface-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-action"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>Trash</span>
+                <TrashNavCount />
+              </Link>
+            ) : null}
+            <NewOrderForCustomerButton />
+          </div>
+        }
+      />
       <div className="flex flex-col gap-6">
         <div role="group" aria-label="Filter orders by attention" className="flex flex-wrap gap-2">
           <Button
             size="sm"
             variant={draft.attention === "" ? "primary" : "secondary"}
             aria-pressed={draft.attention === ""}
-            onClick={() => setDraft((current) => ({ ...current, attention: "" }))}
+            onClick={() => { setDraft((current) => ({ ...current, attention: "" })); setSelected(new Set()); }}
           >
             All orders
           </Button>
@@ -95,7 +154,7 @@ export default function AdminOrdersPage() {
             size="sm"
             variant={draft.attention === "staff_review" ? "primary" : "secondary"}
             aria-pressed={draft.attention === "staff_review"}
-            onClick={() => setDraft((current) => ({ ...current, attention: "staff_review" }))}
+            onClick={() => { setDraft((current) => ({ ...current, attention: "staff_review" })); setSelected(new Set()); }}
           >
             {attentionCounts.data ? `Awaiting staff review (${attentionCounts.data.staffReview})` : "Awaiting staff review"}
           </Button>
@@ -103,7 +162,7 @@ export default function AdminOrdersPage() {
             size="sm"
             variant={draft.attention === "customer_response" ? "primary" : "secondary"}
             aria-pressed={draft.attention === "customer_response"}
-            onClick={() => setDraft((current) => ({ ...current, attention: "customer_response" }))}
+            onClick={() => { setDraft((current) => ({ ...current, attention: "customer_response" })); setSelected(new Set()); }}
           >
             {attentionCounts.data ? `Awaiting customer response (${attentionCounts.data.customerResponse})` : "Awaiting customer response"}
           </Button>
@@ -111,10 +170,10 @@ export default function AdminOrdersPage() {
         <FilterBar
           search={draft.referencePrefix}
           onSearchChange={(value) => setDraft((current) => ({ ...current, referencePrefix: value }))}
-          onSearchSubmit={(value) => setAppliedRef(value)}
+          onSearchSubmit={(value) => { setAppliedRef(value); setSelected(new Set()); }}
           searchLabel="Reference starts with"
           activeCount={Math.max(activeCount, 0)}
-          onReset={() => (setDraft(EMPTY), setAppliedRef(""))}
+          onReset={() => { setDraft(EMPTY); setAppliedRef(""); setSelected(new Set()); }}
           actions={null}
         >
           {statusOptions.length > 0 ? (
@@ -140,7 +199,59 @@ export default function AdminOrdersPage() {
           </Field>
         </FilterBar>
         {/* Increment 09: focus lands here after a row was moved to the trash (the row itself disappears). */}
-        <div ref={resultsRef} tabIndex={-1} aria-label="Order results" role="region" className="min-w-0 rounded-md">
+        <div ref={resultsRef} tabIndex={-1} aria-label="Order results" role="region" className="min-w-0 space-y-4 rounded-md outline-none">
+        {bulkOutcome ? (
+          <div role="status" aria-live="polite" data-testid="bulk-trash-outcome">
+            <Callout
+              tone={bulkOutcome.refused > 0 ? (bulkOutcome.moved > 0 ? "warning" : "danger") : "success"}
+              title={
+                bulkOutcome.moved > 0 && bulkOutcome.refused > 0
+                  ? `Moved ${bulkOutcome.moved} ${bulkOutcome.moved === 1 ? "order" : "orders"} to the trash; ${bulkOutcome.refused} skipped`
+                  : bulkOutcome.moved > 0
+                    ? `Moved ${bulkOutcome.moved} ${bulkOutcome.moved === 1 ? "order" : "orders"} to the trash`
+                    : `No orders moved to the trash (${bulkOutcome.refused} skipped)`
+              }
+            >
+              {bulkOutcome.refusals.length > 0 ? (
+                <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
+                  {bulkOutcome.refusals.map((refusal) => (
+                    <li key={refusal.publicId}>
+                      <span className="font-medium">{refusal.reference}:</span> {refusal.message}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <div className="mt-3 flex flex-wrap items-center gap-3">
+                {canReadTrash ? (
+                  <Link
+                    href="/admin/trash"
+                    className="inline-flex min-h-11 items-center text-sm font-medium text-action underline underline-offset-2 hover:text-action-strong"
+                  >
+                    Open Trash centre
+                  </Link>
+                ) : null}
+                <Button size="sm" variant="secondary" className="min-h-11" onClick={() => setBulkOutcome(null)}>
+                  Dismiss
+                </Button>
+              </div>
+            </Callout>
+          </div>
+        ) : null}
+        {canTrash && chosen.length > 0 ? (
+          <div role="group" aria-label="Actions for selected orders" className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="danger"
+              className="min-h-11"
+              data-testid="orders-bulk-move-to-trash"
+              onClick={() => setBulkOpen(true)}
+            >
+              Move selected to trash ({chosen.length})
+            </Button>
+            <Button variant="secondary" className="min-h-11" onClick={() => setSelected(new Set())}>
+              Clear selection
+            </Button>
+          </div>
+        ) : null}
         <DataTable
           caption="Customer orders"
           rows={rows}
@@ -148,6 +259,16 @@ export default function AdminOrdersPage() {
           error={list.error}
           onRetry={() => void list.refetch()}
           rowKey={(order) => order.publicId}
+          selection={
+            canTrash
+              ? {
+                  selectedKeys: selected,
+                  onSelectedKeysChange: (next) => setSelected(new Set([...next].slice(0, BULK_TRASH_MAX))),
+                  rowLabel: (order) => `Select ${order.reference}`,
+                  noun: "orders",
+                }
+              : undefined
+          }
           rowActions={
             canTrash
               ? (order) => (
@@ -217,6 +338,15 @@ export default function AdminOrdersPage() {
         </div>
         <LoadMore hasMore={!!list.hasNextPage} loading={list.isFetchingNextPage} onLoadMore={() => void list.fetchNextPage()} summary={rows ? `Showing ${rows.length} orders` : undefined} />
       </div>
+      {canTrash ? (
+        <BulkMoveOrdersToTrashDialog
+          open={bulkOpen}
+          onOpenChange={setBulkOpen}
+          orders={chosen}
+          returnFocusRef={resultsRef}
+          onCompleted={handleBulkCompleted}
+        />
+      ) : null}
     </>
   );
 }

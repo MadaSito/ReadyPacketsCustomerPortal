@@ -12,7 +12,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { safeError, useTRPCClient } from "@/lib/trpc";
 import { Callout, ConfirmDialog, Field, Skeleton, Textarea, useStepUp, useToast, type ToastInput } from "@/ui";
-import { useTrashApi, type TrashItemRef, type TrashKind } from "./api";
+import { useTrashApi, type TrashItemRef, type TrashKind, type TrashMoveManyOutput } from "./api";
 import {
   ERASED, KEPT, KIND_NOUN, NOT_TOUCHED, PURGE_WARNING, bulkConfirmation, countNoun, dueText, newIdempotencyKey, resultSentence, summaryLines,
   trashErrorMessage,
@@ -192,6 +192,103 @@ export function MoveToTrashDialog({ open, onOpenChange, kind, publicId, itemLabe
 }
 
 const KEPT_SENTENCE = "Automatic clean-up is off, so it is kept until an administrator deletes it.";
+
+export interface BulkMoveOrderTarget {
+  publicId: string;
+  reference: string;
+  projectName: string;
+}
+
+export interface BulkMoveOrdersToTrashDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  orders: readonly BulkMoveOrderTarget[];
+  onCompleted?: (result: TrashMoveManyOutput, targets: readonly BulkMoveOrderTarget[]) => void;
+  returnFocusRef?: RefObject<HTMLElement | null>;
+}
+
+/** Increment 28.2: move up to 100 selected orders to the trash with server-backed retention wording. */
+export function BulkMoveOrdersToTrashDialog({
+  open,
+  onOpenChange,
+  orders,
+  onCompleted,
+  returnFocusRef,
+}: BulkMoveOrdersToTrashDialogProps) {
+  const api = useTrashApi();
+  const refresh = useRefreshTrash();
+  const settings = useQuery({ ...api.settings.get.queryOptions(), enabled: open, retry: false });
+  const moveMany = useMutation(api.moveManyToTrash.mutationOptions());
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const publicIds = orders.map((order) => order.publicId);
+  const [key, renewKey] = useActionKey(`bulk-move:${publicIds.join(",")}:${reason.trim()}`);
+  const tooLong = reason.length > REASON_MAX;
+  const successFocus = useRef<HTMLElement | null>(null);
+  useEffect(() => { if (open) successFocus.current = null; }, [open]);
+
+  const confirm = async () => {
+    if (tooLong || publicIds.length === 0) throw new Error("invalid");
+    setError(null);
+    const snapshot = [...orders];
+    try {
+      const out = await moveMany.mutateAsync({
+        kind: "order",
+        publicIds,
+        reason: reason.trim() || undefined,
+        idempotencyKey: key,
+      });
+      renewKey();
+      setReason("");
+      successFocus.current = returnFocusRef?.current ?? null;
+      await refresh();
+      onCompleted?.(out, snapshot);
+    } catch (e) {
+      const safe = safeError(e);
+      setError(trashErrorMessage(safe?.reasonCode, safe?.safeMessage));
+      throw e;
+    }
+  };
+
+  const count = orders.length;
+  const retention = settings.data;
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) setError(null);
+        onOpenChange(next);
+      }}
+      title={`Move ${countNoun("order", count)} to the trash?`}
+      description="Selected orders move to the Trash centre, where you can restore them until permanent deletion."
+      confirmLabel={`Move ${countNoun("order", count)} to trash`}
+      destructive
+      returnFocusRef={successFocus}
+      onConfirm={confirm}
+    >
+      {settings.isPending ? (
+        <div role="status" aria-label="Loading retention policy"><Skeleton lines={2} /></div>
+      ) : retention ? (
+        <p>
+          {retention.autoPurgeEnabled
+            ? <>Moved orders stay in the trash for <strong>{retention.orderDays} {retention.orderDays === 1 ? "day" : "days"}</strong> before permanent deletion under the current retention setting.</>
+            : "Automatic clean-up is off, so moved orders stay in the trash until an administrator deletes them permanently."}
+        </p>
+      ) : (
+        <Callout tone="warning">We couldn&apos;t load the current retention setting. The server still applies the active retention policy when you confirm.</Callout>
+      )}
+      <p className="mt-3">
+        Orders on legal hold or already in the trash are skipped without stopping the rest. Moving orders to the trash never refunds payments.
+      </p>
+      <div className="mt-4">
+        <Field label="Reason (optional)" hint={`Up to ${REASON_MAX} characters. Shown in the Trash centre and the audit log.`} error={tooLong ? `Use ${REASON_MAX} characters or fewer.` : undefined}>
+          <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={REASON_MAX + 50} />
+        </Field>
+      </div>
+      <ErrorLine message={error} />
+    </ConfirmDialog>
+  );
+}
 
 export interface TrashTarget extends TrashItemRef {
   label: string;

@@ -109,6 +109,8 @@ const REASON_MESSAGES: Record<string, string> = {
   STALE_VERSION: "This changed meanwhile. Review again.",
   STALE: "The settings or the number of items due changed meanwhile. Review again.",
   ALREADY_IN_TRASH: "This is already in the trash.",
+  ORDER_ALREADY_IN_TRASH: "This order is already in the trash.",
+  ORDER_NOT_FOUND: "This order could not be found.",
   NOT_IN_TRASH: "This is no longer in the trash.",
   STEP_UP_REQUIRED: "Confirm your identity to continue.",
   ORDER_ON_LEGAL_HOLD: "Release the legal hold first.",
