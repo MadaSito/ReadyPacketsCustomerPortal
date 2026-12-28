@@ -40,11 +40,13 @@ export interface StepWizardProps {
   summaryRef?: RefObject<HTMLDivElement | null>;
   /** Reveals a specific step without stealing focus from the error summary (e.g. after changed-text reload). */
   activeStepRequest?: { key: WizardStepKey; token: number } | null;
+  /** Called whenever the user navigates to a different step (e.g. to refresh live upload limits on step entry). */
+  onStepChange?: (key: WizardStepKey) => void;
 }
 
 export interface WizardError { message: string; step?: WizardStepKey }
 
-export function StepWizard({ label, steps, initialIndex, renderStep, final, errors = [], errorToken = 0, headingLevel = 4, summaryRef, activeStepRequest }: StepWizardProps) {
+export function StepWizard({ label, steps, initialIndex, renderStep, final, errors = [], errorToken = 0, headingLevel = 4, summaryRef, activeStepRequest, onStepChange }: StepWizardProps) {
   const [index, setIndex] = useState(() => Math.min(Math.max(initialIndex, 0), steps.length - 1));
   const [moved, setMoved] = useState(0);
   const [seenRequestToken, setSeenRequestToken] = useState(0);
@@ -65,6 +67,13 @@ export function StepWizard({ label, steps, initialIndex, renderStep, final, erro
   const go = (next: number) => { setIndex(Math.min(Math.max(next, 0), steps.length - 1)); setMoved((n) => n + 1); };
   const goToKey = (key: WizardStepKey) => { const i = steps.findIndex((s) => s.key === key); if (i >= 0) go(i); };
   useEffect(() => { if (moved) headingRef.current?.focus(); }, [moved]);
+  const prevStepKeyRef = useRef<WizardStepKey>(step.key);
+  useEffect(() => {
+    if (prevStepKeyRef.current !== step.key) {
+      prevStepKeyRef.current = step.key;
+      onStepChange?.(step.key);
+    }
+  }, [step.key, onStepChange]);
   // A new primary error is announced by moving focus to its summary; updating step items while typing must not steal focus.
   const primaryError = errors[0]?.message ?? "";
   useEffect(() => {

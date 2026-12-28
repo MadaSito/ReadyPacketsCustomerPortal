@@ -172,10 +172,25 @@ describe("step model (D6)", () => {
     expect(resumeIndex(steps)).toBe(1);
     expect(resumeIndex(buildSteps({ accept: none, questions: none, documents: none, audio: none }))).toBe(0);
   });
-  it("narrows upload extensions to the step kind, the policy and the slot", () => {
-    expect(stepExtensions(["pdf", "png", "mp3", "exe"], "document")).toEqual(["pdf", "png"]);
-    expect(stepExtensions(["pdf", "mp3", "wav"], "audio", ["mp3"])).toEqual(["mp3"]);
-    expect(stepExtensions(["pdf"], "audio")).toEqual([]);
+  it("narrows upload extensions to the step kind, the server policy and the slot", () => {
+    expect(stepExtensions(
+      { extensions: ["pdf", "png", "csv", "mp3"], documentExtensions: ["pdf", "png", "csv"], audioExtensions: ["mp3"] },
+      "document",
+    )).toEqual(["pdf", "png", "csv"]);
+    expect(stepExtensions(
+      { extensions: ["pdf", "csv", "mp3", "wav"], documentExtensions: ["pdf", "csv"], audioExtensions: ["mp3", "wav"] },
+      "document",
+      ["csv", "pdf"],
+    )).toEqual(["pdf", "csv"]);
+    expect(stepExtensions(
+      { extensions: ["pdf", "mp3", "wav"], documentExtensions: ["pdf"], audioExtensions: ["mp3", "wav"] },
+      "audio",
+      ["mp3"],
+    )).toEqual(["mp3"]);
+    expect(stepExtensions(
+      { extensions: ["pdf", "csv"], documentExtensions: ["pdf", "csv"], audioExtensions: [] },
+      "audio",
+    )).toEqual([]);
   });
   it("derived orders: Finish uses the one forward change; upload totals count toward minimums", () => {
     const t = (to: string, destructive = false, requiresNote = false) => ({ to, label: to, actionLabel: null, requiresNote, destructive }) as unknown as Parameters<typeof finishTransition>[0][number];

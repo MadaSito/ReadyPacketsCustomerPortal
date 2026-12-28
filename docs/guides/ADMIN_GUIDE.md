@@ -2497,8 +2497,15 @@ See also the [security notes](../security/THREAT_MODEL.md#10c-increment-17--e-ma
 
 **Available** — `/admin/files`.
 
-- **Upload rules**: maximum size per file, maximum request size, files per upload and trash retention in days. Rules
-  can only narrow the built-in format allowlist; they cannot allow arbitrary types. Changes require step-up.
+- **Upload rules**: maximum size per file, maximum request size, files per upload, trash retention in days, built-in
+  format checkboxes, and **Additional document extensions** (increment 28.4; up to 200 lowercase alphanumeric
+  extensions, 1–16 characters). Built-in formats keep strict magic-byte inspection; custom extensions are stored as
+  opaque `application/octet-stream` downloads only (never rendered inline or opened in the in-portal Word editor) and
+  reject executable, script, HTML, SVG, XML, and macro payloads, while OLE and ZIP containers are not rejected and
+  archive contents are not inspected. Executables, scripts, active web markup, disk images, and macro-enabled Office
+  extensions are always blocked by server policy and cannot be added; enabling archive extensions (such as `zip` or
+  `7z`) shows a warning that archives are stored uninspected. Changes require step-up and appear live in customer and
+  staff upload panels and order wizard upload steps.
 - **Recorded storage usage**: counts for stored versions and files in trash (not disk capacity).
 - **Antivirus scanning**: the production build has **no scanner configured** (`files.antivirus` health component).
   The page says so.

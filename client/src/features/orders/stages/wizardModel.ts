@@ -567,16 +567,20 @@ export function openRequirements(steps: readonly WizardStep[]): WizardStep[] {
   return steps.filter((s) => s.key !== "review" && s.blockedReason !== null);
 }
 
-/** Only these extensions belong in the document step; audio goes to the audio step (files maintainer's guidance). */
-export const DOCUMENT_EXTENSIONS: readonly string[] = ["pdf", "png", "jpg", "jpeg", "docx"];
-export const AUDIO_EXTENSIONS: readonly string[] = ["wav", "webm", "mp4", "m4a", "ogg", "mp3", "aac", "caf"];
+export type StepPolicyLike = {
+  extensions: readonly string[];
+  documentExtensions?: readonly string[];
+  audioExtensions?: readonly string[];
+};
 
-/** Policy extensions ∩ the step's kind ∩ (slot types when the slot restricts them). Empty means the step is not offered. */
-export function stepExtensions<E extends string>(policy: readonly E[], kind: "document" | "audio", slotTypes: readonly string[] = []): E[] {
+/** Server policy extensions for the step's kind ∩ (slot types when the slot restricts them). Empty means the step is not offered. */
+export function stepExtensions(policy: StepPolicyLike, kind: "document" | "audio", slotTypes: readonly string[] = []): string[] {
   const norm = (e: string) => e.replace(/^\./, "").toLowerCase();
-  const kindSet = new Set<string>(kind === "document" ? DOCUMENT_EXTENSIONS : AUDIO_EXTENSIONS);
+  const base = kind === "document"
+    ? (policy.documentExtensions ?? policy.extensions)
+    : (policy.audioExtensions ?? []);
   const slotSet = new Set(slotTypes.map(norm));
-  return policy.filter((e) => kindSet.has(norm(e)) && (slotSet.size === 0 || slotSet.has(norm(e))));
+  return base.filter((e) => slotSet.size === 0 || slotSet.has(norm(e)));
 }
 
 /** A key for the acceptance ticked in this browser tab (kept in memory), so returning to the phase resumes after "Review and accept". */

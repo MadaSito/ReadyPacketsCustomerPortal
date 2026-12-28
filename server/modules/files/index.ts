@@ -19,7 +19,24 @@ import { readSetting, writeSetting } from "../platform/settingsRegistry.js";
 import { registerConfigImportHook } from "../platform/configImportHooks.js";
 import type { PublicApiProviders } from "../publicApi/ports.js";
 import { resolveOrderStorageCustomerRef } from "../storage/orderCustomerRef.js";
-import { acceptsDeclaredType, allowedExtensions, audioExtensions, classifyFile, displayExtension, documentExtensions, docxMime, sanitizeDisplayName, type FileClassification, type FileExtension } from "./classification.js";
+import {
+  acceptsDeclaredType,
+  allowedExtensions,
+  ARCHIVE_EXTENSIONS,
+  audioExtensions,
+  classifyFile,
+  classifyOpaqueDocument,
+  DENIED_CUSTOM_EXTENSIONS,
+  displayExtension,
+  documentExtensions,
+  docxMime,
+  isDeniedCustomExtension,
+  MAX_CUSTOM_EXTENSIONS,
+  sanitizeDisplayName,
+  type FileClassification,
+  type FileExtension,
+  type FileReader,
+} from "./classification.js";
 import { audioJob, AudioConversionError, convertAudio, maxAudioOutputBytes, measureTaskAudio, probeAudioBinary } from "./audio.js";
 import { fileAccessLog, fileDownloadTickets, filePlaybackGrants, orderFileCustomerRemovals, orderFileCustomerVersions, orderFiles, type FileCategory, type FileVisibility } from "./schema.js";
 import { parseAudioRange, type AudioRange } from "./playback.js";
@@ -143,7 +160,24 @@ export type UploadAuthorization = UploadOptions & {
 };
 export type StagedUpload = { info: StoredObjectInfo; classification: FileClassification; displayName: string };
 export type Download = { file: FileRecord; stream: Readable };
-export type UploadPolicy = Pick<FileRules, "extensions" | "maxFileBytes" | "maxRequestBytes" | "maxFiles">;
+export type UploadPolicy = {
+  extensions: string[];
+  documentExtensions?: string[];
+  audioExtensions?: string[];
+  customExtensions?: string[];
+  maxFileBytes: number;
+  maxRequestBytes: number;
+  maxFiles: number;
+};
+export type SupportedUploadLimits = {
+  extensions: FileExtension[];
+  maxCustomExtensions: number;
+  deniedExtensions: string[];
+  archiveExtensions: string[];
+  maxFileBytes: number;
+  maxRequestBytes: number;
+  maxFiles: number;
+};
 export interface FileScanProvider {
   scan(input: { stream: Readable; size: number; mime: string }): Promise<"clean" | "blocked">;
   health(): Promise<"ok" | "degraded" | "failing">;
@@ -215,7 +249,7 @@ export interface FilesModule extends ModuleLifecycle {
   restore(principal: SessionPrincipal, filePublicId: string): Promise<FileRecord>;
   adminOverview(principal: SessionPrincipal): Promise<{
     rules: FileRules; storedFiles: number; storedBytes: string; retainedFiles: number; antivirus: "not_configured" | "configured";
-    supported: UploadPolicy;
+    supported: SupportedUploadLimits;
     audioRules: AudioRules; audioVersion: string | null;
     documentEditingRules: DocumentEditingRules;
   }>;
@@ -449,16 +483,20 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
 
   function slotAllows(slot: FileUploadSlot, classification: FileClassification) {
     const correctKind = slot.kind === "audio" ? classification.mime.startsWith("audio/") :
-      ["application/pdf", "image/png", "image/jpeg", docxMime].includes(classification.mime);
+      classification.opaqueDocument === true || ["application/pdf", "image/png", "image/jpeg", docxMime].includes(classification.mime);
     return correctKind && (!slot.allowedTypes.length || slot.allowedTypes.includes(classification.extension));
   }
 
   function eligibleExtensions(policy: FileRules, slot?: FileUploadSlot, source?: UploadOptions["source"]) {
-    const category: readonly string[] = source === "document_edit" ? ["docx"] :
-      source === "recording" || slot?.kind === "audio" ? audioExtensions :
-        slot?.kind === "document" ? documentExtensions : allowedExtensions;
-    return policy.extensions.filter((extension) => category.includes(extension) &&
-      (!slot?.allowedTypes.length || slot.allowedTypes.includes(extension)));
+    const custom = policy.customExtensions ?? [];
+    const base: string[] = source === "document_edit"
+      ? policy.extensions.filter((ext) => ext === "docx")
+      : source === "recording" || slot?.kind === "audio"
+        ? policy.extensions.filter((ext) => (audioExtensions as readonly string[]).includes(ext))
+        : slot?.kind === "document"
+          ? [...policy.extensions.filter((ext) => (documentExtensions as readonly string[]).includes(ext)), ...custom]
+          : [...policy.extensions, ...custom];
+    return base.filter((extension) => !slot?.allowedTypes.length || slot.allowedTypes.includes(extension));
   }
 
   function assertSlotCapture(slot: FileUploadSlot | undefined, source: UploadOptions["source"]) {
@@ -490,8 +528,21 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     if (seesCustomerVersionOnly(principal) && !(await isCustomerVersionRow(handle, row))) throw notFound("FILE_NOT_FOUND");
   }
 
-  const publicPolicy = ({ extensions, maxFileBytes, maxRequestBytes, maxFiles }: FileRules): UploadPolicy =>
-    ({ extensions, maxFileBytes, maxRequestBytes, maxFiles });
+  const publicPolicy = ({ extensions, customExtensions, maxFileBytes, maxRequestBytes, maxFiles }: FileRules): UploadPolicy => {
+    const custom = customExtensions ?? [];
+    return {
+      extensions: [...extensions, ...custom],
+      documentExtensions: [
+        ...extensions.filter((ext) => (documentExtensions as readonly string[]).includes(ext)),
+        ...custom,
+      ],
+      audioExtensions: extensions.filter((ext) => (audioExtensions as readonly string[]).includes(ext)),
+      customExtensions: [...custom],
+      maxFileBytes,
+      maxRequestBytes,
+      maxFiles,
+    };
+  };
 
   const uploadIntent = (options: UploadOptions): StageUploadIntent =>
     options.source === "document_edit" ? "document_edit" : options.intent ?? (options.source === "recording" ? "recording" : "legacy");
@@ -514,11 +565,25 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     const intent = uploadIntent(options);
     const limits = stage?.governance ? limitsForPhase(stage.governance, policy.maxFileBytes, audio.maxMinutes * 60) : undefined;
     const isAudioIntent = intent === "recording" || intent === "prerecorded_audio";
-    const category: readonly string[] = isAudioIntent ? audioExtensions : intent === "document" ? documentExtensions : allowedExtensions;
+    const custom = policy.customExtensions ?? [];
+    const docAllowed = new Set<string>([...documentExtensions, ...custom]);
+    const audAllowed = new Set<string>(audioExtensions);
+    const eligible = eligibleExtensions(policy, slot, sourceFor(options));
+    const filtered = eligible.filter((value) =>
+      isAudioIntent ? audAllowed.has(value) : intent === "document" ? docAllowed.has(value) : true,
+    );
+    const builtInSet = new Set<string>(allowedExtensions);
+    const filteredBuiltIn = filtered.filter((value): value is FileExtension => builtInSet.has(value));
+    const filteredCustom = filtered.filter((value) => !builtInSet.has(value));
     const kindBytes = isAudioIntent || slot?.kind === "audio" ? limits?.audioMaxBytes
       : ["document", "document_edit"].includes(intent) || slot?.kind === "document" ? limits?.documentMaxBytes : undefined;
-    const limitsRules = { ...policy, extensions: eligibleExtensions(policy, slot, sourceFor(options)).filter((value) => category.includes(value)),
-      maxFileBytes: kindBytes ?? policy.maxFileBytes, maxFiles: sourceFor(options) || options.versionOf ? 1 : policy.maxFiles };
+    const limitsRules: FileRules = {
+      ...policy,
+      extensions: filteredBuiltIn,
+      customExtensions: filteredCustom,
+      maxFileBytes: kindBytes ?? policy.maxFileBytes,
+      maxFiles: sourceFor(options) || options.versionOf ? 1 : policy.maxFiles,
+    };
     const maxAudioSeconds = limits ? Math.min(limits.totalAudioMaxSeconds, audio.maxMinutes * 60,
       intent === "recording" ? limits.recordingMaxSeconds : Infinity, slot?.maxMinutes ? slot.maxMinutes * 60 : Infinity) :
       slot?.maxMinutes ? slot.maxMinutes * 60 : undefined;
@@ -843,15 +908,19 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       throw validation("INVALID_FILE_REFERENCE", "The staged file reference is invalid.");
     }
     const extension = displayExtension(displayName);
-    if (!options.extensions.includes(extension as FileExtension)) {
+    const isBuiltInEnabled = options.extensions.includes(extension as FileExtension);
+    const isCustomEnabled = !isBuiltInEnabled && (options.customExtensions ?? []).includes(extension) && !isDeniedCustomExtension(extension);
+    if (!isBuiltInEnabled && !isCustomEnabled) {
       throw validation("FILE_TYPE_DISABLED", "The file extension is not enabled for uploads.");
     }
     if (info.size <= 0 || info.size > options.maxFileBytes) {
       throw validation("INVALID_FILE_SIZE", "The file is empty or exceeds the allowed size.");
     }
+    const classify = (read: FileReader, size: number) =>
+      isCustomEnabled ? classifyOpaqueDocument(read, size, extension) : classifyFile(read, size);
     const classification = local.inspect
-      ? await local.inspect(info.key, (read, size) => size === info.size ? classifyFile(read, size) : Promise.resolve(null))
-      : await classifyFile(async (offset, length) => {
+      ? await local.inspect(info.key, (read, size) => size === info.size ? classify(read, size) : Promise.resolve(null))
+      : await classify(async (offset, length) => {
         const stream = await storage.get(info.key, { start: offset, end: offset + length - 1 });
         const chunks: Buffer[] = [];
         let size = 0;
@@ -1575,7 +1644,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
     },
     async stageUpload(name, stream, policy) {
       const displayName = sanitizeDisplayName(name);
-      if (!policy.extensions.includes(displayExtension(displayName) as FileExtension)) {
+      const ext = displayExtension(displayName);
+      const extEnabled = policy.extensions.includes(ext as FileExtension) ||
+        ((policy.customExtensions ?? []).includes(ext) && !isDeniedCustomExtension(ext));
+      if (!extEnabled) {
         throw validation("FILE_TYPE_DISABLED", "The file extension is not enabled for uploads.");
       }
       const key = local.newUploadKey?.() ?? storage.newKey("staging");
@@ -1655,7 +1727,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const remainingAudioSeconds = limits && usage ? (usage.unverifiedAudio ? 0 :
           Math.max(0, Math.floor((limits.totalAudioMaxSeconds * 1000 - usage.audioDurationMs) / 1000))) : null;
         if (!disabledReason && intent === "recording" && !audio.enabled) disabledReason = "RECORDING_DISABLED";
-        if (!disabledReason && !effective.rules.extensions.length) disabledReason = "FILE_TYPE_DISABLED";
+        if (!disabledReason && !effective.rules.extensions.length && !(effective.rules.customExtensions ?? []).length) disabledReason = "FILE_TYPE_DISABLED";
         if (!disabledReason && (intent === "document" ? remainingDocuments === 0 : remainingAudio === 0 || remainingAudioSeconds === 0)) {
           disabledReason = "PHASE_CAPACITY_REACHED";
         }
@@ -1773,7 +1845,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       }
       const parsedTranscript = transcript === undefined ? undefined : transcriptSchema.safeParse(transcript);
       if (parsedTranscript && (!parsedTranscript.success || !isAudio)) throw validation("INVALID_AUDIO_TRANSCRIPT", "Supply an optional transcript only for one audio upload.");
-      if (!policy.extensions.includes(staged.classification.extension as FileExtension) || staged.info.size > policy.maxFileBytes) {
+      const stagedExt = staged.classification.extension;
+      const stagedAllowed = policy.extensions.includes(stagedExt as FileExtension) ||
+        ((policy.customExtensions ?? []).includes(stagedExt) && !isDeniedCustomExtension(stagedExt));
+      if (!stagedAllowed || staged.info.size > policy.maxFileBytes) {
         throw validation("FILE_POLICY_CHANGED", "The file no longer meets the current upload rules.");
       }
       let durationMs: number | undefined;
@@ -1851,7 +1926,10 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
           }
           const [currentPolicy, audio] = await Promise.all([rules(tx), audioRules(tx)]);
           const effective = limitsForRequest(currentPolicy, stage, audio, request, slot);
-          if (!effective.rules.extensions.some((extension) => extension === staged.classification.extension) ||
+          const effectiveAllowed = effective.rules.extensions.some((extension) => extension === staged.classification.extension) ||
+            ((effective.rules.customExtensions ?? []).includes(staged.classification.extension) &&
+              !isDeniedCustomExtension(staged.classification.extension));
+          if (!effectiveAllowed ||
               staged.info.size > effective.rules.maxFileBytes || (previous && !!previous.stageKey &&
                 previous.contentType.startsWith("audio/") !== isAudio)) {
             throw validation("FILE_POLICY_CHANGED", "The file no longer meets the current upload rules.");
@@ -2195,7 +2273,15 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         documentEditingRules: await documentRules(),
         storedFiles: row?.storedFiles ?? 0, storedBytes: String(row?.storedBytes ?? 0),
         retainedFiles: Number(row?.retainedFiles ?? 0), antivirus: scanner ? "configured" : "not_configured",
-        supported: { extensions: [...allowedExtensions], maxFileBytes: hardMaxFileBytes, maxRequestBytes: hardMaxRequestBytes, maxFiles: hardMaxFiles } };
+        supported: {
+          extensions: [...allowedExtensions],
+          maxCustomExtensions: MAX_CUSTOM_EXTENSIONS,
+          deniedExtensions: [...DENIED_CUSTOM_EXTENSIONS].sort(),
+          archiveExtensions: [...ARCHIVE_EXTENSIONS].sort(),
+          maxFileBytes: hardMaxFileBytes,
+          maxRequestBytes: hardMaxRequestBytes,
+          maxFiles: hardMaxFiles,
+        } };
     },
     async setTypeRules(principal, value) {
       fullCapability(principal, "platform.settings.manage", true);

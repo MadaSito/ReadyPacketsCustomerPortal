@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from "react";
-import { FolderLock, ShieldAlert } from "lucide-react";
+import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { FolderLock, ShieldAlert, X } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { FilesModule, UploadPolicy } from "@server/modules/files/index";
+import type { FilesModule, SupportedUploadLimits, UploadPolicy } from "@server/modules/files/index";
 import type { AudioRules, DocumentEditingRules, FileRules } from "@server/modules/files/settings";
 import { errorMessage, useTRPC } from "@/lib/trpc";
 import {
@@ -11,8 +11,17 @@ import {
 import { formatBytes } from "./format";
 
 const mebibyte = 1024 * 1024;
+const CUSTOM_EXTENSION_PATTERN = /^[a-z0-9]{1,16}$/;
+const DEFAULT_MAX_CUSTOM_EXTENSIONS = 200;
+const DEFAULT_ARCHIVE_EXTENSIONS = ["7z", "bz2", "cab", "gz", "rar", "tar", "tgz", "xz", "zip", "zst"];
 type Overview = Awaited<ReturnType<FilesModule["adminOverview"]>>;
-const formatLabels: Record<UploadPolicy["extensions"][number], string> = {
+type EditorSupported = Pick<UploadPolicy, "maxFileBytes" | "maxRequestBytes" | "maxFiles"> & {
+  extensions: FileRules["extensions"];
+  maxCustomExtensions?: SupportedUploadLimits["maxCustomExtensions"];
+  deniedExtensions?: SupportedUploadLimits["deniedExtensions"];
+  archiveExtensions?: SupportedUploadLimits["archiveExtensions"];
+};
+const formatLabels: Record<FileRules["extensions"][number], string> = {
   pdf: "PDF document",
   png: "PNG image",
   jpg: "JPEG image",
@@ -27,24 +36,83 @@ const formatLabels: Record<UploadPolicy["extensions"][number], string> = {
   caf: "CAF audio",
 };
 
+function sameList(a: readonly string[], b: readonly string[]) {
+  return a.length === b.length && a.every((value, index) => value === b[index]);
+}
+
 export function FileRulesEditor({ initial, supported, onSave, busy }: {
-  initial: FileRules; supported: UploadPolicy; busy: boolean; onSave: (rules: FileRules) => Promise<void>;
+  initial: FileRules; supported: EditorSupported; busy: boolean; onSave: (rules: FileRules) => Promise<void>;
 }) {
+  const initialCustom = initial.customExtensions ?? [];
+  const maxCustom = supported.maxCustomExtensions ?? DEFAULT_MAX_CUSTOM_EXTENSIONS;
+  const deniedSet = new Set(supported.deniedExtensions ?? []);
+  const archiveSet = new Set(supported.archiveExtensions ?? DEFAULT_ARCHIVE_EXTENSIONS);
+  const builtInSet = new Set<string>(supported.extensions);
+
   const [extensions, setExtensions] = useState(initial.extensions);
+  const [customExtensions, setCustomExtensions] = useState<string[]>(initialCustom);
+  const [draftExtension, setDraftExtension] = useState("");
+  const [customError, setCustomError] = useState<string | null>(null);
   const [fileLimit, setFileLimit] = useState(String(initial.maxFileBytes / mebibyte));
   const [requestLimit, setRequestLimit] = useState(String(initial.maxRequestBytes / mebibyte));
   const [count, setCount] = useState(String(initial.maxFiles));
   const [retention, setRetention] = useState(String(initial.retentionDays));
   const [error, setError] = useState<string | null>(null);
+
+  const enabledArchives = customExtensions.filter((ext) => archiveSet.has(ext));
   const dirty = initial.extensions.length !== extensions.length || !initial.extensions.every((ext) => extensions.includes(ext)) ||
+    !sameList(initialCustom, customExtensions) ||
     Number(fileLimit) * mebibyte !== initial.maxFileBytes || Number(requestLimit) * mebibyte !== initial.maxRequestBytes ||
     Number(count) !== initial.maxFiles || Number(retention) !== initial.retentionDays;
+
+  function addCustomExtensions() {
+    setCustomError(null);
+    const tokens = draftExtension
+      .split(/[\s,;]+/u)
+      .map((item) => item.trim().toLowerCase().replace(/^\.+/u, ""))
+      .filter(Boolean);
+    if (!tokens.length) {
+      setCustomError("Enter one or more extensions such as csv, xlsx, or dwg.");
+      return;
+    }
+    const next = [...customExtensions];
+    for (const ext of tokens) {
+      if (!CUSTOM_EXTENSION_PATTERN.test(ext)) {
+        setCustomError(`".${ext}" is invalid. Use 1 to 16 lowercase letters or digits without a dot.`);
+        return;
+      }
+      if (builtInSet.has(ext)) {
+        setCustomError(`".${ext}" is a built-in format. Enable it using the checkboxes above.`);
+        return;
+      }
+      if (deniedSet.has(ext)) {
+        setCustomError(`".${ext}" is blocked by server policy and cannot be added.`);
+        return;
+      }
+      if (next.includes(ext)) continue;
+      if (next.length >= maxCustom) {
+        setCustomError(`You can add at most ${maxCustom} custom extensions.`);
+        return;
+      }
+      next.push(ext);
+    }
+    setCustomExtensions(next);
+    setDraftExtension("");
+  }
+
+  function handleDraftKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addCustomExtensions();
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError(null);
-    const parsed = {
+    const parsed: FileRules = {
       extensions: supported.extensions.filter((ext) => extensions.includes(ext)),
+      customExtensions,
       maxFileBytes: Math.round(Number(fileLimit) * mebibyte),
       maxRequestBytes: Math.round(Number(requestLimit) * mebibyte),
       maxFiles: Number(count),
@@ -75,7 +143,59 @@ export function FileRulesEditor({ initial, supported, onSave, busy }: {
             onCheckedChange={(checked) => setExtensions((previous) => checked ? [...previous, ext] : previous.filter((value) => value !== ext))} />)}
         </div>
       </fieldset>
-      {!extensions.length ? <Callout tone="warning" title="Uploads will be paused">No formats are selected.</Callout> : null}
+      <fieldset className="min-w-0 space-y-3 border-t border-border pt-4" disabled={busy}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <legend className="font-semibold text-ink">Custom document extensions</legend>
+          <Badge tone="neutral">{customExtensions.length} / {maxCustom}</Badge>
+        </div>
+        <p className="text-sm text-body">
+          Custom extensions apply to document uploads only (never audio). They are stored as opaque downloads with forced
+          attachment headers and scanned for executable, script, and active web content. Server-blocked extensions cannot be added.
+        </p>
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+          <div className="min-w-0 flex-1">
+            <Field label="Add custom extension" hint="Letters and digits only, e.g. csv, xlsx, dwg. Separate multiple with commas or spaces.">
+              <Input
+                value={draftExtension}
+                onChange={(event) => { setDraftExtension(event.target.value); setCustomError(null); }}
+                onKeyDown={handleDraftKeyDown}
+                placeholder="csv, xlsx, txt"
+                disabled={busy || customExtensions.length >= maxCustom}
+              />
+            </Field>
+          </div>
+          <Button type="button" variant="secondary" onClick={addCustomExtensions} disabled={busy || customExtensions.length >= maxCustom}>
+            Add extension
+          </Button>
+        </div>
+        {customError ? <Callout tone="danger" title="Check custom extension" live="assertive">{customError}</Callout> : null}
+        {customExtensions.length ? (
+          <ul className="flex flex-wrap gap-2" aria-label="Enabled custom document extensions">
+            {customExtensions.map((ext) => (
+              <li key={ext} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1 text-sm text-ink">
+                <span className="font-mono">.{ext}</span>
+                <button
+                  type="button"
+                  onClick={() => setCustomExtensions((previous) => previous.filter((value) => value !== ext))}
+                  aria-label={`Remove .${ext}`}
+                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-muted hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  disabled={busy}
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-sm text-muted">No custom extensions configured.</p>
+        )}
+        {enabledArchives.length ? (
+          <Callout tone="warning" title="Archive extensions enabled">
+            Archive formats ({enabledArchives.map((ext) => `.${ext}`).join(", ")}) are stored as opaque downloads without inspecting files inside the archive. Review archive uploads carefully before opening them.
+          </Callout>
+        ) : null}
+      </fieldset>
+      {!extensions.length && !customExtensions.length ? <Callout tone="warning" title="Uploads will be paused">No formats are selected.</Callout> : null}
       <div className="grid gap-4 sm:grid-cols-2">
         <Field label="Maximum size per file (MiB)" hint={`Up to ${formatBytes(supported.maxFileBytes)}.`} required>
           <Input type="number" inputMode="decimal" min={1024 / mebibyte} max={supported.maxFileBytes / mebibyte} step="any"

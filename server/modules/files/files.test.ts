@@ -1538,4 +1538,50 @@ describe("increment 21 customer version (R20-R23)", () => {
     await expect(files.assertCanReadFile(owner, derivativeId)).rejects.toMatchObject({ code: "NOT_FOUND" });
     await expect(files.issuePlaybackTicket(owner, orderPublicId, derivativeId)).rejects.toMatchObject({ code: "NOT_FOUND" });
   });
+
+  it("admits configured custom document extensions as opaque octet-stream, exposes live split policy, and blocks dangerous bytes and audio slots (R6+R4)", async () => {
+    const admin = fakePrincipal({ role: "admin", stepUpAt: h.clock.now() });
+    const overview = await files.adminOverview(admin);
+    expect(overview.supported.maxCustomExtensions).toBe(200);
+    expect(overview.supported.deniedExtensions).toContain("exe");
+    expect(overview.supported.deniedExtensions).toContain("svg");
+    expect(overview.supported.archiveExtensions).toContain("zip");
+
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "dwg"] });
+
+    // Live UploadPolicy exposes documentExtensions (including custom), audioExtensions (no custom), and customExtensions
+    const listed = await files.list(owner, orderPublicId, {});
+    expect(listed.uploadPolicy?.customExtensions).toEqual(["csv", "dwg"]);
+    expect(listed.uploadPolicy?.documentExtensions).toEqual(expect.arrayContaining(["pdf", "csv", "dwg"]));
+    expect(listed.uploadPolicy?.audioExtensions).not.toContain("csv");
+    expect(listed.uploadPolicy?.audioExtensions).not.toContain("dwg");
+
+    // Safe custom document upload succeeds as application/octet-stream
+    const plan = await files.beginUpload(owner, orderPublicId, { category: "supporting", visibility: "customer_visible" });
+    const safeCsv = Buffer.from("name,reference\nZeus Greene,RPCUS-ZEUGREE-A1B2C3D4\n");
+    const staged = await files.stageUpload("ledger.csv", Readable.from([safeCsv]), plan.rules);
+    try {
+      const committed = await files.commitUpload(owner, plan, staged);
+      expect(committed.extension).toBe("csv");
+      expect(committed.contentType).toBe("application/octet-stream");
+    } finally {
+      await files.cleanUpload(staged);
+    }
+
+    // Dangerous executable / HTML bytes disguised as .csv are rejected
+    await expect(files.stageUpload("bad.csv", Readable.from([Buffer.from("MZ\x90\x00executable", "latin1")]), plan.rules))
+      .rejects.toMatchObject({ reasonCode: "FILE_TYPE_MISMATCH" });
+    await expect(files.stageUpload("bad.csv", Readable.from([Buffer.from("<html><script>alert(1)</script></html>")]), plan.rules))
+      .rejects.toMatchObject({ reasonCode: "FILE_TYPE_MISMATCH" });
+
+    // Custom extensions are never allowed on audio recordings
+    const audioPlan = await files.beginUpload(owner, orderPublicId, {
+      category: "supporting",
+      visibility: "customer_visible",
+      source: "recording",
+    });
+    expect(audioPlan.rules.customExtensions).toEqual([]);
+    await expect(files.stageUpload("ledger.csv", Readable.from([safeCsv]), audioPlan.rules))
+      .rejects.toMatchObject({ reasonCode: "FILE_TYPE_DISABLED" });
+  });
 });

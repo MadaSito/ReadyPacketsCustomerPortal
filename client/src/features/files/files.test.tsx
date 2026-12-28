@@ -1092,8 +1092,16 @@ describe("file administration", () => {
     const user = userEvent.setup();
     const { container } = renderUi(<FilesAdminContent onSave={onSave} saving={false} audioSaving={false} onSaveAudio={vi.fn()}
       documentSaving={false} onSaveDocument={vi.fn()} overview={{
-      rules: { ...policy, retentionDays: 30 },
-      supported: { ...policy, maxFileBytes: 100 * 1024 * 1024, maxRequestBytes: 256 * 1024 * 1024, maxFiles: 12 },
+      rules: { extensions: ["pdf", "jpg", "wav"], customExtensions: [], maxFileBytes: policy.maxFileBytes, maxRequestBytes: policy.maxRequestBytes, maxFiles: policy.maxFiles, retentionDays: 30 },
+      supported: {
+        extensions: ["pdf", "jpg", "wav"],
+        maxCustomExtensions: 200,
+        deniedExtensions: ["exe", "html", "js", "svg"],
+        archiveExtensions: ["tar", "zip"],
+        maxFileBytes: 100 * 1024 * 1024,
+        maxRequestBytes: 256 * 1024 * 1024,
+        maxFiles: 12,
+      },
       storedBytes: "1024", storedFiles: 4, retainedFiles: 2, antivirus: "not_configured",
       audioRules: { enabled: false, maxMinutes: 5, bitrateKbps: 48, keepOriginal: true }, audioVersion: null,
       documentEditingRules: { enabled: true, maxBytes: 10 * 1024 * 1024 },
@@ -1111,6 +1119,106 @@ describe("file administration", () => {
     await user.click(screen.getByRole("checkbox", { name: "WAV audio" }));
     await user.click(screen.getByRole("button", { name: "Save file rules" }));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ maxFiles: 5, extensions: ["pdf", "jpg"] })));
+  });
+
+  it("manages custom document extensions, blocks denied/built-in formats, warns on archives, and saves changes (R6)", async () => {
+    const onSave = vi.fn(async () => {});
+    const user = userEvent.setup();
+    renderUi(<FilesAdminContent onSave={onSave} saving={false} audioSaving={false} onSaveAudio={vi.fn()}
+      documentSaving={false} onSaveDocument={vi.fn()} overview={{
+      rules: { extensions: ["pdf"], customExtensions: [], maxFileBytes: policy.maxFileBytes, maxRequestBytes: policy.maxRequestBytes, maxFiles: policy.maxFiles, retentionDays: 30 },
+      supported: {
+        extensions: ["pdf", "jpg", "wav"],
+        maxCustomExtensions: 200,
+        deniedExtensions: ["exe", "html", "js", "svg"],
+        archiveExtensions: ["tar", "zip"],
+        maxFileBytes: 100 * 1024 * 1024,
+        maxRequestBytes: 256 * 1024 * 1024,
+        maxFiles: 12,
+      },
+      storedBytes: "0", storedFiles: 0, retainedFiles: 0, antivirus: "not_configured",
+      audioRules: { enabled: false, maxMinutes: 5, bitrateKbps: 48, keepOriginal: true }, audioVersion: null,
+      documentEditingRules: { enabled: true, maxBytes: 10 * 1024 * 1024 },
+    }} />);
+
+    const input = screen.getByRole("textbox", { name: /Add custom extension/u });
+    const addBtn = screen.getByRole("button", { name: "Add extension" });
+
+    // Server-denied extension is blocked
+    await user.type(input, "svg");
+    await user.click(addBtn);
+    expect(screen.getByText(/blocked by server policy/u)).toBeInTheDocument();
+
+    // Built-in extension is redirected to checkboxes
+    await user.clear(input);
+    await user.type(input, "pdf");
+    await user.click(addBtn);
+    expect(screen.getByText(/built-in format/u)).toBeInTheDocument();
+
+    // Valid custom + archive extension shows archive warning
+    await user.clear(input);
+    await user.type(input, ".csv, zip");
+    await user.click(addBtn);
+    expect(screen.getByText(".csv")).toBeInTheDocument();
+    expect(screen.getByText(".zip")).toBeInTheDocument();
+    expect(screen.getByText("Archive extensions enabled")).toBeInTheDocument();
+
+    // Removing archive clears warning
+    await user.click(screen.getByRole("button", { name: "Remove .zip" }));
+    expect(screen.queryByText("Archive extensions enabled")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Save file rules" }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      extensions: ["pdf"],
+      customExtensions: ["csv"],
+    })));
+  });
+
+  it("renders live per-step upload limits including custom document extensions and triggers onPolicyRefused on refusal (R4)", async () => {
+    const onPolicyRefused = vi.fn();
+    const onChanged = vi.fn();
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({
+        results: [{ index: 0, outcome: "refused", reason: "FILE_TYPE_DISABLED", message: "Not allowed" }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } }),
+    );
+    const { container } = renderUi(
+      <FileUploadPanel
+        orderId={`01JTEST${"0".repeat(18)}1`}
+        staff={false}
+        policy={{
+          extensions: ["pdf", "csv"],
+          documentExtensions: ["pdf", "csv"],
+          audioExtensions: [],
+          customExtensions: ["csv"],
+          maxFileBytes: 10 * 1024 * 1024,
+          maxRequestBytes: 20 * 1024 * 1024,
+          maxFiles: 3,
+        }}
+        slot={{
+          key: "docs",
+          label: "Documents",
+          kind: "document",
+          maxCount: 3,
+          allowedTypes: [],
+          statusKey: "intake",
+        }}
+        onPolicyRefused={onPolicyRefused}
+        onChanged={onChanged}
+      />,
+    );
+
+    const limits = container.querySelector('[data-upload-limits="live"]');
+    expect(limits).not.toBeNull();
+    expect(limits?.textContent).toContain("PDF, CSV");
+    expect(limits?.textContent).toContain("10 MiB per file");
+    expect(limits?.textContent).toContain("Up to 3 files per upload");
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const csvFile = new File(["a,b\n1,2\n"], "ledger.csv", { type: "text/csv" });
+    fireEvent.change(fileInput, { target: { files: [csvFile] } });
+
+    await waitFor(() => expect(onPolicyRefused).toHaveBeenCalledTimes(1));
   });
 });
 

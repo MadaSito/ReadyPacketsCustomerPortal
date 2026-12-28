@@ -140,8 +140,8 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
   const statusKey = page?.uploadSlots?.statusKey ?? "";
   const docSlots = slots.filter((s) => s.kind !== "audio");
   const audioSlots = slots.filter((s) => s.kind === "audio");
-  const docExt = policy ? stepExtensions(policy.extensions, "document") : [];
-  const audioExt = policy ? stepExtensions(policy.extensions, "audio") : [];
+  const docExt = policy ? stepExtensions(policy, "document") : [];
+  const audioExt = policy ? stepExtensions(policy, "audio") : [];
   const audioOn = Boolean(policy) && audioExt.length > 0 && (audioSlots.length > 0 || page?.audio?.enabled === true);
   const docsOn = Boolean(policy) && docExt.length > 0 && (docSlots.length > 0 || slots.length === 0);
   const acks = (r?.acknowledgements ?? []).filter((a) => a.acceptedBy === "customer");
@@ -207,19 +207,23 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
   };
   const uploadPanel = (kind: "document" | "audio", slot: Slot | undefined) => {
     if (!policy) return null;
-    const extensions = stepExtensions(policy.extensions, kind, slot?.allowedTypes ?? []);
+    const extensions = stepExtensions(policy, kind, slot?.allowedTypes ?? []);
     if (!extensions.length) return null;
     const key = `${kind}:${slot?.key ?? "order"}`;
+    const stepPolicy = kind === "document"
+      ? { ...policy, extensions, documentExtensions: extensions, audioExtensions: [] }
+      : { ...policy, extensions, documentExtensions: [], audioExtensions: extensions };
     return (
       <div key={key} className="min-w-0">
         {slot ? <h5 className="mb-2 break-words text-sm font-semibold text-ink">{slot.label}</h5> : null}
         <FileUploadPanel
           orderId={orderId}
           staff={false}
-          policy={{ ...policy, extensions }}
+          policy={stepPolicy}
           slot={slot ? { ...slot, statusKey } : undefined}
           audio={kind === "audio" ? page?.audio : undefined}
           onPendingChange={pendingFor(key)}
+          onPolicyRefused={() => { void files.refetch(); }}
           onChanged={changed}
         />
       </div>
@@ -299,6 +303,9 @@ export function DerivedOrderWizard({ orderId, waitingKind, waitingAction, hasNex
             steps={steps}
             initialIndex={resumeIndex(steps)}
             renderStep={renderStep}
+            onStepChange={(key) => {
+              if (key === "documents" || key === "audio") void files.refetch();
+            }}
             errors={error ? [{ message: error }] : []}
             final={
               !finish && waitingKind === "status_action" && waitingAction
