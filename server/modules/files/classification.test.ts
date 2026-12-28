@@ -93,6 +93,7 @@ describe("custom document extensions and opaque content guard (R6)", () => {
     }
     expect(ARCHIVE_EXTENSIONS.has("zip")).toBe(true);
     expect(ARCHIVE_EXTENSIONS.has("tar")).toBe(true);
+    expect(ARCHIVE_EXTENSIONS.has("cab")).toBe(false);
 
     // Backwards-compatible default when customExtensions is omitted from stored JSON
     const parsedLegacy = fileRulesSchema.parse({
@@ -109,17 +110,20 @@ describe("custom document extensions and opaque content guard (R6)", () => {
     const overCap = [...valid200, "ext200"];
     expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: overCap }).success).toBe(false);
 
-    expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["exe"] }).success).toBe(false);
-    expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["svg"] }).success).toBe(false);
-    expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["html"] }).success).toBe(false);
-    expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["docm"] }).success).toBe(false);
+    for (const denied of [
+      "exe", "svg", "html", "docm", "cab", "msix", "msixbundle", "appx", "appinstaller", "msu",
+      "sct", "ade", "accde", "applescript", "ko", "kext", "website", "xll", "xla", "onepkg",
+      "ashx", "asmx", "rdp", "vsix", "crx", "xpi", "xbap", "inetloc", "webloc", "shb", "shs", "vb", "ws", "prg",
+    ]) {
+      expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: [denied] }).success, denied).toBe(false);
+    }
     expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["pdf"] }).success).toBe(false);
     expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: [".csv"] }).success).toBe(false);
     expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["CSV"] }).success).toBe(false);
     expect(fileRulesSchema.safeParse({ ...fileRulesSetting.default, customExtensions: ["csv", "csv"] }).success).toBe(false);
   });
 
-  it("classifies safe custom documents as application/octet-stream opaque documents", async () => {
+  it("classifies safe custom documents as application/octet-stream opaque documents, including quoted markup and e-mail HTML parts after headers", async () => {
     const csv = Buffer.from("name,reference\nZeus Greene,RPCUS-ZEUGREE-A1B2C3D4\n");
     await expect(classifyOpaque(csv, "csv")).resolves.toEqual({
       extension: "csv",
@@ -132,6 +136,20 @@ describe("custom document extensions and opaque content guard (R6)", () => {
       mime: "application/octet-stream",
       opaqueDocument: true,
     });
+    const textWithScriptInMiddle = Buffer.from("Meeting notes\nExample snippet: <script>alert(1)</script>\nEnd of notes\n");
+    await expect(classifyOpaque(textWithScriptInMiddle, "txt")).resolves.toEqual({
+      extension: "txt",
+      mime: "application/octet-stream",
+      opaqueDocument: true,
+    });
+    const emailWithHtmlPart = Buffer.from(
+      "From: ops@example.test\r\nTo: zeus@example.test\r\nSubject: Order update\r\nMIME-Version: 1.0\r\n\r\n<!DOCTYPE html><html><body><p>Hello</p></body></html>\r\n",
+    );
+    await expect(classifyOpaque(emailWithHtmlPart, "eml")).resolves.toEqual({
+      extension: "eml",
+      mime: "application/octet-stream",
+      opaqueDocument: true,
+    });
   });
 
   it.each([
@@ -141,14 +159,12 @@ describe("custom document extensions and opaque content guard (R6)", () => {
     ["Mach-O fat / Java class", Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02])],
     ["WebAssembly module", Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])],
     ["Unix shebang script", Buffer.from("#!/usr/bin/env bash\necho hi\n")],
-    ["HTML document", Buffer.from("  <!DOCTYPE html><html><body>hi</body></html>")],
+    ["HTML document", Buffer.from("  <!doctype html><html><body>hi</body></html>")],
     ["UTF-8 BOM HTML", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from("<html><body>hi</body></html>")])],
     ["UTF-16LE HTML", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("<html><body>hi</body></html>", "utf16le")])],
     ["SVG markup", Buffer.from("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")],
     ["XML declaration", Buffer.from("<?xml version=\"1.0\"?><root/>")],
     ["PHP script", Buffer.from("<?php echo 1; ?>")],
-    ["Embedded script tag", Buffer.from("row1,row2\n<script>alert(1)</script>\n")],
-    ["Inline event handler", Buffer.from("hello <img src=x onerror=alert(1)>")],
     ["Empty buffer", Buffer.alloc(0)],
   ])("blocks dangerous opaque content disguised under a custom extension: %s", async (_label, payload) => {
     if (payload.length > 0) expect(hasDangerousOpaqueContent(payload)).toBe(true);

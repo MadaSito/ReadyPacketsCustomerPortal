@@ -573,12 +573,15 @@ export type StepPolicyLike = {
   audioExtensions?: readonly string[];
 };
 
+const LEGACY_DOCUMENT_EXTENSIONS = new Set(["pdf", "png", "jpg", "jpeg", "docx"]);
+const LEGACY_AUDIO_EXTENSIONS = new Set(["mp3", "m4a", "wav", "ogg", "webm", "mp4"]);
+
 /** Server policy extensions for the step's kind ∩ (slot types when the slot restricts them). Empty means the step is not offered. */
 export function stepExtensions(policy: StepPolicyLike, kind: "document" | "audio", slotTypes: readonly string[] = []): string[] {
   const norm = (e: string) => e.replace(/^\./, "").toLowerCase();
   const base = kind === "document"
-    ? (policy.documentExtensions ?? policy.extensions)
-    : (policy.audioExtensions ?? []);
+    ? (policy.documentExtensions ?? policy.extensions.filter((e) => LEGACY_DOCUMENT_EXTENSIONS.has(norm(e))))
+    : (policy.audioExtensions ?? policy.extensions.filter((e) => LEGACY_AUDIO_EXTENSIONS.has(norm(e))));
   const slotSet = new Set(slotTypes.map(norm));
   return base.filter((e) => slotSet.size === 0 || slotSet.has(norm(e)));
 }

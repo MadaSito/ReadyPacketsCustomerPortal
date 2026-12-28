@@ -18,32 +18,33 @@ export const CUSTOM_EXTENSION_PATTERN = /^[a-z0-9]{1,16}$/;
  */
 export const DENIED_CUSTOM_EXTENSIONS: ReadonlySet<string> = new Set([
   // Windows executables, libraries, installers, shortcuts, and launchers
-  "exe", "dll", "com", "bat", "cmd", "msi", "msp", "mst", "scr", "pif", "cpl", "ocx",
-  "sys", "drv", "efi", "lnk", "url", "inf", "reg", "msc", "scf", "hta", "application",
-  "gadget", "diagcab",
+  "exe", "dll", "com", "bat", "cmd", "msi", "msp", "mst", "msix", "msixbundle",
+  "appx", "appxbundle", "appinstaller", "msu", "cab", "scr", "pif", "cpl", "ocx",
+  "sys", "drv", "efi", "lnk", "url", "website", "inf", "reg", "msc", "scf", "sct",
+  "hta", "application", "gadget", "diagcab", "rdp", "xbap", "shb", "shs", "prg",
   // Scripts, shells, and bytecode/runtime packages
-  "js", "mjs", "cjs", "jsx", "ts", "tsx", "jse", "vbs", "vbe", "wsf", "wsh", "wsc",
+  "js", "mjs", "cjs", "jsx", "ts", "tsx", "jse", "vb", "vbs", "vbe", "ws", "wsf", "wsh", "wsc",
   "ps1", "ps1xml", "ps2", "ps2xml", "psc1", "psc2", "psd1", "psm1",
   "sh", "bash", "zsh", "ksh", "csh", "fish",
   "py", "pyc", "pyo", "pyw", "rb", "pl", "pm", "php", "phtml", "phar",
-  "asp", "aspx", "jsp", "jspx", "cgi", "lua", "awk", "tcl", "groovy",
-  "jar", "war", "ear", "jnlp", "class",
+  "asp", "aspx", "ashx", "asmx", "jsp", "jspx", "cgi", "lua", "awk", "tcl", "groovy",
+  "jar", "war", "ear", "jnlp", "class", "vsix", "crx", "xpi",
   // macOS, Linux, mobile executables, installers, and disk images
-  "app", "dmg", "pkg", "mpkg", "command", "action", "workflow", "osascript", "scpt",
-  "plist", "dylib", "so", "elf", "bin", "run", "out", "deb", "rpm", "apk", "ipa",
-  "appimage", "flatpak", "snap", "desktop", "service",
+  "app", "dmg", "pkg", "mpkg", "command", "action", "workflow", "applescript", "osascript", "scpt",
+  "plist", "dylib", "so", "ko", "kext", "elf", "bin", "run", "out", "deb", "rpm", "apk", "ipa",
+  "appimage", "flatpak", "snap", "desktop", "service", "inetloc", "webloc",
   "iso", "img", "vhd", "vhdx", "vmdk", "ova", "ovf",
   // Active web markup, stylesheets, and XML/SVG formats
   "html", "htm", "xhtml", "xht", "mhtml", "mht", "shtml", "svg", "svgz",
   "xml", "xsl", "xslt", "xsd", "dtd", "swf", "wasm", "css", "htc", "manifest", "appcache",
-  // Macro-enabled and active office/help formats
-  "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "pptm", "potm", "ppam", "ppsm", "sldm",
-  "iqy", "slk", "chm", "hlp", "one", "onetoc2",
+  // Macro-enabled and active office/database/help formats
+  "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "xll", "xla", "pptm", "potm", "ppam", "ppsm", "sldm",
+  "ade", "adp", "mde", "accde", "accda", "iqy", "slk", "chm", "hlp", "one", "onetoc2", "onepkg",
 ]);
 
 /** Archive extensions allowed as opaque documents with an explicit admin warning. */
 export const ARCHIVE_EXTENSIONS: ReadonlySet<string> = new Set([
-  "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z", "rar", "cab",
+  "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z", "rar",
   "zst", "lz4", "lzma", "arj", "lzh", "cpio",
 ]);
 
@@ -545,13 +546,10 @@ const MACHO_MAGICS = new Set([
 const LEADING_ACTIVE_MARKUP =
   /^<(?:!\s*doctype\s+html\b|html\b|head\b|body\b|svg\b|\?\s*xml\b|\?\s*php\b|!\s*entity\b|!\s*element\b|script\b|iframe\b|object\b|embed\b|applet\b|meta\b|link\b|style\b|form\b|frameset\b)/iu;
 
-const EMBEDDED_ACTIVE_MARKUP =
-  /<\s*(?:script|svg|html|iframe|object|embed)\b|<\s*!\s*doctype\s+html\b|<\s*\?\s*(?:xml|php)\b|\b(?:javascript|vbscript)\s*:|\bon(?:load|error|click|mouseover|focus|submit)\s*=/iu;
-
 /**
- * Inspects the leading bytes of a custom-extension opaque document for executable
- * headers (PE, ELF, Mach-O, WASM, shebang) and active markup/script content
- * (HTML, SVG, XML, PHP, script tags, inline handlers).
+ * Inspects the start of a custom-extension opaque document for executable
+ * headers (PE/MZ, ELF, Mach-O/fat/class, WASM, shebang) and leading active
+ * markup openers (HTML, SVG, XML, PHP) after optional BOM/whitespace.
  */
 export function hasDangerousOpaqueContent(head: Buffer): boolean {
   if (head.length >= 2 && head[0] === 0x4d && head[1] === 0x5a) return true; // PE / MZ
@@ -584,7 +582,6 @@ export function hasDangerousOpaqueContent(head: Buffer): boolean {
   const trimmed = text.replace(/^[\t\n\r \0]+/u, "");
   if (trimmed.startsWith("#!")) return true;
   if (LEADING_ACTIVE_MARKUP.test(trimmed)) return true;
-  if (EMBEDDED_ACTIVE_MARKUP.test(text)) return true;
   return false;
 }
 

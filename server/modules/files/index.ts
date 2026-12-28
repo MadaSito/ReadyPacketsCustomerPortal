@@ -2290,8 +2290,20 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const current = await requireCurrent(principal, tx);
         fullCapability({ ...principal, role: current.role, stepUpAt: current.stepUpAt }, "platform.settings.manage", true);
         if (current.role !== "admin") throw forbidden("CAPABILITY_NOT_GRANTED");
+        const previous = await rules(tx);
         await writeSetting(settings, fileRulesSetting, value, tx);
-        await audit.record(event(principal, "file.rules.changed", "update", "completed"), tx);
+        const prevCustom = new Set(previous.customExtensions ?? []);
+        const nextCustom = new Set(value.customExtensions ?? []);
+        const addedCustom = [...nextCustom].filter((ext) => !prevCustom.has(ext)).sort();
+        const removedCustom = [...prevCustom].filter((ext) => !nextCustom.has(ext)).sort();
+        await audit.record({
+          ...event(principal, "file.rules.changed", "update", "completed"),
+          attributes: {
+            custom_extensions_added: addedCustom.join(",") || "none",
+            custom_extensions_removed: removedCustom.join(",") || "none",
+            custom_extensions_count: nextCustom.size,
+          },
+        }, tx);
         return value;
       });
     },

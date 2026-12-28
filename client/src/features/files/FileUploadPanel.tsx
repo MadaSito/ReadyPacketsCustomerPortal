@@ -705,7 +705,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
             <dd>{formatBytes(policy.maxFileBytes)} per file</dd>
           </div>
           <div className="flex min-w-0 flex-wrap gap-1">
-            <dt className="font-medium text-ink">Batch:</dt>
+            <dt className="font-medium text-ink">Files per upload:</dt>
             <dd>{maxFiles === 1 ? "1 file per upload" : `Up to ${maxFiles} files per upload`}</dd>
           </div>
           {maxSeconds && (slot?.kind === "audio" || phase?.intent === "recording" || phase?.intent === "prerecorded_audio" || canRecord) ? (

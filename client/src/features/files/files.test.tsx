@@ -1155,6 +1155,12 @@ describe("file administration", () => {
     await user.click(addBtn);
     expect(screen.getByText(/built-in format/u)).toBeInTheDocument();
 
+    // Collapsed read-only disclosure lists always-blocked extensions from server
+    const disclosureSummary = screen.getByText("Always blocked extensions (4)");
+    expect(disclosureSummary.closest("details")?.open).toBe(false);
+    await user.click(disclosureSummary);
+    expect(screen.getByText(".exe, .html, .js, .svg")).toBeInTheDocument();
+
     // Valid custom + archive extension shows archive warning
     await user.clear(input);
     await user.type(input, ".csv, zip");
@@ -1163,8 +1169,11 @@ describe("file administration", () => {
     expect(screen.getByText(".zip")).toBeInTheDocument();
     expect(screen.getByText("Archive extensions enabled")).toBeInTheDocument();
 
-    // Removing archive clears warning
-    await user.click(screen.getByRole("button", { name: "Remove .zip" }));
+    // Remove button meets 44x44px minimum target class and clears archive warning
+    const removeZip = screen.getByRole("button", { name: "Remove .zip" });
+    expect(removeZip.className).toContain("min-h-11");
+    expect(removeZip.className).toContain("min-w-11");
+    await user.click(removeZip);
     expect(screen.queryByText("Archive extensions enabled")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Save file rules" }));
@@ -1212,6 +1221,7 @@ describe("file administration", () => {
     expect(limits).not.toBeNull();
     expect(limits?.textContent).toContain("PDF, CSV");
     expect(limits?.textContent).toContain("10 MiB per file");
+    expect(limits?.textContent).toContain("Files per upload:");
     expect(limits?.textContent).toContain("Up to 3 files per upload");
 
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;

@@ -1548,6 +1548,23 @@ describe("increment 21 customer version (R20-R23)", () => {
     expect(overview.supported.archiveExtensions).toContain("zip");
 
     await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "dwg"] });
+    const afterAdd = h.audit.named("file.rules.changed");
+    expect(afterAdd[afterAdd.length - 1]?.attributes).toMatchObject({
+      custom_extensions_added: "csv,dwg",
+      custom_extensions_removed: "none",
+      custom_extensions_count: 2,
+    });
+
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "xlsx"] });
+    const afterSwap = h.audit.named("file.rules.changed");
+    expect(afterSwap[afterSwap.length - 1]?.attributes).toMatchObject({
+      custom_extensions_added: "xlsx",
+      custom_extensions_removed: "dwg",
+      custom_extensions_count: 2,
+    });
+
+    // Restore ["csv", "dwg"] for the upload assertions below
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "dwg"] });
 
     // Live UploadPolicy exposes documentExtensions (including custom), audioExtensions (no custom), and customExtensions
     const listed = await files.list(owner, orderPublicId, {});
@@ -1556,9 +1573,36 @@ describe("increment 21 customer version (R20-R23)", () => {
     expect(listed.uploadPolicy?.audioExtensions).not.toContain("csv");
     expect(listed.uploadPolicy?.audioExtensions).not.toContain("dwg");
 
+    // Unrestricted document task slot offers and accepts custom extensions end-to-end;
+    // named-type document task slot excludes custom extensions.
+    extraSlots = [
+      { key: "any_doc", kind: "document", label: "Any document", maxCount: 5, allowedTypes: [] },
+      { key: "pdf_only", kind: "document", label: "PDF only", maxCount: 5, allowedTypes: ["pdf"] },
+    ];
+    const safeCsv = Buffer.from("name,reference\nZeus Greene,RPCUS-ZEUGREE-A1B2C3D4\n");
+    const unrestrictedPlan = await files.beginUpload(owner, orderPublicId, {
+      category: "supporting", visibility: "customer_visible", slotKey: "any_doc", statusKey: "intake",
+    });
+    expect(unrestrictedPlan.rules.customExtensions).toEqual(["csv", "dwg"]);
+    const stagedUnrestricted = await files.stageUpload("slot-ledger.csv", Readable.from([safeCsv]), unrestrictedPlan.rules);
+    try {
+      const committed = await files.commitUpload(owner, unrestrictedPlan, stagedUnrestricted);
+      expect(committed.extension).toBe("csv");
+      expect(committed.contentType).toBe("application/octet-stream");
+    } finally {
+      await files.cleanUpload(stagedUnrestricted);
+    }
+
+    const restrictedPlan = await files.beginUpload(owner, orderPublicId, {
+      category: "supporting", visibility: "customer_visible", slotKey: "pdf_only", statusKey: "intake",
+    });
+    expect(restrictedPlan.rules.customExtensions).toEqual([]);
+    await expect(files.stageUpload("slot-ledger.csv", Readable.from([safeCsv]), restrictedPlan.rules))
+      .rejects.toMatchObject({ reasonCode: "FILE_TYPE_DISABLED" });
+    extraSlots = [];
+
     // Safe custom document upload succeeds as application/octet-stream
     const plan = await files.beginUpload(owner, orderPublicId, { category: "supporting", visibility: "customer_visible" });
-    const safeCsv = Buffer.from("name,reference\nZeus Greene,RPCUS-ZEUGREE-A1B2C3D4\n");
     const staged = await files.stageUpload("ledger.csv", Readable.from([safeCsv]), plan.rules);
     try {
       const committed = await files.commitUpload(owner, plan, staged);

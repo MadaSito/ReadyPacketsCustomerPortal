@@ -13,7 +13,7 @@ import { formatBytes } from "./format";
 const mebibyte = 1024 * 1024;
 const CUSTOM_EXTENSION_PATTERN = /^[a-z0-9]{1,16}$/;
 const DEFAULT_MAX_CUSTOM_EXTENSIONS = 200;
-const DEFAULT_ARCHIVE_EXTENSIONS = ["7z", "bz2", "cab", "gz", "rar", "tar", "tgz", "xz", "zip", "zst"];
+const DEFAULT_ARCHIVE_EXTENSIONS = ["7z", "bz2", "gz", "rar", "tar", "tgz", "xz", "zip", "zst"];
 type Overview = Awaited<ReturnType<FilesModule["adminOverview"]>>;
 type EditorSupported = Pick<UploadPolicy, "maxFileBytes" | "maxRequestBytes" | "maxFiles"> & {
   extensions: FileRules["extensions"];
@@ -45,7 +45,8 @@ export function FileRulesEditor({ initial, supported, onSave, busy }: {
 }) {
   const initialCustom = initial.customExtensions ?? [];
   const maxCustom = supported.maxCustomExtensions ?? DEFAULT_MAX_CUSTOM_EXTENSIONS;
-  const deniedSet = new Set(supported.deniedExtensions ?? []);
+  const deniedList = supported.deniedExtensions ?? [];
+  const deniedSet = new Set(deniedList);
   const archiveSet = new Set(supported.archiveExtensions ?? DEFAULT_ARCHIVE_EXTENSIONS);
   const builtInSet = new Set<string>(supported.extensions);
 
@@ -150,7 +151,9 @@ export function FileRulesEditor({ initial, supported, onSave, busy }: {
         </div>
         <p className="text-sm text-body">
           Custom extensions apply to document uploads only (never audio). They are stored as opaque downloads with forced
-          attachment headers and scanned for executable, script, and active web content. Server-blocked extensions cannot be added.
+          attachment headers. The portal checks the start of each file and refuses files that begin as a program, script,
+          web page, SVG, or XML; this is not a virus scan, and OLE/ZIP containers and archive contents are not inspected.
+          Server-blocked extensions cannot be added.
         </p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
           <div className="min-w-0 flex-1">
@@ -172,16 +175,16 @@ export function FileRulesEditor({ initial, supported, onSave, busy }: {
         {customExtensions.length ? (
           <ul className="flex flex-wrap gap-2" aria-label="Enabled custom document extensions">
             {customExtensions.map((ext) => (
-              <li key={ext} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-surface-subtle px-3 py-1 text-sm text-ink">
+              <li key={ext} className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-subtle pl-3 pr-0 text-sm text-ink">
                 <span className="font-mono">.{ext}</span>
                 <button
                   type="button"
                   onClick={() => setCustomExtensions((previous) => previous.filter((value) => value !== ext))}
                   aria-label={`Remove .${ext}`}
-                  className="inline-flex h-5 w-5 items-center justify-center rounded-full text-muted hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
+                  className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full text-muted hover:bg-surface hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus"
                   disabled={busy}
                 >
-                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                  <X className="h-4 w-4" aria-hidden="true" />
                 </button>
               </li>
             ))}
@@ -193,6 +196,16 @@ export function FileRulesEditor({ initial, supported, onSave, busy }: {
           <Callout tone="warning" title="Archive extensions enabled">
             Archive formats ({enabledArchives.map((ext) => `.${ext}`).join(", ")}) are stored as opaque downloads without inspecting files inside the archive. Review archive uploads carefully before opening them.
           </Callout>
+        ) : null}
+        {deniedList.length ? (
+          <details className="rounded-[var(--radius-control)] border border-border bg-surface-subtle px-3 py-2 text-sm text-body">
+            <summary className="cursor-pointer font-medium text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus">
+              Always blocked extensions ({deniedList.length})
+            </summary>
+            <p className="mt-2 break-words font-mono text-xs leading-relaxed text-muted">
+              {deniedList.map((ext) => `.${ext}`).join(", ")}
+            </p>
+          </details>
         ) : null}
       </fieldset>
       {!extensions.length && !customExtensions.length ? <Callout tone="warning" title="Uploads will be paused">No formats are selected.</Callout> : null}
