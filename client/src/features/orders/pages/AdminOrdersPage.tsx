@@ -55,9 +55,11 @@ export default function AdminOrdersPage() {
   const resultsRef = useRef<HTMLDivElement>(null);
   const search = useSearch();
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [selectionTruncated, setSelectionTruncated] = useState(false);
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkOutcome, setBulkOutcome] = useState<{
     moved: number;
+    cascaded: number;
     refused: number;
     refusals: Array<{ publicId: string; reference: string; message: string }>;
   } | null>(null);
@@ -91,9 +93,13 @@ export default function AdminOrdersPage() {
     .filter((entry, index, all) => all.findIndex((candidate) => candidate.key === entry.key) === index)
     .map((entry) => ({ value: entry.key, label: entry.label }));
   const activeCount = Object.values(applied).filter((value) => value !== "").length - (applied.referencePrefix ? 1 : 0);
+  const clearSelection = () => {
+    setSelected(new Set());
+    setSelectionTruncated(false);
+  };
   const set = (key: keyof Filters) => (event: { target: { value: string } }) => {
     setDraft((current) => ({ ...current, [key]: event.target.value }));
-    setSelected(new Set());
+    clearSelection();
   };
   const chosen: BulkMoveOrderTarget[] = (rows ?? [])
     .filter((order) => selected.has(order.publicId))
@@ -108,15 +114,32 @@ export default function AdminOrdersPage() {
         reference: refById.get(item.publicId) ?? item.publicId,
         message: trashErrorMessage(item.reasonCode, item.safeMessage),
       }));
+    const cascaded = result.results.reduce((sum, item) => sum + (item.ok ? (item.cascadedOrders ?? 0) : 0), 0);
     for (const item of result.results) {
       if (item.ok) {
         queryClient.removeQueries({ queryKey: trpc.orders.admin.get.queryKey({ orderId: item.publicId }) });
       }
     }
-    setSelected(new Set());
-    setBulkOutcome({ moved: result.moved, refused: result.refused, refusals });
+    clearSelection();
+    setBulkOutcome({ moved: result.moved, cascaded, refused: result.refused, refusals });
+    void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.list.pathKey(), refetchType: "all" });
     void queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey(), refetchType: "all" });
   };
+
+  const bulkOutcomeTitle = bulkOutcome
+    ? (() => {
+        if (bulkOutcome.moved === 0) {
+          return `No orders moved to the trash (${bulkOutcome.refused} skipped)`;
+        }
+        const movedPart = `Moved ${bulkOutcome.moved} ${bulkOutcome.moved === 1 ? "order" : "orders"} to the trash`;
+        const cascadePart =
+          bulkOutcome.cascaded > 0
+            ? `, plus ${bulkOutcome.cascaded} added ${bulkOutcome.cascaded === 1 ? "packet" : "packets"} moved with ${bulkOutcome.moved === 1 ? "it" : "them"}`
+            : "";
+        const skippedPart = bulkOutcome.refused > 0 ? `; ${bulkOutcome.refused} skipped` : "";
+        return `${movedPart}${cascadePart}${skippedPart}`;
+      })()
+    : "";
 
   return (
     <>
@@ -146,7 +169,7 @@ export default function AdminOrdersPage() {
             size="sm"
             variant={draft.attention === "" ? "primary" : "secondary"}
             aria-pressed={draft.attention === ""}
-            onClick={() => { setDraft((current) => ({ ...current, attention: "" })); setSelected(new Set()); }}
+            onClick={() => { setDraft((current) => ({ ...current, attention: "" })); clearSelection(); }}
           >
             All orders
           </Button>
@@ -154,7 +177,7 @@ export default function AdminOrdersPage() {
             size="sm"
             variant={draft.attention === "staff_review" ? "primary" : "secondary"}
             aria-pressed={draft.attention === "staff_review"}
-            onClick={() => { setDraft((current) => ({ ...current, attention: "staff_review" })); setSelected(new Set()); }}
+            onClick={() => { setDraft((current) => ({ ...current, attention: "staff_review" })); clearSelection(); }}
           >
             {attentionCounts.data ? `Awaiting staff review (${attentionCounts.data.staffReview})` : "Awaiting staff review"}
           </Button>
@@ -162,7 +185,7 @@ export default function AdminOrdersPage() {
             size="sm"
             variant={draft.attention === "customer_response" ? "primary" : "secondary"}
             aria-pressed={draft.attention === "customer_response"}
-            onClick={() => { setDraft((current) => ({ ...current, attention: "customer_response" })); setSelected(new Set()); }}
+            onClick={() => { setDraft((current) => ({ ...current, attention: "customer_response" })); clearSelection(); }}
           >
             {attentionCounts.data ? `Awaiting customer response (${attentionCounts.data.customerResponse})` : "Awaiting customer response"}
           </Button>
@@ -170,10 +193,10 @@ export default function AdminOrdersPage() {
         <FilterBar
           search={draft.referencePrefix}
           onSearchChange={(value) => setDraft((current) => ({ ...current, referencePrefix: value }))}
-          onSearchSubmit={(value) => { setAppliedRef(value); setSelected(new Set()); }}
+          onSearchSubmit={(value) => { setAppliedRef(value); clearSelection(); }}
           searchLabel="Reference starts with"
           activeCount={Math.max(activeCount, 0)}
-          onReset={() => { setDraft(EMPTY); setAppliedRef(""); setSelected(new Set()); }}
+          onReset={() => { setDraft(EMPTY); setAppliedRef(""); clearSelection(); }}
           actions={null}
         >
           {statusOptions.length > 0 ? (
@@ -204,13 +227,7 @@ export default function AdminOrdersPage() {
           <div role="status" aria-live="polite" data-testid="bulk-trash-outcome">
             <Callout
               tone={bulkOutcome.refused > 0 ? (bulkOutcome.moved > 0 ? "warning" : "danger") : "success"}
-              title={
-                bulkOutcome.moved > 0 && bulkOutcome.refused > 0
-                  ? `Moved ${bulkOutcome.moved} ${bulkOutcome.moved === 1 ? "order" : "orders"} to the trash; ${bulkOutcome.refused} skipped`
-                  : bulkOutcome.moved > 0
-                    ? `Moved ${bulkOutcome.moved} ${bulkOutcome.moved === 1 ? "order" : "orders"} to the trash`
-                    : `No orders moved to the trash (${bulkOutcome.refused} skipped)`
-              }
+              title={bulkOutcomeTitle}
             >
               {bulkOutcome.refusals.length > 0 ? (
                 <ul className="mt-1 list-disc space-y-1 pl-5 text-sm">
@@ -247,9 +264,16 @@ export default function AdminOrdersPage() {
             >
               Move selected to trash ({chosen.length})
             </Button>
-            <Button variant="secondary" className="min-h-11" onClick={() => setSelected(new Set())}>
+            <Button variant="secondary" className="min-h-11" onClick={clearSelection}>
               Clear selection
             </Button>
+            {selectionTruncated || chosen.length >= BULK_TRASH_MAX ? (
+              <p role="status" aria-live="polite" className="text-sm text-muted">
+                {selectionTruncated
+                  ? `Selection is limited to ${BULK_TRASH_MAX} orders at a time; only the first ${BULK_TRASH_MAX} were kept.`
+                  : `Maximum of ${BULK_TRASH_MAX} orders selected at a time.`}
+              </p>
+            ) : null}
           </div>
         ) : null}
         <DataTable
@@ -263,7 +287,11 @@ export default function AdminOrdersPage() {
             canTrash
               ? {
                   selectedKeys: selected,
-                  onSelectedKeysChange: (next) => setSelected(new Set([...next].slice(0, BULK_TRASH_MAX))),
+                  onSelectedKeysChange: (next) => {
+                    const truncated = next.size > BULK_TRASH_MAX;
+                    setSelectionTruncated(truncated);
+                    setSelected(new Set([...next].slice(0, BULK_TRASH_MAX)));
+                  },
                   rowLabel: (order) => `Select ${order.reference}`,
                   noun: "orders",
                 }
@@ -345,6 +373,10 @@ export default function AdminOrdersPage() {
           orders={chosen}
           returnFocusRef={resultsRef}
           onCompleted={handleBulkCompleted}
+          onAborted={() => {
+            void queryClient.invalidateQueries({ queryKey: trpc.orders.admin.list.pathKey(), refetchType: "all" });
+            void queryClient.invalidateQueries({ queryKey: trpc.orders.pathKey(), refetchType: "all" });
+          }}
         />
       ) : null}
     </>

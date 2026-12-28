@@ -4783,11 +4783,7 @@ export function createTrashCoordinator(
           } catch (err) {
             if (
               err instanceof DomainError &&
-              (err.reasonCode === "ORDER_ON_LEGAL_HOLD" ||
-                err.reasonCode === "ORDER_ALREADY_IN_TRASH" ||
-                err.reasonCode === "ALREADY_IN_TRASH" ||
-                err.reasonCode === "ORDER_NOT_FOUND" ||
-                err.reasonCode === "CASCADE_TOO_LARGE")
+              (err.code === "CONFLICT" || err.code === "NOT_FOUND" || err.code === "VALIDATION")
             ) {
               refused += 1;
               await deps.audit
@@ -4808,7 +4804,12 @@ export function createTrashCoordinator(
                     bulk_move: true,
                   },
                 })
-                .catch(() => undefined);
+                .catch(() => {
+                  log.warn("failed to record bulk trash audit event", {
+                    correlationId,
+                    eventName: "order.trashed",
+                  });
+                });
               results.push({
                 kind: "order",
                 publicId,
@@ -4854,7 +4855,12 @@ export function createTrashCoordinator(
             reason_present: reason !== null,
           },
         })
-        .catch(() => undefined);
+        .catch(() => {
+          log.warn("failed to record bulk trash audit event", {
+            correlationId,
+            eventName: "order.trash.bulk_moved",
+          });
+        });
 
       const stored = {
         correlationId,

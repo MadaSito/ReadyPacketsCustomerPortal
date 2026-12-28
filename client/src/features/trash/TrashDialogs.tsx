@@ -182,7 +182,7 @@ export function MoveToTrashDialog({ open, onOpenChange, kind, publicId, itemLabe
         <Callout tone="warning">We couldn&apos;t load what moves with it. The server still checks everything when you confirm.</Callout>
       )}
       <div className="mt-4">
-        <Field label="Reason (optional)" hint={`Up to ${REASON_MAX} characters. Shown in the Trash centre and the audit log.`} error={tooLong ? `Use ${REASON_MAX} characters or fewer.` : undefined}>
+        <Field label="Reason (optional)" hint={`Up to ${REASON_MAX} characters. Shown in the Trash centre (the audit log records only whether a reason was given).`} error={tooLong ? `Use ${REASON_MAX} characters or fewer.` : undefined}>
           <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={REASON_MAX + 50} />
         </Field>
       </div>
@@ -204,6 +204,7 @@ export interface BulkMoveOrdersToTrashDialogProps {
   onOpenChange: (open: boolean) => void;
   orders: readonly BulkMoveOrderTarget[];
   onCompleted?: (result: TrashMoveManyOutput, targets: readonly BulkMoveOrderTarget[]) => void;
+  onAborted?: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
@@ -213,6 +214,7 @@ export function BulkMoveOrdersToTrashDialog({
   onOpenChange,
   orders,
   onCompleted,
+  onAborted,
   returnFocusRef,
 }: BulkMoveOrdersToTrashDialogProps) {
   const api = useTrashApi();
@@ -244,8 +246,12 @@ export function BulkMoveOrdersToTrashDialog({
       await refresh();
       onCompleted?.(out, snapshot);
     } catch (e) {
+      renewKey();
+      await refresh();
+      onAborted?.();
       const safe = safeError(e);
-      setError(trashErrorMessage(safe?.reasonCode, safe?.safeMessage));
+      const base = trashErrorMessage(safe?.reasonCode, safe?.safeMessage);
+      setError(`${base} Some of the selected orders may already have been moved to the trash; the orders list has been refreshed.`);
       throw e;
     }
   };
@@ -278,10 +284,13 @@ export function BulkMoveOrdersToTrashDialog({
         <Callout tone="warning">We couldn&apos;t load the current retention setting. The server still applies the active retention policy when you confirm.</Callout>
       )}
       <p className="mt-3">
-        Orders on legal hold or already in the trash are skipped without stopping the rest. Moving orders to the trash never refunds payments.
+        While in the trash, customers no longer see these orders and unpaid invoices cannot be paid. Paid invoices and receipts stay available, and moving orders to the trash never refunds payments.
+      </p>
+      <p className="mt-3">
+        Orders on legal hold or already in the trash are skipped without stopping the rest.
       </p>
       <div className="mt-4">
-        <Field label="Reason (optional)" hint={`Up to ${REASON_MAX} characters. Shown in the Trash centre and the audit log.`} error={tooLong ? `Use ${REASON_MAX} characters or fewer.` : undefined}>
+        <Field label="Reason (optional)" hint={`Up to ${REASON_MAX} characters. Shown in the Trash centre (the audit log records only whether a reason was given).`} error={tooLong ? `Use ${REASON_MAX} characters or fewer.` : undefined}>
           <Textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={REASON_MAX + 50} />
         </Field>
       </div>

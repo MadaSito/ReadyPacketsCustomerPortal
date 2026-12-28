@@ -2889,5 +2889,63 @@ describe("Increment 16 — customer ID erasure, opaque checkpoints, downstream r
         idempotencyKey: bulkKey,
       }),
     ).rejects.toMatchObject({ reasonCode: "IDEMPOTENCY_KEY_REUSED" });
+
+    // 101 IDs is refused upfront.
+    await expect(
+      trash.moveManyToTrash(adminPrincipal, {
+        kind: "order",
+        publicIds: Array.from({ length: 101 }, () => ulid()),
+        idempotencyKey: "idem-bulk-over-cap-101",
+      }),
+    ).rejects.toMatchObject({ reasonCode: "INVALID_BULK_COUNT" });
+  });
+
+  it("28.2 moveManyToTrash: handles unknown id, root+addition cascade in one batch, and non-allowlisted item CONFLICT as per-item refusals", async () => {
+    const cust = await seedCustomer({ id: 9102, customerRef: "RPCUS-BULK0002" });
+    const root = await seedOrder({ id: 9211, ownerUserId: cust.id, reference: "RP-BULK-000011" });
+    const addition = await seedOrder({
+      id: 9212,
+      ownerUserId: cust.id,
+      reference: "RP-BULK-000012",
+      groupRootOrderId: root.id,
+    });
+    const ordRace = await seedOrder({ id: 9213, ownerUserId: cust.id, reference: "RP-BULK-000013" });
+    const ordAfter = await seedOrder({ id: 9214, ownerUserId: cust.id, reference: "RP-BULK-000014" });
+    const missingId = ulid();
+
+    // Simulate a real item-specific CONFLICT outside the original 5-code list (ORDER_TRASH_STATE_CHANGED) on ordRace.
+    const realOrdersTrash = h.services.orders!.trash;
+    const wrappedTrashOrderInTx: typeof realOrdersTrash.trashOrderInTx = async (tx, input) => {
+      if (input.orderPublicId === ordRace.publicId) {
+        throw new DomainError(
+          "CONFLICT",
+          "ORDER_TRASH_STATE_CHANGED",
+          "This order changed while you were working. Refresh and try again.",
+        );
+      }
+      return realOrdersTrash.trashOrderInTx(tx, input);
+    };
+    h.services.orders = {
+      trash: {
+        ...realOrdersTrash,
+        trashOrderInTx: wrappedTrashOrderInTx,
+      },
+    } as never;
+
+    const out = await trash.moveManyToTrash(adminPrincipal, {
+      kind: "order",
+      publicIds: [missingId, root.publicId, addition.publicId, ordRace.publicId, ordAfter.publicId],
+      idempotencyKey: "idem-bulk-cascade-and-conflict-01",
+    });
+
+    expect(out.moved).toBe(2);
+    expect(out.refused).toBe(3);
+    expect(out.results).toEqual([
+      expect.objectContaining({ kind: "order", publicId: missingId, ok: false, reasonCode: "ORDER_NOT_FOUND" }),
+      expect.objectContaining({ kind: "order", publicId: root.publicId, ok: true, cascadedOrders: 1 }),
+      expect.objectContaining({ kind: "order", publicId: addition.publicId, ok: false, reasonCode: "ORDER_ALREADY_IN_TRASH" }),
+      expect.objectContaining({ kind: "order", publicId: ordRace.publicId, ok: false, reasonCode: "ORDER_TRASH_STATE_CHANGED" }),
+      expect.objectContaining({ kind: "order", publicId: ordAfter.publicId, ok: true, cascadedOrders: 0 }),
+    ]);
   });
 });

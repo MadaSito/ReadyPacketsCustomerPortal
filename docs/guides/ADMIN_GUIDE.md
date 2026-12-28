@@ -1705,7 +1705,7 @@ You can filter by text, date range, who moved it, and items due within a number 
 
 ### Moving to trash and restoring
 
-- **Orders.** Use **Move to trash** on the order page or the order list row, or (increment 28.2) tick checkboxes on `/admin/orders` (up to 100 rows from the current page) and choose **Move selected to trash** to move several orders in one confirmed batch.
+- **Orders.** Use **Move to trash** on the order page or the order list row, or (increment 28.2) tick checkboxes on `/admin/orders` (up to 100 loaded rows) and choose **Move selected to trash** to move several orders in one confirmed batch.
   - Moving the first order of a project also moves the packets added to it later (increment 08), in the same batch.
   - An addition can be moved and restored on its own, but it cannot be restored while the first order is in the trash.
   - In a bulk move, orders on legal hold or already in the trash are skipped per item without stopping the rest, and the result banner lists every skipped order with its reason and a direct link to the Trash centre.

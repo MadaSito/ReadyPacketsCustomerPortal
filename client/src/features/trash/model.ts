@@ -111,6 +111,8 @@ const REASON_MESSAGES: Record<string, string> = {
   ALREADY_IN_TRASH: "This is already in the trash.",
   ORDER_ALREADY_IN_TRASH: "This order is already in the trash.",
   ORDER_NOT_FOUND: "This order could not be found.",
+  ORDER_GROUP_TOO_LARGE: "This project has too many orders to move at once.",
+  ORDER_TRASH_STATE_CHANGED: "This order changed while you were working. Refresh and try again.",
   NOT_IN_TRASH: "This is no longer in the trash.",
   STEP_UP_REQUIRED: "Confirm your identity to continue.",
   ORDER_ON_LEGAL_HOLD: "Release the legal hold first.",

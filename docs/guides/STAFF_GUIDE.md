@@ -75,7 +75,7 @@ Staff cannot manage staff accounts, catalog imports or bundle rules, settings, t
 **Available** — `/admin/orders` and `/admin/orders/:orderId`.
 
 - **List**: filter by status, customer, date range and reference prefix. Administrators also see a **Trash** button
-  (with item count) in the header, and can tick up to 100 orders on the current page to **Move selected to trash** in
+  (with item count) in the header, and can tick up to 100 loaded orders to **Move selected to trash** in
   one confirmed batch (skipped orders such as those on legal hold are reported per item; bulk restore is available on
   `/admin/trash` via row checkboxes and **Restore selected**).
 - **Detail**: the staff console keeps its console tabs (**Overview**, **Activity**, **Notes**, **Sharing**, **Files**,
