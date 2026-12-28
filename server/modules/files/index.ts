@@ -1836,6 +1836,7 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
       const source = sourceFor(request);
       if (source === "recording" && !isAudio) throw validation("UPLOAD_RECORDING_TYPE", "A recording must be a supported audio file.");
       if ((request.intent === "prerecorded_audio" && !isAudio) || (request.intent === "document" &&
+        staged.classification.opaqueDocument !== true &&
         !documentExtensions.some((extension) => extension === staged.classification.extension))) {
         throw validation("UPLOAD_PHASE_FILE_TYPE", "The detected file type does not match this phase action.");
       }
@@ -2296,14 +2297,46 @@ export function createFilesModule(deps: ModuleDeps, { scanner }: { scanner?: Fil
         const nextCustom = new Set(value.customExtensions ?? []);
         const addedCustom = [...nextCustom].filter((ext) => !prevCustom.has(ext)).sort();
         const removedCustom = [...prevCustom].filter((ext) => !nextCustom.has(ext)).sort();
+        const correlationId = getRequestContext()?.correlationId ?? ulid(clock.now().getTime());
         await audit.record({
           ...event(principal, "file.rules.changed", "update", "completed"),
+          correlationId,
           attributes: {
-            custom_extensions_added: addedCustom.join(",") || "none",
-            custom_extensions_removed: removedCustom.join(",") || "none",
+            custom_extensions_added_count: addedCustom.length,
+            custom_extensions_removed_count: removedCustom.length,
             custom_extensions_count: nextCustom.size,
           },
         }, tx);
+        const chunkExtensions = (extensions: readonly string[], maxLen = 128): string[] => {
+          const chunks: string[] = [];
+          let current = "";
+          for (const ext of extensions) {
+            const candidate = current ? `${current},${ext}` : ext;
+            if (candidate.length > maxLen) {
+              if (current) chunks.push(current);
+              current = ext;
+            } else {
+              current = candidate;
+            }
+          }
+          if (current) chunks.push(current);
+          return chunks;
+        };
+        for (const [change, list] of [["added", addedCustom], ["removed", removedCustom]] as const) {
+          const chunks = chunkExtensions(list);
+          for (const [index, values] of chunks.entries()) {
+            await audit.record({
+              ...event(principal, "file.rules.custom_extensions.changed", "update", "completed"),
+              correlationId,
+              attributes: {
+                change,
+                values,
+                part: index + 1,
+                parts: chunks.length,
+              },
+            }, tx);
+          }
+        }
         return value;
       });
     },

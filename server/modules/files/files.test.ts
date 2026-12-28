@@ -11,7 +11,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createTestDb, type TestDb } from "../../../tests/helpers/testDb.js";
 import { createTestDeps, fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
 import { DomainError, notFound } from "../../core/errors.js";
-import { sanitiseAttribute } from "../audit/envelope.js";
+import { buildEnvelope, sanitiseAttribute } from "../audit/envelope.js";
 import { auditEvents } from "../audit/schema.js";
 import { users } from "../identity/schema.js";
 import { orders } from "../orders/schema.js";
@@ -841,6 +841,48 @@ describe("phase files", () => {
     return () => files.commitUpload(principal, plan, staged).finally(() => files.cleanUpload(staged));
   }
 
+  it("admits enabled custom extensions for phase intent 'document' (and new versions) while refusing audio intents and disabled extensions (P1)", async () => {
+    setPhase({});
+    const admin = fakePrincipal({ role: "admin", stepUpAt: h.clock.now() });
+    const overview = await files.adminOverview(admin);
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv"] });
+
+    const safeCsv = Buffer.from("name,reference\nZeus Greene,RPCUS-ZEUGREE-A1B2C3D4\n");
+    const committed = await (await prepare(owner, documentUpload, "phase-ledger.csv", safeCsv))();
+    expect(committed.extension).toBe("csv");
+    expect(committed.contentType).toBe("application/octet-stream");
+    expect(committed.stageKey).toBe(stageKey);
+
+    // New version of a custom-extension phase file commits cleanly as application/octet-stream
+    const updatedCsv = Buffer.from("name,reference\nZeus Greene,RPCUS-ZEUGREE-A1B2C3D4-V2\n");
+    const v2 = await (await prepare(owner, { ...documentUpload, versionOf: committed.publicId }, "phase-ledger-v2.csv", updatedCsv))();
+    expect(v2.extension).toBe("csv");
+    expect(v2.contentType).toBe("application/octet-stream");
+    expect(v2.version).toBe(2);
+
+    // Same custom file is refused for prerecorded_audio and recording intents
+    const prerecordedPlan = await files.beginUpload(owner, orderPublicId, { ...upload, stageKey, intent: "prerecorded_audio" });
+    expect(prerecordedPlan.rules.customExtensions).toEqual([]);
+    await expect(files.stageUpload("phase-ledger.csv", Readable.from([safeCsv]), prerecordedPlan.rules))
+      .rejects.toMatchObject({ reasonCode: "FILE_TYPE_DISABLED" });
+    // Even if staged under document rules, commitUpload refuses mismatched prerecorded_audio intent
+    const docPlan = await files.beginUpload(owner, orderPublicId, documentUpload);
+    const stagedCsv = await files.stageUpload("phase-ledger.csv", Readable.from([safeCsv]), docPlan.rules);
+    try {
+      await expect(files.commitUpload(owner, prerecordedPlan, stagedCsv))
+        .rejects.toMatchObject({ reasonCode: "UPLOAD_PHASE_FILE_TYPE" });
+      const recPlan = await files.beginUpload(owner, orderPublicId, { ...upload, stageKey, intent: "recording" });
+      await expect(files.commitUpload(owner, recPlan, stagedCsv))
+        .rejects.toMatchObject({ reasonCode: "UPLOAD_RECORDING_TYPE" });
+    } finally {
+      await files.cleanUpload(stagedCsv);
+    }
+
+    // Disabled custom extension is refused on phase document upload
+    await expect(files.stageUpload("unknown.xyz", Readable.from([safeCsv]), docPlan.rules))
+      .rejects.toMatchObject({ reasonCode: "FILE_TYPE_DISABLED" });
+  });
+
   it("pages customer-visible phase uploads newest first, excluding team deliverables and previous versions", async () => {
     setPhase({});
     const oldest = await (await prepare(owner, documentUpload, "oldest.pdf"))();
@@ -1550,18 +1592,87 @@ describe("increment 21 customer version (R20-R23)", () => {
     await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "dwg"] });
     const afterAdd = h.audit.named("file.rules.changed");
     expect(afterAdd[afterAdd.length - 1]?.attributes).toMatchObject({
-      custom_extensions_added: "csv,dwg",
-      custom_extensions_removed: "none",
+      custom_extensions_added_count: 2,
+      custom_extensions_removed_count: 0,
       custom_extensions_count: 2,
+    });
+    const addDetails = h.audit.named("file.rules.custom_extensions.changed");
+    expect(addDetails[addDetails.length - 1]?.attributes).toMatchObject({
+      change: "added",
+      values: "csv,dwg",
+      part: 1,
+      parts: 1,
     });
 
-    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "xlsx"] });
-    const afterSwap = h.audit.named("file.rules.changed");
-    expect(afterSwap[afterSwap.length - 1]?.attributes).toMatchObject({
-      custom_extensions_added: "xlsx",
-      custom_extensions_removed: "dwg",
+    // Saving unchanged custom extensions emits zero detail events
+    const detailCountBeforeNoop = h.audit.named("file.rules.custom_extensions.changed").length;
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "dwg"] });
+    expect(h.audit.named("file.rules.custom_extensions.changed")).toHaveLength(detailCountBeforeNoop);
+
+    // Literal "none" custom extension is recorded unambiguously
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "none"] });
+    const swapSummary = h.audit.named("file.rules.changed").at(-1)!;
+    expect(swapSummary.attributes).toMatchObject({
+      custom_extensions_added_count: 1,
+      custom_extensions_removed_count: 1,
       custom_extensions_count: 2,
     });
+    const swapDetails = h.audit.named("file.rules.custom_extensions.changed").filter((e) => e.correlationId === swapSummary.correlationId);
+    expect(swapDetails.map((e) => e.attributes)).toEqual([
+      { change: "added", values: "none", part: 1, parts: 1 },
+      { change: "removed", values: "dwg", part: 1, parts: 1 },
+    ]);
+
+    // P2: Test 200 sixteen-character extensions added and then all 200 removed through the REAL buildEnvelope sanitiser
+    const twoHundred16Char = Array.from({ length: 200 }, (_, i) => `x${String(i).padStart(15, "0")}`);
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: [] });
+    const before200 = h.audit.events.length;
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: twoHundred16Char });
+    const addBatchEvents = h.audit.events.slice(before200);
+    const beforeRemove200 = h.audit.events.length;
+    await files.setTypeRules(admin, { ...overview.rules, customExtensions: [] });
+    const removeBatchEvents = h.audit.events.slice(beforeRemove200);
+
+    const sanitiseBatch = (rawEvents: typeof addBatchEvents) => rawEvents.map((ev, idx) => {
+      const env = buildEnvelope(ev, {
+        config: { serviceName: "portal", installationId: "inst-test", releaseRef: "test", deploymentProfile: "local" },
+        crypto: h.deps.crypto,
+        request: undefined,
+        eventId: `01JTEST${String(idx).padStart(19, "0")}`,
+        observedAt: h.clock.now(),
+        durability: "durable",
+      });
+      // Zero attributes dropped by the real sanitiser
+      expect(Object.keys(env.attributes ?? {}).length).toBe(Object.keys(ev.attributes ?? {}).length);
+      return env;
+    });
+
+    const addEnvelopes = sanitiseBatch(addBatchEvents);
+    const addSummary = addEnvelopes.find((e) => e.event_name === "file.rules.changed")!;
+    expect(addSummary.attributes).toEqual({
+      custom_extensions_added_count: 200,
+      custom_extensions_removed_count: 0,
+      custom_extensions_count: 200,
+    });
+    const addDetailEnvelopes = addEnvelopes.filter((e) => e.event_name === "file.rules.custom_extensions.changed");
+    expect(addDetailEnvelopes.length).toBeGreaterThan(1);
+    expect(addDetailEnvelopes.every((e) => e.correlation_id === addSummary.correlation_id)).toBe(true);
+    expect(addDetailEnvelopes.every((e) => String(e.attributes?.values).length <= 128)).toBe(true);
+    const recoveredAdded = addDetailEnvelopes.flatMap((e) => String(e.attributes?.values).split(","));
+    expect(recoveredAdded).toEqual(twoHundred16Char);
+
+    const removeEnvelopes = sanitiseBatch(removeBatchEvents);
+    const removeSummary = removeEnvelopes.find((e) => e.event_name === "file.rules.changed")!;
+    expect(removeSummary.attributes).toEqual({
+      custom_extensions_added_count: 0,
+      custom_extensions_removed_count: 200,
+      custom_extensions_count: 0,
+    });
+    const removeDetailEnvelopes = removeEnvelopes.filter((e) => e.event_name === "file.rules.custom_extensions.changed");
+    expect(removeDetailEnvelopes.every((e) => e.correlation_id === removeSummary.correlation_id)).toBe(true);
+    expect(removeDetailEnvelopes.every((e) => String(e.attributes?.values).length <= 128)).toBe(true);
+    const recoveredRemoved = removeDetailEnvelopes.flatMap((e) => String(e.attributes?.values).split(","));
+    expect(recoveredRemoved).toEqual(twoHundred16Char);
 
     // Restore ["csv", "dwg"] for the upload assertions below
     await files.setTypeRules(admin, { ...overview.rules, customExtensions: ["csv", "dwg"] });
