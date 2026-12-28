@@ -112,6 +112,31 @@ export interface TrashMoveOutput {
   cascadedOrders: number;
 }
 
+export interface TrashMoveManyInput {
+  kind: "order";
+  publicIds: string[];
+  reason?: string | null;
+  idempotencyKey: string;
+}
+
+export interface TrashMoveManyItemResult {
+  kind: "order";
+  publicId: string;
+  ok: boolean;
+  batchId?: string;
+  cascadedOrders?: number;
+  reasonCode?: string | null;
+  safeMessage?: string | null;
+}
+
+export interface TrashMoveManyOutput {
+  correlationId: string;
+  moved: number;
+  refused: number;
+  dueAt: Date | null;
+  results: TrashMoveManyItemResult[];
+}
+
 export interface TrashRestoreInput {
   items: TrashMutationItemRef[];
   idempotencyKey: string;
@@ -220,6 +245,7 @@ export interface TrashService extends ModuleLifecycle, TrashRegistry {
   movedByOptions(principal: SessionPrincipal): Promise<TrashPerson[]>;
   summarize(principal: SessionPrincipal, input: TrashItemRef): Promise<TrashSummary>;
   moveToTrash(principal: SessionPrincipal, input: TrashMoveInput): Promise<TrashMoveOutput>;
+  moveManyToTrash(principal: SessionPrincipal, input: TrashMoveManyInput): Promise<TrashMoveManyOutput>;
   restore(principal: SessionPrincipal, input: TrashRestoreInput): Promise<TrashRestoreOutput>;
   purge(principal: SessionPrincipal, input: TrashPurgeInput): Promise<TrashPurgeOutput>;
   finishLeavingExternalCopies(

@@ -913,11 +913,172 @@ describe("console", () => {
     const staffView = renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
     await screen.findAllByRole("link", { name: "RP-2026-000001" });
     expect(screen.queryByRole("button", { name: /Move to trash/ })).not.toBeInTheDocument();
+    expect(screen.queryByTestId("orders-open-trash")).not.toBeInTheDocument();
     staffView.unmount();
     session.role = "admin";
+    handlers.set("trash.counts", () => ({ orders: 3, customers: 1, dueWithin7d: 0 }));
     const { container } = renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
     expect((await screen.findAllByRole("button", { name: "Move to trash: RP-2026-000001" })).length).toBeGreaterThan(0);
+    const trashLink = await screen.findByTestId("orders-open-trash");
+    expect(trashLink).toHaveAttribute("href", "/admin/trash");
+    expect(trashLink).toHaveTextContent(/Trash/);
+    expect(trashLink).toHaveTextContent(/4/);
     await expectNoAxeViolations(container);
+  });
+
+  it("28.2 bulk move to trash: selects orders, shows server retention days & consequences, reports cascaded packets & skips, passes axe, and links to Trash", async () => {
+    session.role = "admin";
+    const secondId = "01JTESTORDER00000000000002";
+    const secondItem = { ...listItem, publicId: secondId, reference: "RP-2026-000002", projectName: "Glacier", ownerName: "Synthetic Customer" };
+    let items = [{ ...listItem, ownerName: "Synthetic Customer" }, secondItem];
+    handlers.set("orders.admin.list", () => ({ items, nextCursor: null }));
+    handlers.set("trash.counts", () => ({ orders: 2, customers: 0, dueWithin7d: 0 }));
+    handlers.set("trash.settings.get", () => ({
+      autoPurgeEnabled: true,
+      orderDays: 45,
+      customerDays: 90,
+      version: 1,
+      lastCleanup: null,
+    }));
+    handlers.set("trash.moveManyToTrash", () => {
+      items = [secondItem];
+      return {
+        correlationId: "01JTESTCORR000000000000001",
+        moved: 1,
+        refused: 1,
+        dueAt: "2027-02-11T00:00:00.000Z",
+        results: [
+          { kind: "order", publicId: ORDER_ID, ok: true, batchId: "01JTESTBATCH00000000000001", cascadedOrders: 2 },
+          { kind: "order", publicId: secondId, ok: false, reasonCode: "ORDER_ON_LEGAL_HOLD", safeMessage: "Release the legal hold first." },
+        ],
+      };
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
+    await screen.findAllByRole("link", { name: "RP-2026-000001" });
+
+    const cb1 = screen.getAllByRole("checkbox", { name: "Select RP-2026-000001" })[0]!;
+    const cb2 = screen.getAllByRole("checkbox", { name: "Select RP-2026-000002" })[0]!;
+    await user.click(cb1);
+    await user.click(cb2);
+
+    const bulkBtn = await screen.findByTestId("orders-bulk-move-to-trash");
+    expect(bulkBtn).toHaveTextContent("Move selected to trash (2)");
+    await user.click(bulkBtn);
+
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText(/45 days/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/customers no longer see these orders and unpaid invoices cannot be paid/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/legal hold/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/audit log records only whether a reason was given/i)).toBeInTheDocument();
+    await expectNoAxeViolations(dialog);
+
+    await user.click(within(dialog).getByRole("button", { name: "Move 2 orders to trash" }));
+
+    await waitFor(() =>
+      expect(calls.find((c) => c.path === "trash.moveManyToTrash")?.input).toMatchObject({
+        kind: "order",
+        publicIds: [ORDER_ID, secondId],
+      }),
+    );
+    const outcome = await screen.findByTestId("bulk-trash-outcome");
+    expect(outcome).toHaveTextContent("Moved 1 order to the trash, plus 2 added packets moved with it; 1 skipped");
+    expect(outcome).toHaveTextContent("RP-2026-000002: Release the legal hold first.");
+    expect(within(outcome).getByRole("link", { name: "Open Trash centre" })).toHaveAttribute("href", "/admin/trash");
+    await expectNoAxeViolations(container);
+  });
+
+  it("28.2 bulk move abort path: renews idempotency key, refreshes orders & trash counts, and warns of possible partial move", async () => {
+    session.role = "admin";
+    const secondId = "01JTESTORDER00000000000002";
+    const secondItem = { ...listItem, publicId: secondId, reference: "RP-2026-000002", projectName: "Glacier", ownerName: "Synthetic Customer" };
+    let items = [{ ...listItem, ownerName: "Synthetic Customer" }, secondItem];
+    let listFetches = 0;
+    let countFetches = 0;
+    let attempt = 0;
+    handlers.set("orders.admin.list", () => {
+      listFetches += 1;
+      return { items, nextCursor: null };
+    });
+    handlers.set("trash.counts", () => {
+      countFetches += 1;
+      return { orders: attempt > 0 ? 1 : 0, customers: 0, dueWithin7d: 0 };
+    });
+    handlers.set("trash.settings.get", () => ({
+      autoPurgeEnabled: false,
+      orderDays: 30,
+      customerDays: 90,
+      version: 1,
+      lastCleanup: null,
+    }));
+    handlers.set("trash.moveManyToTrash", () => {
+      attempt += 1;
+      if (attempt === 1) {
+        // Simulate partial move before aborting on the second item.
+        items = [secondItem];
+        throw new Error("Trash service is temporarily unavailable.");
+      }
+      items = [];
+      return {
+        correlationId: "01JTESTCORR000000000000002",
+        moved: 1,
+        refused: 0,
+        dueAt: null,
+        results: [{ kind: "order", publicId: secondId, ok: true, batchId: "01JTESTBATCH00000000000002", cascadedOrders: 0 }],
+      };
+    });
+
+    const user = userEvent.setup();
+    renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
+    await screen.findAllByRole("link", { name: "RP-2026-000001" });
+
+    await user.click(screen.getAllByRole("checkbox", { name: "Select RP-2026-000001" })[0]!);
+    await user.click(screen.getAllByRole("checkbox", { name: "Select RP-2026-000002" })[0]!);
+    await user.click(await screen.findByTestId("orders-bulk-move-to-trash"));
+
+    const dialog = await screen.findByRole("alertdialog");
+    const listBefore = listFetches;
+    const countBefore = countFetches;
+    await user.click(within(dialog).getByRole("button", { name: "Move 2 orders to trash" }));
+
+    expect(
+      await within(dialog).findByText(/Some of the selected orders may already have been moved to the trash; the orders list has been refreshed/i),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(listFetches).toBeGreaterThan(listBefore));
+    await waitFor(() => expect(countFetches).toBeGreaterThan(countBefore));
+
+    // Retrying after the refreshed list must use a fresh idempotencyKey.
+    await user.click(within(dialog).getByRole("button", { name: /Move .* to trash/ }));
+    await waitFor(() => expect(calls.filter((c) => c.path === "trash.moveManyToTrash")).toHaveLength(2));
+    const [firstCall, secondCall] = calls.filter((c) => c.path === "trash.moveManyToTrash");
+    const firstKey = (firstCall?.input as { idempotencyKey?: string })?.idempotencyKey;
+    const secondKey = (secondCall?.input as { idempotencyKey?: string })?.idempotencyKey;
+    expect(firstKey).toBeTruthy();
+    expect(secondKey).toBeTruthy();
+    expect(secondKey).not.toBe(firstKey);
+  });
+
+  it("28.2 selection cap: announces when more than 100 loaded orders are selected", async () => {
+    session.role = "admin";
+    const many = Array.from({ length: 101 }, (_, idx) => ({
+      ...listItem,
+      publicId: `01JTESTORDER0000000000${String(idx).padStart(4, "0")}`,
+      reference: `RP-2026-${String(idx + 1).padStart(6, "0")}`,
+      ownerName: "Synthetic Customer",
+    }));
+    handlers.set("orders.admin.list", () => ({ items: many, nextCursor: null }));
+    handlers.set("trash.counts", () => ({ orders: 0, customers: 0, dueWithin7d: 0 }));
+
+    const user = userEvent.setup();
+    renderUi(<AdminOrdersPage />, { path: "/admin/orders" });
+    await screen.findAllByRole("link", { name: "RP-2026-000001" });
+
+    const selectAll = screen.getAllByRole("checkbox", { name: /Select all/i })[0]!;
+    await user.click(selectAll);
+
+    expect(await screen.findByTestId("orders-bulk-move-to-trash")).toHaveTextContent("Move selected to trash (100)");
+    expect(screen.getByText(/Selection is limited to 100 orders at a time; only the first 100 were kept/i)).toBeInTheDocument();
   });
 
   it("09 D2.7 focus: Cancel returns focus to the row action; a successful row move focuses the results region", async () => {

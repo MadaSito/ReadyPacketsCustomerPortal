@@ -1705,9 +1705,11 @@ You can filter by text, date range, who moved it, and items due within a number 
 
 ### Moving to trash and restoring
 
-- **Orders.** Use **Move to trash** on the order page or the order list row.
+- **Orders.** Use **Move to trash** on the order page or the order list row, or (increment 28.2) tick checkboxes on `/admin/orders` (up to 100 loaded rows) and choose **Move selected to trash** to move several orders in one confirmed batch.
   - Moving the first order of a project also moves the packets added to it later (increment 08), in the same batch.
   - An addition can be moved and restored on its own, but it cannot be restored while the first order is in the trash.
+  - In a bulk move, orders on legal hold or already in the trash are skipped per item without stopping the rest, and the result banner lists every skipped order with its reason and a direct link to the Trash centre.
+  - Administrators with `trash.read` also see a **Trash** button (with the live item count) in the `/admin/orders` header alongside the Operations sidebar link.
 - **Customers.** Use **Move to trash** on the customer's page. Only customer accounts can be moved; staff and administrator accounts cannot. The button is disabled, with the visible reason "Suspend this account first", until the account is **suspended**.
   - Moving a customer revokes all of their sessions and pending links, and moves **all of their orders** in the same batch.
   - Their e-mail address stays reserved while the account is in the trash.
@@ -1717,7 +1719,7 @@ You can filter by text, date range, who moved it, and items due within a number 
 - **While an item is in the trash,** it disappears from every list, search, picker, count, report, dashboard, customer export, notification, reminder, automation and e-mail, and from the public API (404).
   - A direct link shows the ordinary "not found" page, exactly as if the item never existed.
   - The order's unpaid invoices are hidden from the customer and cannot be paid. Paid invoices and receipts stay available.
-- **Restore** brings back the item and everything moved with it in the same batch.
+- **Restore** brings back the item and everything moved with it in the same batch. On `/admin/trash`, you can restore a single row with **Restore** or tick up to 100 rows on the current page and choose **Restore selected** to restore several orders (or customer accounts) in one confirmed batch.
   - A customer comes back **suspended**. Reactivate the account separately.
   - An order whose customer is in the trash cannot be restored alone: "Restore the customer account first".
   - If something has changed in the meantime, the restore is refused with a plain explanation and nothing is half-restored. For example, the project may now have the same packet in another live order.

@@ -33,6 +33,10 @@ export function trashAccessProbes(fixture: TrashProbeFixture): Record<string, Tr
     "trash.movedByOptions": query(() => undefined),
     "trash.summarize": query(() => target),
     "trash.moveToTrash": mutation(() => ({ kind: target.kind, publicId: livePublicId, idempotencyKey: key("move") })),
+    "trash.moveManyToTrash": mutation(
+      () => ({ kind: "order", publicIds: [livePublicId], idempotencyKey: key("move-many") }),
+      () => [{ kind: "order", publicIds: [livePublicId, secondTarget.publicId], idempotencyKey: key("move-many-bulk") }],
+    ),
     "trash.restore": mutation(
       () => ({ items: [target], idempotencyKey: key("restore") }),
       () => [{ items: [target, secondTarget], idempotencyKey: key("restore-bulk") }],
