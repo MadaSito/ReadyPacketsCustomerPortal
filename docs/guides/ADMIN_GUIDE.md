@@ -2497,8 +2497,18 @@ See also the [security notes](../security/THREAT_MODEL.md#10c-increment-17--e-ma
 
 **Available** — `/admin/files`.
 
-- **Upload rules**: maximum size per file, maximum request size, files per upload and trash retention in days. Rules
-  can only narrow the built-in format allowlist; they cannot allow arbitrary types. Changes require step-up.
+- **Upload rules**: maximum size per file, maximum request size, files per upload, trash retention in days, built-in
+  format checkboxes, and **Custom document extensions** (increment 28.4; up to 200 lowercase alphanumeric extensions,
+  1–16 characters). Built-in formats keep strict magic-byte inspection; custom extensions are stored as opaque
+  `application/octet-stream` downloads only (never rendered inline or opened in the in-portal Word editor). The portal
+  checks the start of each custom-extension file and refuses files that begin as a program, script, web page, SVG, or
+  XML; this is not a virus scan, and OLE/ZIP containers and archive contents are not inspected. Executables, scripts,
+  active web markup, disk images, and macro-enabled Office extensions are always blocked by server policy and cannot be
+  added (shown read-only under **Always blocked extensions**); enabling archive extensions (such as `zip` or `7z`) shows
+  a warning that archives are stored uninspected. Workflow document tasks with no type restriction offer and accept
+  enabled custom extensions, while tasks restricted to named formats only accept those named formats. Changes require
+  step-up, record added and removed custom extensions in the durable audit log, and appear live in customer and staff
+  upload panels and order wizard upload steps.
 - **Recorded storage usage**: counts for stored versions and files in trash (not disk capacity).
 - **Antivirus scanning**: the production build has **no scanner configured** (`files.antivirus` health component).
   The page says so.

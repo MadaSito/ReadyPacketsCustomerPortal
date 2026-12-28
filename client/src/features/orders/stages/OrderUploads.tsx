@@ -70,7 +70,12 @@ export function useOrderFiles(orderId: string, enabled = true) {
   const query = useInfiniteQuery({
     ...trpc.files.list.infiniteQueryOptions(
       { orderId, limit: ORDER_UPLOAD_PAGE_SIZE },
-      { getNextPageParam: (page: { nextCursor: string | null }) => page.nextCursor, retry: false },
+      {
+        getNextPageParam: (page: { nextCursor: string | null }) => page.nextCursor,
+        retry: false,
+        refetchOnMount: "always",
+        refetchOnWindowFocus: true,
+      },
     ),
     enabled,
   });

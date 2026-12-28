@@ -105,6 +105,27 @@ const fileRefusals = new Map([
   ["ACCOUNT_STEP_PENDING", "Finish the pending security step on your account before uploading files."],
 ]);
 
+export const POLICY_REFUSAL_CODES = new Set([
+  "FILE_TYPE_DISABLED",
+  "INVALID_FILE_SIZE",
+  "FILE_TOO_LARGE",
+  "PHASE_FILE_SIZE_LIMIT",
+  "DOCUMENT_TOO_LARGE",
+  "FILE_TYPE_MISMATCH",
+  "UPLOAD_SLOT_FULL",
+  "UPLOAD_SLOT_FILE_TYPE",
+  "UPLOAD_SLOT_UNAVAILABLE",
+  "UPLOAD_PHASE_FILE_TYPE",
+  "PHASE_FILE_COUNT_LIMIT",
+  "PHASE_CAPACITY_REACHED",
+  "AUDIO_DURATION_EXCEEDED",
+  "PHASE_AUDIO_DURATION_LIMIT",
+  "FILE_POLICY_CHANGED",
+  "RECORDING_DISABLED",
+  "UPLOAD_REQUEST_TOO_LARGE",
+  "TOO_MANY_FILES",
+]);
+
 export function describeFileRefusal(reason?: string): string {
   if (reason) {
     const mapped = fileRefusals.get(reason) ?? uploadRefusals.get(reason);
@@ -201,6 +222,8 @@ export interface FileUploadPanelProps {
   disabled?: boolean;
   onPendingChange?: (count: number) => void;
   onUploaded?: (files: UploadedFileSummary[]) => void;
+  /** Called when the server refuses an upload due to a policy/limit change so the caller can immediately refetch live limits. */
+  onPolicyRefused?: () => void | Promise<void>;
   onChanged: () => void | Promise<void>;
 }
 
@@ -266,7 +289,7 @@ type PostUploadFocusTarget =
   | { kind: "staffConfirm" };
 
 export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, phase, maxSeconds,
-  disabled = false, launchRecording = false, onPendingChange, onUploaded, onChanged }: FileUploadPanelProps) {
+  disabled = false, launchRecording = false, onPendingChange, onUploaded, onPolicyRefused, onChanged }: FileUploadPanelProps) {
   const [currentLocationPath, navigate] = useLocation();
   const hintId = useId();
   const staffCalloutId = `${hintId}-not-uploaded`;
@@ -301,10 +324,14 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
   const [showRecorder, setShowRecorder] = useState(false);
   const [showCapture, setShowCapture] = useState(false);
   const maxFiles = replace ? 1 : Math.min(policy.maxFiles, slot?.maxCount ?? policy.maxFiles);
-  const extensions = slot ? policy.extensions.filter((extension) => {
-    if (slot.allowedTypes.length && !slot.allowedTypes.includes(extension)) return false;
-    return (slot.kind === "audio" ? (audioFileExtensions as readonly string[]) : ["pdf", "png", "jpg", "docx"]).includes(extension);
-  }) : policy.extensions;
+  const slotKindExtensions = slot
+    ? (slot.kind === "audio"
+        ? (policy.audioExtensions ?? policy.extensions.filter((ext) => (audioFileExtensions as readonly string[]).includes(ext)))
+        : (policy.documentExtensions ?? policy.extensions.filter((ext) => !(audioFileExtensions as readonly string[]).includes(ext))))
+    : policy.extensions;
+  const extensions = slot
+    ? slotKindExtensions.filter((extension) => !slot.allowedTypes.length || slot.allowedTypes.includes(extension))
+    : slotKindExtensions;
   const canPick = phase?.intent !== "recording" && slot?.acceptsUpload !== false && slot?.capture !== "record";
   const canRecord = (!phase?.intent || phase.intent === "recording") && audio?.enabled && slot?.acceptsUpload !== false && slot?.capture !== "upload" &&
     slot?.kind !== "document" && audioFileExtensions.some((extension) => extensions.includes(extension));
@@ -486,6 +513,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
     const canIncludeTranscript = Boolean(singleFile) && (slot?.kind === "audio" || isRec || isAudioFileCandidate(singleFile));
     if (canIncludeTranscript && transcript.trim()) payload.append("transcript", transcript.trim());
     const completedFiles: UploadedFileSummary[] = [];
+    let policyRefused = false;
     try {
       const response = await sessionFetch(apiUrl(`/api/files/upload/${encodeURIComponent(orderId)}?${query.toString()}`), {
         method: "POST", body: payload, cache: "no-store",
@@ -499,6 +527,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
           setAgreement({ ...pending, indices });
           return;
         }
+        if (reason && POLICY_REFUSAL_CODES.has(reason)) policyRefused = true;
         const refusalText = reason ? (uploadRefusals.get(reason) ?? fileRefusals.get(reason)) : undefined;
         if ([401, 403, 404, 409, 413, 429].includes(response.status) || uploadRefusals.has(reason) && reason !== "AUDIT_WRITE_FAILED") {
           const reasonMessage = refusalText ?? UNKNOWN_FILE_REFUSAL;
@@ -515,6 +544,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
         update(indices.map((index, position) => {
           const result = outcomes.find((item) => item.index === position);
           if (pending && result?.agreement?.policyPublicId === pending.policyPublicId && result.agreement.signatureMode === pending.signatureMode) retryIndices.push(index);
+          if (result?.outcome === "refused" && result.reason && POLICY_REFUSAL_CODES.has(result.reason)) policyRefused = true;
           if (result?.outcome === "completed") {
             completedFiles.push({
               publicId: result.record?.publicId,
@@ -533,6 +563,7 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
       setActiveUpload([]);
       if (completedFiles.length && !staff) setTranscript("");
       if (completedFiles.length) onUploaded?.(completedFiles);
+      if (policyRefused && onPolicyRefused) void Promise.resolve(onPolicyRefused()).catch(() => {});
       void Promise.resolve(onChanged()).catch(() => {});
     }
   }
@@ -659,6 +690,32 @@ export function FileUploadPanel({ orderId, staff, policy, replace, slot, audio, 
       {preUploadAudio ? <Field label="Audio transcript (optional)" hint="Plain text, up to 4,000 characters. The transcript has the same access rules as the recording.">
         <Textarea ref={transcriptInput} value={transcript} disabled={running || disabled} maxLength={4000} onChange={(event) => setTranscript(event.target.value)} rows={3} />
       </Field> : null}
+      {extensions.length ? (
+        <dl
+          data-upload-limits="live"
+          aria-label="Current upload limits"
+          className="flex min-w-0 flex-wrap gap-x-4 gap-y-1 rounded-[var(--radius-control)] border border-line bg-surface-subtle px-3 py-2 text-xs text-body break-words [overflow-wrap:anywhere]"
+        >
+          <div className="flex min-w-0 flex-wrap gap-1">
+            <dt className="font-medium text-ink">Formats:</dt>
+            <dd className="min-w-0 break-words">{extensions.map((ext) => ext.toUpperCase()).join(", ")}</dd>
+          </div>
+          <div className="flex min-w-0 flex-wrap gap-1">
+            <dt className="font-medium text-ink">Max size:</dt>
+            <dd>{formatBytes(policy.maxFileBytes)} per file</dd>
+          </div>
+          <div className="flex min-w-0 flex-wrap gap-1">
+            <dt className="font-medium text-ink">Files per upload:</dt>
+            <dd>{maxFiles === 1 ? "1 file per upload" : `Up to ${maxFiles} files per upload`}</dd>
+          </div>
+          {maxSeconds && (slot?.kind === "audio" || phase?.intent === "recording" || phase?.intent === "prerecorded_audio" || canRecord) ? (
+            <div className="flex min-w-0 flex-wrap gap-1">
+              <dt className="font-medium text-ink">Audio length:</dt>
+              <dd>Up to {Math.max(1, Math.ceil(maxSeconds / 60))} min</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
       {canPick && extensions.length ? <div ref={dropzoneWrapRef} className="min-w-0"><FileDropzone onFiles={choose} accept={accept} multiple={maxFiles !== 1} maxSize={policy.maxFileBytes}
         busy={running} disabled={disabled} announceSelection={false} label={replace ? "Choose replacement file" : "Choose files"}
         hint={dropzoneHint} /></div> :

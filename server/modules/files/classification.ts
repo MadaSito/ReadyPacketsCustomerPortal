@@ -2,12 +2,60 @@ import { fileTypeFromBuffer } from "file-type";
 import { validation } from "../../core/errors.js";
 
 export type FileReader = (offset: number, length: number) => Promise<Buffer>;
-export type FileClassification = { extension: string; mime: string; requiresReencode?: true };
+export type FileClassification = { extension: string; mime: string; requiresReencode?: true; opaqueDocument?: true };
 export const audioExtensions = ["wav", "webm", "mp4", "m4a", "ogg", "mp3", "aac", "caf"] as const;
 export const documentExtensions = ["pdf", "png", "jpg", "docx"] as const;
 export const allowedExtensions = [...documentExtensions, ...audioExtensions] as const;
 export const docxMime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
 export type FileExtension = (typeof allowedExtensions)[number];
+export const MAX_CUSTOM_EXTENSIONS = 200;
+export const CUSTOM_EXTENSION_PATTERN = /^[a-z0-9]{1,16}$/;
+
+/**
+ * Non-removable server-side deny list for custom opaque document extensions.
+ * Executables, scripts, active web markup, disk images, and macro-enabled office
+ * formats can never be enabled as custom extensions.
+ */
+export const DENIED_CUSTOM_EXTENSIONS: ReadonlySet<string> = new Set([
+  // Windows executables, libraries, installers, shortcuts, and launchers
+  "exe", "dll", "com", "bat", "cmd", "msi", "msp", "mst", "msix", "msixbundle",
+  "appx", "appxbundle", "appinstaller", "msu", "cab", "scr", "pif", "cpl", "ocx",
+  "sys", "drv", "efi", "lnk", "url", "website", "inf", "reg", "msc", "scf", "sct",
+  "hta", "application", "gadget", "diagcab", "rdp", "xbap", "shb", "shs", "prg",
+  // Scripts, shells, and bytecode/runtime packages
+  "js", "mjs", "cjs", "jsx", "ts", "tsx", "jse", "vb", "vbs", "vbe", "ws", "wsf", "wsh", "wsc",
+  "ps1", "ps1xml", "ps2", "ps2xml", "psc1", "psc2", "psd1", "psm1",
+  "sh", "bash", "zsh", "ksh", "csh", "fish",
+  "py", "pyc", "pyo", "pyw", "rb", "pl", "pm", "php", "phtml", "phar",
+  "asp", "aspx", "ashx", "asmx", "jsp", "jspx", "cgi", "lua", "awk", "tcl", "groovy",
+  "jar", "war", "ear", "jnlp", "class", "vsix", "crx", "xpi",
+  // macOS, Linux, mobile executables, installers, and disk images
+  "app", "dmg", "pkg", "mpkg", "command", "action", "workflow", "applescript", "osascript", "scpt",
+  "plist", "dylib", "so", "ko", "kext", "elf", "bin", "run", "out", "deb", "rpm", "apk", "ipa",
+  "appimage", "flatpak", "snap", "desktop", "service", "inetloc", "webloc",
+  "iso", "img", "vhd", "vhdx", "vmdk", "ova", "ovf",
+  // Active web markup, stylesheets, and XML/SVG formats
+  "html", "htm", "xhtml", "xht", "mhtml", "mht", "shtml", "svg", "svgz",
+  "xml", "xsl", "xslt", "xsd", "dtd", "swf", "wasm", "css", "htc", "manifest", "appcache",
+  // Macro-enabled and active office/database/help formats
+  "docm", "dotm", "xlsm", "xltm", "xlam", "xlsb", "xll", "xla", "pptm", "potm", "ppam", "ppsm", "sldm",
+  "ade", "adp", "mde", "accde", "accda", "iqy", "slk", "chm", "hlp", "one", "onetoc2", "onepkg",
+]);
+
+/** Archive extensions allowed as opaque documents with an explicit admin warning. */
+export const ARCHIVE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "zip", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "7z", "rar",
+  "zst", "lz4", "lzma", "arj", "lzh", "cpio",
+]);
+
+export function isBuiltInExtension(ext: string): boolean {
+  const normalized = ext.toLowerCase();
+  return normalized === "jpeg" || (allowedExtensions as readonly string[]).includes(normalized);
+}
+
+export function isDeniedCustomExtension(ext: string): boolean {
+  return DENIED_CUSTOM_EXTENSIONS.has(ext.toLowerCase());
+}
 
 const signature = (input: Buffer, offset: number, text: string) =>
   input.subarray(offset, offset + text.length).equals(Buffer.from(text, "latin1"));
@@ -488,4 +536,75 @@ export function acceptsDeclaredType(actual: FileClassification, mime: string): b
   if (actual.extension === "m4a") return mime === "audio/x-m4a";
   if (actual.extension === "ogg") return mime === "application/ogg";
   return false;
+}
+
+const MACHO_MAGICS = new Set([
+  0xfeedface, 0xcefaedfe, 0xfeedfacf, 0xcffaedfe,
+  0xcafebabe, 0xbebafeca, 0xcafebabf, 0xbfbafeca,
+]);
+
+const LEADING_ACTIVE_MARKUP =
+  /^<(?:!\s*doctype\s+html\b|html\b|head\b|body\b|svg\b|\?\s*xml\b|\?\s*php\b|!\s*entity\b|!\s*element\b|script\b|iframe\b|object\b|embed\b|applet\b|meta\b|link\b|style\b|form\b|frameset\b)/iu;
+
+/**
+ * Inspects the start of a custom-extension opaque document for executable
+ * headers (PE/MZ, ELF, Mach-O/fat/class, WASM, shebang) and leading active
+ * markup openers (HTML, SVG, XML, PHP) after optional BOM/whitespace.
+ */
+export function hasDangerousOpaqueContent(head: Buffer): boolean {
+  if (head.length >= 2 && head[0] === 0x4d && head[1] === 0x5a) return true; // PE / MZ
+  if (head.length >= 4 && signature(head, 0, "\x7fELF")) return true; // ELF
+  if (head.length >= 4 && MACHO_MAGICS.has(head.readUInt32BE(0))) return true; // Mach-O / fat / class
+  if (head.length >= 4 && signature(head, 0, "\x00asm")) return true; // WebAssembly
+
+  // Strip optional UTF-8 BOM for shebang / text checks.
+  const withoutUtf8Bom = head.length >= 3 && head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf
+    ? head.subarray(3)
+    : head;
+  if (withoutUtf8Bom.length >= 2 && withoutUtf8Bom[0] === 0x23 && withoutUtf8Bom[1] === 0x21) return true; // #! shebang
+
+  // Decode UTF-16LE / UTF-16BE when BOM is present; otherwise decode as latin1.
+  let text: string;
+  if (head.length >= 2 && head[0] === 0xff && head[1] === 0xfe) {
+    text = head.subarray(2).toString("utf16le");
+  } else if (head.length >= 2 && head[0] === 0xfe && head[1] === 0xff) {
+    const swapped = Buffer.from(head.subarray(2));
+    for (let i = 0; i + 1 < swapped.length; i += 2) {
+      const hi = swapped[i]!;
+      swapped[i] = swapped[i + 1]!;
+      swapped[i + 1] = hi;
+    }
+    text = swapped.toString("utf16le");
+  } else {
+    text = withoutUtf8Bom.toString("latin1");
+  }
+
+  const trimmed = text.replace(/^[\t\n\r \0]+/u, "");
+  if (trimmed.startsWith("#!")) return true;
+  if (LEADING_ACTIVE_MARKUP.test(trimmed)) return true;
+  return false;
+}
+
+/**
+ * Classifies an administrator-approved custom document extension as an opaque
+ * `application/octet-stream` document after running executable and active-content checks.
+ */
+export async function classifyOpaqueDocument(
+  reader: FileReader,
+  size: number,
+  extension: string,
+): Promise<FileClassification | null> {
+  if (!Number.isSafeInteger(size) || size < 1 || size > 512 * 1024 * 1024) return null;
+  if (!CUSTOM_EXTENSION_PATTERN.test(extension) || isBuiltInExtension(extension) || isDeniedCustomExtension(extension)) {
+    return null;
+  }
+  const readLength = Math.min(size, 65_536);
+  try {
+    const head = await reader(0, readLength);
+    if (head.length !== readLength) return null;
+    if (hasDangerousOpaqueContent(head)) return null;
+    return { extension, mime: "application/octet-stream", opaqueDocument: true };
+  } catch {
+    return null;
+  }
 }

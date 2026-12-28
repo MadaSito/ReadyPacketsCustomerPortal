@@ -45,7 +45,10 @@ export function PhaseUploadPanel({ readOnly, ...props }: PhaseUploadProps) {
 function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingChange, onUploaded, onChanged }: PhaseUploadProps) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const phase = useQuery(trpc.files.phasePolicy.queryOptions({ orderPublicId: orderId, stageKey, intent }, { retry: false }));
+  const phase = useQuery(trpc.files.phasePolicy.queryOptions(
+    { orderPublicId: orderId, stageKey, intent },
+    { retry: false, refetchOnMount: "always", refetchOnWindowFocus: true },
+  ));
   if (phase.isPending) return <p role="status" className="text-sm text-body">Checking phase upload limits…</p>;
   if (!phase.data) return <Callout tone="warning" title="Upload settings unavailable">
     <Button variant="secondary" onClick={() => { void phase.refetch(); }}>Retry settings check</Button>
@@ -72,6 +75,7 @@ function PhaseUploadForm({ orderId, stageKey, intent, staff = false, onPendingCh
       audio={intent === "recording" ? { enabled: true, maxMinutes: Math.ceil(maxSeconds / 60) } : null} maxSeconds={maxSeconds}
       onPendingChange={onPendingChange}
       onUploaded={onUploaded}
+      onPolicyRefused={() => { void phase.refetch(); }}
       onChanged={async () => {
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: trpc.files.phasePolicy.pathKey() }),

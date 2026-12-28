@@ -1,22 +1,36 @@
 import { z } from "zod";
 import { defineSetting } from "../platform/settingsRegistry.js";
-import { allowedExtensions } from "./classification.js";
+import {
+  allowedExtensions,
+  CUSTOM_EXTENSION_PATTERN,
+  isBuiltInExtension,
+  isDeniedCustomExtension,
+  MAX_CUSTOM_EXTENSIONS,
+} from "./classification.js";
 
 export const hardMaxFileBytes = 100 * 1024 * 1024;
 export const hardMaxRequestBytes = 256 * 1024 * 1024;
 export const hardMaxFiles = 12;
 
+export const customExtensionSchema = z.string()
+  .regex(CUSTOM_EXTENSION_PATTERN, "Use 1 to 16 lowercase letters or digits without a leading dot.")
+  .refine((ext) => !isBuiltInExtension(ext), "Built-in formats are managed with the format checkboxes above.")
+  .refine((ext) => !isDeniedCustomExtension(ext), "Executable, script, macro, and active markup extensions are blocked by server policy.");
+
 export const fileRulesSchema = z.strictObject({
   extensions: z.array(z.enum(allowedExtensions)).max(allowedExtensions.length)
     .refine((items) => new Set(items).size === items.length, "Choose each extension only once."),
+  customExtensions: z.array(customExtensionSchema).max(MAX_CUSTOM_EXTENSIONS, `You can add at most ${MAX_CUSTOM_EXTENSIONS} custom extensions.`)
+    .refine((items) => new Set(items).size === items.length, "List each custom extension only once.")
+    .default([]),
   maxFileBytes: z.number().int().min(1024).max(hardMaxFileBytes),
   maxRequestBytes: z.number().int().min(4096).max(hardMaxRequestBytes),
   maxFiles: z.number().int().min(1).max(hardMaxFiles),
   retentionDays: z.number().int().min(1).max(90),
 }).refine((value) => value.maxFileBytes + 1024 <= value.maxRequestBytes, "The request limit must exceed the file limit.");
-export type FileRules = z.infer<typeof fileRulesSchema>;
+export type FileRules = z.output<typeof fileRulesSchema>;
 
-export const fileRulesSetting = defineSetting({
+export const fileRulesSetting = defineSetting<FileRules>({
   key: "files.type_rules",
   owner: "files",
   group: "files",
@@ -25,6 +39,7 @@ export const fileRulesSetting = defineSetting({
   schema: fileRulesSchema,
   default: {
     extensions: [...allowedExtensions],
+    customExtensions: [],
     maxFileBytes: 25 * 1024 * 1024,
     maxRequestBytes: 52 * 1024 * 1024,
     maxFiles: 8,

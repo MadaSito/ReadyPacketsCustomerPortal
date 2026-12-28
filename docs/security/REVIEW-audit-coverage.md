@@ -97,7 +97,7 @@ Gap: O-1 (camelCase keys; now normalised, but should be fixed at the source).
 | issueDownloadTicket | `file.download.ticket_issued` | D | index.ts:574 |
 | download (HTTP) | `file.download` attempted/denied, `file.download.result`, plus file_access_log row | D | index.ts:176–183 |
 | setVisibility/remove/restore | `file.visibility.changed`, `file.removed`, `file.restored` | D | index.ts:386 |
-| setTypeRules | `file.rules.changed` | D | index.ts:648 |
+| setTypeRules | `file.rules.changed`, `file.rules.custom_extensions.changed` | D | index.ts:2299 |
 | retention purge (job) | `file.retention.purged` attempted (pre-tx) then completed (in-tx, before unlink) | D | index.ts:413–426 |
 | export open | `file.export.open` | D | index.ts:551 |
 

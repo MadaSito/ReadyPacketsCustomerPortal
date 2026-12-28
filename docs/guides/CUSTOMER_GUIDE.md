@@ -219,8 +219,10 @@ Orders organised into phases guide you through each step; see [Working through y
 
 **Available** — the **Files** tab on each order.
 
-- **Upload**: choose files or drag them into the drop zone. The tab shows the size and type rules for that order
-  before you upload; the server checks them again.
+- **Upload**: choose files or drag them into the drop zone. Both the **Files** tab and each upload step in **Your
+  tasks** show the live file-size, files-per-upload, and accepted-format rules configured by your portal administrator
+  (including any additional document formats enabled beyond the built-in types) before you upload; the server checks
+  them again. Additional document formats are stored for download only.
 - **Versions**: you see the version of each file that our team has shared with you. When a file is updated, the list
   shows the version meant for you; earlier versions are kept by our team. If a file can't be changed, the portal says
   so — contact our team.
