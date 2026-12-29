@@ -4427,7 +4427,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     const legacySha = createHash("sha256").update(legacy10KeyBody, "utf8").digest("hex");
     const legacyEnc = h.deps.crypto.encrypt(
       legacy10KeyBody,
-      `integrations.production.dispatch:${legacyQueued.publicId}`,
+      `integration_production_dispatches.payload:${legacyQueued.publicId}`,
     );
     await tdb.db
       .update(integrationProductionDispatches)
