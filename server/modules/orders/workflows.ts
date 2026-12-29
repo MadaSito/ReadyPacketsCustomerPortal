@@ -286,6 +286,33 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return bound;
   }
 
+  /**
+   * Increment 28.7 (C2b): current-read counterpart of `byVersionId` for the `forShare` path only.
+   * On a cache miss, reads the version row by primary key `FOR SHARE` so a version published
+   * after this transaction's REPEATABLE READ snapshot is still visible.
+   */
+  async function byVersionIdCurrentRead(db: DbOrTx, versionId: number): Promise<BoundWorkflow> {
+    const cached = versionCache.get(versionId);
+    if (cached) return cached;
+    const [row] = await db
+      .select({ version: orderWorkflowVersions, workflowKey: orderWorkflows.workflowKey })
+      .from(orderWorkflowVersions)
+      .innerJoin(orderWorkflows, eq(orderWorkflows.id, orderWorkflowVersions.workflowId))
+      .where(eq(orderWorkflowVersions.id, versionId))
+      .limit(1)
+      .for("share");
+    if (!row) throw notFound("WORKFLOW_NOT_FOUND");
+    const bound: BoundWorkflow = {
+      workflowId: row.version.workflowId,
+      workflowKey: row.workflowKey,
+      versionId: row.version.id,
+      versionNumber: row.version.versionNumber,
+      definition: compileRuntimeDefinition(workflowDefinitionSchema.parse(row.version.definition)),
+    };
+    versionCache.set(versionId, bound);
+    return bound;
+  }
+
   async function insertVersion(tx: Tx, workflowId: number, versionNumber: number, definition: WorkflowDefinition, actorUserId: number | null) {
     const publicId = ulid(deps.clock.now().getTime());
     await tx.insert(orderWorkflowVersions).values({
@@ -310,27 +337,40 @@ export function createWorkflowService(deps: WorkflowDeps) {
         .limit(1);
       return row?.currentVersionId ? byVersionId(db, row.currentVersionId) : null;
     }
-    // Increment 28.7 (C2): two-step primary-key point lock so order creation only S-locks
-    // the single default row rather than scanning and locking unrelated rows under REPEATABLE READ.
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const [candidate] = await db
-        .select({ id: orderWorkflows.id })
+    // Increment 28.7 (C2 / C2b): on the common path, read the default id as a plain hint and
+    // S-lock only that primary-key row so order creation does not scan-lock unrelated workflows.
+    // Under REPEATABLE READ a plain SELECT always reads the transaction's snapshot, so retrying
+    // the hint query cannot observe a setDefault committed after the snapshot. When there is no
+    // hint or the hinted row is no longer default, fall back once to a current locking read on
+    // is_default = true; return null only if that current read finds no default.
+    let locked: { isDefault: boolean; currentVersionId: number | null } | undefined;
+    const [hint] = await db
+      .select({ id: orderWorkflows.id })
+      .from(orderWorkflows)
+      .where(eq(orderWorkflows.isDefault, true))
+      .orderBy(asc(orderWorkflows.id))
+      .limit(1);
+    if (hint) {
+      const [byId] = await db
+        .select({ isDefault: orderWorkflows.isDefault, currentVersionId: orderWorkflows.currentVersionId })
+        .from(orderWorkflows)
+        .where(eq(orderWorkflows.id, hint.id))
+        .limit(1)
+        .for("share");
+      if (byId?.isDefault) locked = byId;
+    }
+    if (!locked) {
+      const [current] = await db
+        .select({ isDefault: orderWorkflows.isDefault, currentVersionId: orderWorkflows.currentVersionId })
         .from(orderWorkflows)
         .where(eq(orderWorkflows.isDefault, true))
         .orderBy(asc(orderWorkflows.id))
-        .limit(1);
-      if (!candidate) return null;
-      const [locked] = await db
-        .select({ isDefault: orderWorkflows.isDefault, currentVersionId: orderWorkflows.currentVersionId })
-        .from(orderWorkflows)
-        .where(eq(orderWorkflows.id, candidate.id))
         .limit(1)
         .for("share");
-      if (locked?.isDefault) {
-        return locked.currentVersionId ? byVersionId(db, locked.currentVersionId) : null;
-      }
+      if (current?.isDefault) locked = current;
     }
-    return null;
+    if (!locked?.currentVersionId) return null;
+    return byVersionIdCurrentRead(db, locked.currentVersionId);
   }
 
   /** Inserts the standard workflow as the default (caller verified none exists). `principal` null = system. */

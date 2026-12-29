@@ -767,4 +767,78 @@ describe("Increment 28.7 — router authz for archive, restore, deletePermanentl
     // Restore standard as default for test cleanliness
     await mod.workflows.setDefault(admin.principal, { workflowId: standardId });
   });
+
+  it("C2b stale snapshot: tx A takes its snapshot before connection B runs setDefault, then ensureDefault returns the new default without installing a duplicate", async () => {
+    const newDefault = await publishNewWorkflow("c2b_new_def", "C2b New Default");
+    const beforeCount = (await t.db.select({ id: orderWorkflows.id }).from(orderWorkflows)).length;
+    const freshWorkflowsA = createOrdersModule(createTestDeps({ db: t.db }).deps).workflows;
+
+    let markSnapshotTaken!: () => void;
+    const snapshotTaken = new Promise<void>((resolve) => {
+      markSnapshotTaken = resolve;
+    });
+    let resumeTxA!: () => void;
+    const txAResume = new Promise<void>((resolve) => {
+      resumeTxA = resolve;
+    });
+
+    const txAPromise = t.db.transaction(async (txA) => {
+      // Establish tx A's REPEATABLE READ snapshot while "standard" is still the default.
+      await txA.select({ id: orderWorkflows.id }).from(orderWorkflows).limit(1);
+      markSnapshotTaken();
+      await txAResume;
+      return freshWorkflowsA.ensureDefault(txA);
+    });
+
+    await snapshotTaken;
+    await mod.workflows.setDefault(admin.principal, { workflowId: newDefault.workflowPublicId });
+    resumeTxA();
+
+    const bound = await txAPromise;
+    expect(bound.workflowKey).toBe("c2b_new_def");
+    const afterCount = (await t.db.select({ id: orderWorkflows.id }).from(orderWorkflows)).length;
+    expect(afterCount).toBe(beforeCount);
+
+    await mod.workflows.setDefault(admin.principal, { workflowId: standardId });
+  });
+
+  it("C2b stale snapshot: tx A takes its snapshot before connection B publishes a new version of the default, then ensureDefault on a fresh service instance returns the new version", async () => {
+    const standardEntry = (await mod.workflows.list()).find((wf) => wf.publicId === standardId)!;
+    const draft = await mod.workflows.createDraft(admin.principal, {
+      from: "copy",
+      copyVersionId: standardEntry.currentVersionPublicId!,
+      workflowId: standardId,
+    });
+    // Fresh service instance ensures versionCache is empty and cannot mask the newly committed version.
+    const freshWorkflowsA = createOrdersModule(createTestDeps({ db: t.db }).deps).workflows;
+
+    let markSnapshotTaken!: () => void;
+    const snapshotTaken = new Promise<void>((resolve) => {
+      markSnapshotTaken = resolve;
+    });
+    let resumeTxA!: () => void;
+    const txAResume = new Promise<void>((resolve) => {
+      resumeTxA = resolve;
+    });
+
+    const txAPromise = t.db.transaction(async (txA) => {
+      // Establish tx A's REPEATABLE READ snapshot before connection B publishes the new version.
+      await txA.select({ id: orderWorkflows.id }).from(orderWorkflows).limit(1);
+      markSnapshotTaken();
+      await txAResume;
+      return freshWorkflowsA.ensureDefault(txA);
+    });
+
+    await snapshotTaken;
+    const published = await mod.workflows.publishDraft(admin.principal, {
+      draftId: draft.publicId,
+      expectedVersion: 1,
+      makeDefault: true,
+    });
+    resumeTxA();
+
+    const bound = await txAPromise;
+    expect(bound.workflowKey).toBe("standard");
+    expect(bound.versionNumber).toBe(published.versionNumber);
+  });
 });
