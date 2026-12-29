@@ -427,7 +427,10 @@ describe("production webhook payloads — row-by-row verification against P101_C
       runMode: "production",
     };
 
-    const built = buildP201FromDeliveredP101(deliveredP101);
+    const built = buildP201FromDeliveredP101(deliveredP101, {
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Launch Packet",
+    });
     expect(built).toEqual({
       ok: true,
       errors: [],
@@ -435,6 +438,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         customer_id: "dev-001",
         order_id: "dev-phasei-v11-test-028",
         run_mode: "production",
+        order_date: FIXED_ORDER_DATE.toISOString(),
+        project_name: "Zeus Launch Packet",
       },
     });
 
@@ -444,6 +449,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         customer_id: "dev-001",
         order_id: "dev-phasei-v11-test-026",
         run_mode: "production",
+        order_date: FIXED_ORDER_DATE.toISOString(),
+        project_name: "Zeus Launch Packet",
       },
       deliveredP101,
     );
@@ -455,6 +462,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         customer_id: "dev-002",
         order_id: "dev-phasei-v11-test-028",
         run_mode: "production",
+        order_date: FIXED_ORDER_DATE.toISOString(),
+        project_name: "Zeus Launch Packet",
       },
       deliveredP101,
     );
@@ -465,6 +474,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
       customer_id: "dev-001",
       order_id: "dev-phasei-v11-test-028",
       run_mode: "production",
+      order_date: FIXED_ORDER_DATE.toISOString(),
+      project_name: "Zeus Launch Packet",
       order_scope_mode: "multi_packet_partial",
     });
     expect(extraScopeField.ok).toBe(false);
@@ -510,7 +521,10 @@ describe("production webhook payloads — row-by-row verification against P101_C
       runMode: "production",
     };
 
-    const p201 = buildP201FromDeliveredP101(deliveredP101);
+    const p201 = buildP201FromDeliveredP101(deliveredP101, {
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Launch Packet",
+    });
     const p301 = buildLaterPhaseFromDeliveredP101("P301", deliveredP101);
     const p401 = buildLaterPhaseFromDeliveredP101("P401", deliveredP101);
     expect(p301).toEqual({
@@ -523,7 +537,17 @@ describe("production webhook payloads — row-by-row verification against P101_C
       },
     });
     expect(p401).toEqual(p301);
-    expect(p201).toEqual(p301);
+    expect(p201).toEqual({
+      ok: true,
+      errors: [],
+      payload: {
+        customer_id: "RPCUS-9A8B7C6D5",
+        order_id: "ORD-2026-0901",
+        run_mode: "production",
+        order_date: FIXED_ORDER_DATE.toISOString(),
+        project_name: "Zeus Launch Packet",
+      },
+    });
 
     const driftedP301 = validateLaterPhasePayload(
       "P301",
@@ -618,7 +642,10 @@ describe("production webhook payloads — row-by-row verification against P101_C
       orderId: "ORD-2026-1601",
       runMode: "production",
     };
-    const p201 = buildP201FromDeliveredP101(deliveredIdentity);
+    const p201 = buildP201FromDeliveredP101(deliveredIdentity, {
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Launch Packet",
+    });
     const p301 = buildLaterPhaseFromDeliveredP101("P301", deliveredIdentity);
     const p401 = buildLaterPhaseFromDeliveredP101("P401", deliveredIdentity);
     expect(p201.ok && p301.ok && p401.ok).toBe(true);
@@ -632,17 +659,23 @@ describe("production webhook payloads — row-by-row verification against P101_C
     for (const nonStandardId of ["RPCUS-9A8B7C6D5", "RP-7H9K2M4", "RP-CUST-000008", "ACME-42"]) {
       expect(maskCustomerIdForRole(nonStandardId, "staff")).toBe(nonStandardId);
       expect(maskCustomerIdForRole(nonStandardId, "admin")).toBe(nonStandardId);
-      const later = buildP201FromDeliveredP101({
-        customerId: nonStandardId,
-        orderId: "ORD-2026-1602",
-        runMode: "production",
-      });
+      const later = buildP201FromDeliveredP101(
+        {
+          customerId: nonStandardId,
+          orderId: "ORD-2026-1602",
+          runMode: "production",
+        },
+        {
+          orderDate: FIXED_ORDER_DATE,
+          projectName: "",
+        },
+      );
       expect(later.ok).toBe(true);
       expect(maskLaterPhasePayloadForRole(later.payload!, "staff").customer_id).toBe(nonStandardId);
     }
   });
 
-  it("Increment 28.8: appends order_date and project_name in exact key order, handles empty/trimmed/160-char project_name, rejects invalid order_date, preserves P201 byte-identically, and supports legacy pre-28.8 stored bodies only when opted in", () => {
+  it("Increment 28.8: appends order_date and project_name in exact key order to both P101 and P201, handles empty/trimmed/160-char project_name, rejects invalid order_date, keeps P101/P201 parity, and supports legacy pre-28.8 stored bodies only when opted in", () => {
     const fixedDate = new Date("2026-12-29T22:23:05.000Z");
     const built = buildP101Payload({
       customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
@@ -675,7 +708,7 @@ describe("production webhook payloads — row-by-row verification against P101_C
     expect(built.payload?.order_date).toBe("2026-12-29T22:23:05.000Z");
     expect(built.payload?.project_name).toBe("Zeus Greene Launch");
 
-    // Empty / whitespace / null projectName -> ""
+    // Empty / whitespace / null projectName -> "" on both P101 and P201
     for (const emptyName of ["", "   ", null, undefined]) {
       const emptyBuilt = buildP101Payload({
         customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
@@ -691,9 +724,23 @@ describe("production webhook payloads — row-by-row verification against P101_C
       });
       expect(emptyBuilt.ok).toBe(true);
       expect(emptyBuilt.payload?.project_name).toBe("");
+
+      const emptyP201 = buildP201FromDeliveredP101(
+        {
+          customerId: "RPCUS-ZEUGREE-A1B2C3D4",
+          orderId: "ORD-2026-2881",
+          runMode: "production",
+        },
+        {
+          orderDate: fixedDate,
+          projectName: emptyName,
+        },
+      );
+      expect(emptyP201.ok).toBe(true);
+      expect(emptyP201.payload?.project_name).toBe("");
     }
 
-    // Full 160-char project_name preserved with no truncation
+    // Full 160-char project_name preserved with no truncation on both P101 and P201
     const maxProjectName = "Z".repeat(160);
     const maxBuilt = buildP101Payload({
       customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
@@ -711,7 +758,49 @@ describe("production webhook payloads — row-by-row verification against P101_C
     expect(maxBuilt.payload?.project_name).toBe(maxProjectName);
     expect(maxBuilt.payload?.project_name.length).toBe(160);
 
-    // Invalid order_date rejected
+    const maxP201 = buildP201FromDeliveredP101(
+      {
+        customerId: "RPCUS-ZEUGREE-A1B2C3D4",
+        orderId: "ORD-2026-2882",
+        runMode: "production",
+      },
+      {
+        orderDate: fixedDate,
+        projectName: maxProjectName,
+      },
+    );
+    expect(maxP201.ok).toBe(true);
+    expect(maxP201.payload?.project_name).toBe(maxProjectName);
+    expect(maxP201.payload?.project_name.length).toBe(160);
+
+    // P201 body keeps every previous key byte-identical in order and appends order_date, project_name last;
+    // P101 and P201 for the same order carry identical order_date and project_name.
+    const p201 = buildP201FromDeliveredP101(
+      {
+        customerId: "RPCUS-ZEUGREE-A1B2C3D4",
+        orderId: "ORD-2026-2880",
+        runMode: "production",
+      },
+      {
+        orderDate: fixedDate,
+        projectName: "  Zeus Greene Launch  ",
+      },
+    );
+    expect(p201.ok).toBe(true);
+    expect(Object.keys(p201.payload!)).toEqual([
+      "customer_id",
+      "order_id",
+      "run_mode",
+      "order_date",
+      "project_name",
+    ]);
+    expect(JSON.stringify(p201.payload!)).toBe(
+      '{"customer_id":"RPCUS-ZEUGREE-A1B2C3D4","order_id":"ORD-2026-2880","run_mode":"production","order_date":"2026-12-29T22:23:05.000Z","project_name":"Zeus Greene Launch"}',
+    );
+    expect(p201.payload!.order_date).toBe(built.payload!.order_date);
+    expect(p201.payload!.project_name).toBe(built.payload!.project_name);
+
+    // Invalid order_date rejected on both P101 and P201
     for (const badDate of [
       "2026-12-29",
       "2026-12-29T22:23:05Z",
@@ -719,36 +808,31 @@ describe("production webhook payloads — row-by-row verification against P101_C
       "2026-02-31T00:00:00.000Z",
       "not-a-date",
     ]) {
-      const bad = validateP101({ ...built.payload!, order_date: badDate });
-      expect(bad.ok).toBe(false);
-      expect(bad.errors.map((e) => e.code)).toContain("P101_ORDER_DATE_INVALID");
+      const badP101 = validateP101({ ...built.payload!, order_date: badDate });
+      expect(badP101.ok).toBe(false);
+      expect(badP101.errors.map((e) => e.code)).toContain("P101_ORDER_DATE_INVALID");
+
+      const badP201 = validateP201({ ...p201.payload!, order_date: badDate });
+      expect(badP201.ok).toBe(false);
+      expect(badP201.errors.map((e) => e.code)).toContain("P201_ORDER_DATE_INVALID");
     }
 
-    // P201 body is byte-identical (exact 3 keys, never includes order_date or project_name)
-    const p201 = buildP201FromDeliveredP101({
-      customerId: "RPCUS-ZEUGREE-A1B2C3D4",
-      orderId: "ORD-2026-2880",
-      runMode: "production",
-    });
-    expect(p201.ok).toBe(true);
-    expect(Object.keys(p201.payload!)).toEqual(["customer_id", "order_id", "run_mode"]);
-    expect(JSON.stringify(p201.payload!)).toBe(
-      '{"customer_id":"RPCUS-ZEUGREE-A1B2C3D4","order_id":"ORD-2026-2880","run_mode":"production"}',
-    );
-    expect(
-      validateP201({
-        ...p201.payload!,
-        order_date: "2026-12-29T22:23:05.000Z",
-        project_name: "Zeus Greene Launch",
-      }).ok,
-    ).toBe(false);
-
-    // Pre-upgrade 10-key stored body rejected by default, accepted only with allowLegacyPre288
+    // Pre-upgrade 10-key P101 and 3-key P201 stored bodies rejected by default, accepted only with allowLegacyPre288
     const { order_date: _od, project_name: _pn, ...legacy10Key } = built.payload!;
     expect(validateP101(legacy10Key).ok).toBe(false);
     expect(validateP101(legacy10Key, { allowLegacyPre288: true }).ok).toBe(true);
     // Partial (only one of the two new keys) is still rejected even with allowLegacyPre288
     expect(validateP101({ ...legacy10Key, order_date: "2026-12-29T22:23:05.000Z" }, { allowLegacyPre288: true }).ok).toBe(false);
     expect(validateP101({ ...legacy10Key, project_name: "Zeus Greene Launch" }, { allowLegacyPre288: true }).ok).toBe(false);
+
+    const { order_date: _p2od, project_name: _p2pn, ...legacy3KeyP201 } = p201.payload!;
+    expect(validateP201(legacy3KeyP201).ok).toBe(false);
+    expect(validateP201(legacy3KeyP201, undefined, { allowLegacyPre288: true }).ok).toBe(true);
+    expect(
+      validateP201({ ...legacy3KeyP201, order_date: "2026-12-29T22:23:05.000Z" }, undefined, { allowLegacyPre288: true }).ok,
+    ).toBe(false);
+    expect(
+      validateP201({ ...legacy3KeyP201, project_name: "Zeus Greene Launch" }, undefined, { allowLegacyPre288: true }).ok,
+    ).toBe(false);
   });
 });

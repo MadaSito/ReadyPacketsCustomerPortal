@@ -2896,12 +2896,16 @@ Key administrator controls and guarantees:
   (`YYYY-MM-DDTHH:mm:ss.sssZ`, never the send or retry clock). `project_name` is the order's stored project name, trimmed
   (`""` when blank; for an add-on order, its own project name). Runs queued before an upgrade resend their snapshotted
   body as stored without rewriting it.
+- **Phase II (P201) payload fields (exact order)**: `customer_id`, `order_id`, `run_mode`, `order_date`, `project_name`.
+  `P201` copies `customer_id`, `order_id` and `run_mode` verbatim from the delivered `P101` row and appends the same
+  `order_date` (`orders.created_at` UTC ISO 8601) and trimmed `project_name` (`""` when blank) as `P101`. Runs queued
+  before an upgrade resend their snapshotted 3-key body as stored without rewriting it.
 - **Start Phase I** (**Phase I intake (P101)**): writes an encrypted outbox record in the same database transaction and
   delivers it via the background job worker with `Idempotency-Key`, `X-ReadyPackets-Delivery` and correlation headers.
 - **Start Phase II** (**Phase II start (P201)**): enabled only after Phase I (`P101`) for the same order reaches
   **Delivered**, and requires checking **"I confirm the Phase I final output artifacts exist for this order ID"** (the
   portal receives no inbound completion callback). `P201` copies the exact `customer_id`, `order_id` and `run_mode`
-  recorded on the delivered `P101` so a later reference change cannot split a run.
+  recorded on the delivered `P101` (plus `order_date` and `project_name`) so a later reference change cannot split a run.
 - **Retries, personal-data clearing and Production dispatches**: network errors, `429` and `5xx` responses retry with
   bounded backoff; other `4xx` responses stop immediately. The encrypted personal-data payload (`client_name`,
   `client_email`) is cleared from the outbox row as soon as the dispatch reaches a final state. Under **Production

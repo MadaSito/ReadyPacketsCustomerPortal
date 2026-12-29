@@ -413,7 +413,13 @@ vi.mock("@/lib/trpc", () => {
                     },
                   ]
                 : [],
-        payload: mockState.p101Delivered ? canonicalContinuationPayload : null,
+        payload: mockState.p101Delivered
+          ? {
+              ...canonicalContinuationPayload,
+              order_date: "2026-12-29T22:23:05.000Z",
+              project_name: "Zeus Launch Packet",
+            }
+          : null,
       },
       p301: makeLaterPhase("P301", mockState.p301Configured, mockState.p301Delivered, p301Prereq),
       p401: makeLaterPhase("P401", mockState.p401Configured, mockState.p401Delivered, p401Prereq),

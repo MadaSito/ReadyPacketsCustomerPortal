@@ -114,19 +114,36 @@ Field validation rules (`validateP101` / `buildP101Payload` in `server/modules/i
 - `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (e.g. `"2026-12-29T22:23:05.000Z"`). Never uses the send or retry clock.
 - `project_name`: Order's stored project name from `orders.project_name`, trimmed as a string (`""` when empty; for an add-on order, its own project name). No truncation beyond the stored column value.
 
-Note on snapshotted runs: `P101` payloads are serialized, hashed (`payload_sha256`), and encrypted (`payload_enc`) at queue time. Automatic retries resend the snapshotted bytes unchanged, and runs queued before `order_date` and `project_name` were added resend as stored without rewriting their body. `P201`–`P401` payloads remain unchanged (`customer_id`, `order_id`, `run_mode`).
+Note on snapshotted runs: `P101` and `P201` payloads are serialized, hashed (`payload_sha256`), and encrypted (`payload_enc`) at queue time. Automatic retries resend the snapshotted bytes unchanged, and runs queued before `order_date` and `project_name` were added resend as stored without rewriting their body. `P301` and `P401` payloads remain `{ customer_id, order_id, run_mode }`.
 
-### 3.2 `P201`, `P301` & `P401` — Downstream Phase Payload (`P201Payload` / `P301Payload` / `P401Payload`)
+### 3.2 `P201` — Phase II Payload (`P201Payload`)
 
 ```json
 {
-  "customer_id": "RP-9A8B7C6",
+  "customer_id": "RPCUS-ZEUGREE-A1B2C3D4",
+  "order_id": "ORD-2026-0777",
+  "run_mode": "production",
+  "order_date": "2026-12-29T22:23:05.000Z",
+  "project_name": "Zeus Launch Packet"
+}
+```
+
+Field validation rules (`validateP201` and `buildP201FromDeliveredP101`):
+- `customer_id`, `order_id`, `run_mode`: Copied verbatim from the delivered `P101` row (`sentCustomerId`, `sentOrderId`, `sentRunMode`) and verified byte-for-byte before enqueueing and again in the worker before sending.
+- `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (same value as `P101`, never the send or retry clock).
+- `project_name`: Order's stored project name from `orders.project_name`, trimmed as a string (`""` when empty; same value as `P101`).
+
+### 3.3 `P301` & `P401` — Optional Downstream Phase Payload (`P301Payload` / `P401Payload`)
+
+```json
+{
+  "customer_id": "RPCUS-ZEUGREE-A1B2C3D4",
   "order_id": "ORD-2026-0777",
   "run_mode": "production"
 }
 ```
 
-Field validation rules (`validateP201` / `validateP301` / `validateP401` and `buildP201FromDeliveredP101` / `buildP301FromDeliveredP101` / `buildP401FromDeliveredP101`):
+Field validation rules (`validateLaterPhasePayload` and `buildLaterPhaseFromDeliveredP101`):
 - `customer_id`, `order_id`, `run_mode`: Copied verbatim from the delivered `P101` row (`sentCustomerId`, `sentOrderId`, `sentRunMode`) and verified byte-for-byte before enqueueing and again in the worker before sending.
 
 ---

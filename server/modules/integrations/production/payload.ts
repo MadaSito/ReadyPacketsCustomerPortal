@@ -47,8 +47,10 @@ const P101_EXACT_KEYS = [
 const P101_KEY_SET: ReadonlySet<string> = new Set(P101_EXACT_KEYS);
 const P101_LEGACY_KEY_SET: ReadonlySet<string> = new Set(P101_LEGACY_EXACT_KEYS);
 
-const P201_EXACT_KEYS = ["customer_id", "order_id", "run_mode"] as const;
+const P201_LEGACY_EXACT_KEYS = ["customer_id", "order_id", "run_mode"] as const;
+const P201_EXACT_KEYS = [...P201_LEGACY_EXACT_KEYS, "order_date", "project_name"] as const;
 const P201_KEY_SET: ReadonlySet<string> = new Set(P201_EXACT_KEYS);
+const P201_LEGACY_KEY_SET: ReadonlySet<string> = new Set(P201_LEGACY_EXACT_KEYS);
 
 export interface P101LegacyPayload {
   customer_id: string;
@@ -68,14 +70,24 @@ export interface P101Payload extends P101LegacyPayload {
   project_name: string;
 }
 
-export interface P201Payload {
+export interface LaterPhasePayload {
   customer_id: string;
   order_id: string;
   run_mode: string;
 }
 
-export type P301Payload = P201Payload;
-export type P401Payload = P201Payload;
+export interface P201Payload extends LaterPhasePayload {
+  order_date: string;
+  project_name: string;
+}
+
+export type P301Payload = LaterPhasePayload;
+export type P401Payload = LaterPhasePayload;
+
+export interface OrderWebhookMetadata {
+  orderDate: Date | string;
+  projectName?: string | null;
+}
 
 export interface ProductionIdentityTriple {
   customerId: string;
@@ -497,6 +509,7 @@ export function buildP101Payload(input: BuildP101Input): PayloadValidationResult
 export function validateP201(
   candidate: unknown,
   expectedFromDeliveredP101?: ProductionIdentityTriple,
+  opts?: { allowLegacyPre288?: boolean },
 ): PayloadValidationResult<P201Payload> {
   const errors: PayloadValidationIssue[] = [];
 
@@ -515,8 +528,15 @@ export function validateP201(
     });
   }
 
+  const isLegacyStoredShape =
+    opts?.allowLegacyPre288 === true &&
+    !("order_date" in candidate) &&
+    !("project_name" in candidate);
+  const expectedKeys = isLegacyStoredShape ? P201_LEGACY_EXACT_KEYS : P201_EXACT_KEYS;
+  const allowedKeySet = isLegacyStoredShape ? P201_LEGACY_KEY_SET : P201_KEY_SET;
+
   for (const key of Object.keys(candidate)) {
-    if (key !== "order_scope_mode" && !P201_KEY_SET.has(key)) {
+    if (key !== "order_scope_mode" && !allowedKeySet.has(key)) {
       errors.push({
         code: "P201_UNEXPECTED_FIELD",
         message: `Unexpected P201 field: ${key}.`,
@@ -524,7 +544,7 @@ export function validateP201(
     }
   }
 
-  for (const requiredKey of P201_EXACT_KEYS) {
+  for (const requiredKey of expectedKeys) {
     const val = candidate[requiredKey];
     if (typeof val !== "string") {
       errors.push({
@@ -585,6 +605,13 @@ export function validateP201(
     }
   }
 
+  if (!isLegacyStoredShape && !isCanonicalIsoUtcString(raw.order_date)) {
+    errors.push({
+      code: "P201_ORDER_DATE_INVALID",
+      message: "order_date must be a canonical ISO 8601 UTC timestamp (Date.prototype.toISOString() form).",
+    });
+  }
+
   if (errors.length > 0) {
     return { ok: false, payload: null, errors };
   }
@@ -595,7 +622,7 @@ export function validateP201(
 export type LaterProductionPhase = "P201" | "P301" | "P401";
 
 /**
- * Validates a Phase II/III/IV (`P201` | `P301` | `P401`) `{ customer_id, order_id, run_mode }` payload
+ * Validates a Phase II (`P201`) or Phase III/IV (`P301` | `P401`) payload
  * and (when provided) enforces exact identity-triple parity with the delivered P101 record for the order.
  * Delegates `P201` directly to `validateP201` so existing `P201_*` error codes remain byte-identical.
  */
@@ -603,9 +630,10 @@ export function validateLaterPhasePayload(
   phase: LaterProductionPhase,
   candidate: unknown,
   expectedFromDeliveredP101?: ProductionIdentityTriple,
-): PayloadValidationResult<P201Payload> {
+  opts?: { allowLegacyPre288?: boolean },
+): PayloadValidationResult<P201Payload | LaterPhasePayload> {
   if (phase === "P201") {
-    return validateP201(candidate, expectedFromDeliveredP101);
+    return validateP201(candidate, expectedFromDeliveredP101, opts);
   }
 
   const errors: PayloadValidationIssue[] = [];
@@ -626,7 +654,7 @@ export function validateLaterPhasePayload(
   }
 
   for (const key of Object.keys(candidate)) {
-    if (key !== "order_scope_mode" && !P201_KEY_SET.has(key)) {
+    if (key !== "order_scope_mode" && !P201_LEGACY_KEY_SET.has(key)) {
       errors.push({
         code: `${phase}_UNEXPECTED_FIELD`,
         message: `Unexpected ${phase} field: ${key}.`,
@@ -634,7 +662,7 @@ export function validateLaterPhasePayload(
     }
   }
 
-  for (const requiredKey of P201_EXACT_KEYS) {
+  for (const requiredKey of P201_LEGACY_EXACT_KEYS) {
     const val = candidate[requiredKey];
     if (typeof val !== "string") {
       errors.push({
@@ -653,7 +681,7 @@ export function validateLaterPhasePayload(
     return { ok: false, payload: null, errors };
   }
 
-  const raw = candidate as unknown as P201Payload;
+  const raw = candidate as unknown as LaterPhasePayload;
 
   if (raw.customer_id.trim().length === 0 || raw.customer_id.length > 120) {
     errors.push({
@@ -703,14 +731,40 @@ export function validateLaterPhasePayload(
 }
 
 /**
- * Constructs a later-phase (`P201` | `P301` | `P401`) `{ customer_id, order_id, run_mode }` payload
- * solely from the stored, delivered P101 identity triple (never recomputed from mutable customer/order rows).
+ * Constructs a later-phase (`P201` | `P301` | `P401`) payload from the stored, delivered P101 identity triple
+ * (plus `order_date` and `project_name` for `P201`).
  */
+export function buildLaterPhaseFromDeliveredP101(
+  phase: "P201",
+  deliveredP101: ProductionIdentityTriple,
+  orderMeta: OrderWebhookMetadata,
+): PayloadValidationResult<P201Payload>;
+export function buildLaterPhaseFromDeliveredP101(
+  phase: "P301" | "P401",
+  deliveredP101: ProductionIdentityTriple,
+  orderMeta?: OrderWebhookMetadata,
+): PayloadValidationResult<LaterPhasePayload>;
 export function buildLaterPhaseFromDeliveredP101(
   phase: LaterProductionPhase,
   deliveredP101: ProductionIdentityTriple,
-): PayloadValidationResult<P201Payload> {
-  const candidate: P201Payload = {
+  orderMeta?: OrderWebhookMetadata,
+): PayloadValidationResult<P201Payload | LaterPhasePayload>;
+export function buildLaterPhaseFromDeliveredP101(
+  phase: LaterProductionPhase,
+  deliveredP101: ProductionIdentityTriple,
+  orderMeta?: OrderWebhookMetadata,
+): PayloadValidationResult<P201Payload | LaterPhasePayload> {
+  if (phase === "P201") {
+    if (!orderMeta) {
+      return {
+        ok: false,
+        payload: null,
+        errors: [{ code: "ORDER_DATE_INVALID", message: "Order creation date must be a valid timestamp." }],
+      };
+    }
+    return buildP201FromDeliveredP101(deliveredP101, orderMeta);
+  }
+  const candidate: LaterPhasePayload = {
     customer_id: deliveredP101.customerId,
     order_id: deliveredP101.orderId,
     run_mode: deliveredP101.runMode,
@@ -719,14 +773,27 @@ export function buildLaterPhaseFromDeliveredP101(
 }
 
 /**
- * Constructs a P201 payload solely from the stored, delivered P101 identity triple (never recomputed
- * from mutable customer/order tables so later reference edits cannot break an active production run).
+ * Constructs a P201 payload from the stored, delivered P101 identity triple plus the order's creation
+ * timestamp (`order_date`) and trimmed project name (`project_name`).
  */
-export function buildP201FromDeliveredP101(deliveredP101: ProductionIdentityTriple): PayloadValidationResult<P201Payload> {
+export function buildP201FromDeliveredP101(
+  deliveredP101: ProductionIdentityTriple,
+  orderMeta: OrderWebhookMetadata,
+): PayloadValidationResult<P201Payload> {
+  const parsedOrderDate = orderMeta.orderDate instanceof Date ? orderMeta.orderDate : new Date(orderMeta.orderDate);
+  if (Number.isNaN(parsedOrderDate.getTime())) {
+    return {
+      ok: false,
+      payload: null,
+      errors: [{ code: "ORDER_DATE_INVALID", message: "Order creation date must be a valid timestamp." }],
+    };
+  }
   const candidate: P201Payload = {
     customer_id: deliveredP101.customerId,
     order_id: deliveredP101.orderId,
     run_mode: deliveredP101.runMode,
+    order_date: parsedOrderDate.toISOString(),
+    project_name: (orderMeta.projectName ?? "").trim(),
   };
   return validateP201(candidate, deliveredP101);
 }
@@ -782,7 +849,7 @@ export function maskP101PayloadForRole(
  * Masks the name segment of generated `customer_id` values on later-phase (`P201`–`P401`) preview payloads
  * for non-admin (`staff`) previewers. Wire and stored payloads are never passed through this helper.
  */
-export function maskLaterPhasePayloadForRole(payload: P201Payload, role: UserRole): P201Payload {
+export function maskLaterPhasePayloadForRole<T extends LaterPhasePayload>(payload: T, role: UserRole): T {
   if (role === "admin") {
     return { ...payload };
   }

@@ -77,6 +77,7 @@ import {
   RUN_MODE_PATTERN,
   validateLaterPhasePayload,
   validateP101,
+  type LaterPhasePayload,
   type P101LegacyPayload,
   type P101Payload,
   type P201Payload,
@@ -141,7 +142,7 @@ export interface ProductionLaterPhasePreview {
   activeState: ProductionDispatchState | null;
   validationErrors: ProductionValidationIssue[];
   disabledReasons: ProductionDisabledReason[];
-  payload: P201Payload | null;
+  payload: LaterPhasePayload | null;
 }
 
 export interface MaskedWebhookUrlView {
@@ -1707,7 +1708,7 @@ export function createProductionWebhookService(
       expectedOwnerUserId: number;
       destinationFingerprint: string;
       phase: ProductionPhase;
-      payloadObject: P101Payload | P101LegacyPayload | P201Payload;
+      payloadObject: P101Payload | P101LegacyPayload | P201Payload | LaterPhasePayload;
       sentCustomerId: string;
       sentOrderId: string;
       sentRunMode: string;
@@ -2282,11 +2283,16 @@ export function createProductionWebhookService(
           schemaOk =
             phase === "P101"
               ? validateP101(parsed, { allowLegacyPre288: true }).ok
-              : validateLaterPhasePayload(phase, parsed, {
-                  customerId: row.sentCustomerId,
-                  orderId: row.sentOrderId,
-                  runMode: row.sentRunMode,
-                }).ok;
+              : validateLaterPhasePayload(
+                  phase,
+                  parsed,
+                  {
+                    customerId: row.sentCustomerId,
+                    orderId: row.sentOrderId,
+                    runMode: row.sentRunMode,
+                  },
+                  { allowLegacyPre288: true },
+                ).ok;
         } catch {
           schemaOk = false;
         }
@@ -3037,7 +3043,7 @@ export function createProductionWebhookService(
     orderReference: string;
     expectedOwnerUserId: number;
     destinationFingerprint: string;
-    payloadObject: P101Payload | P101LegacyPayload | P201Payload;
+    payloadObject: P101Payload | P101LegacyPayload | P201Payload | LaterPhasePayload;
     sentCustomerId: string;
     sentOrderId: string;
     sentRunMode: string;
@@ -3341,11 +3347,18 @@ export function createProductionWebhookService(
       }
     }
 
-    const payloadCheck = buildLaterPhaseFromDeliveredP101(phase, {
-      customerId: deliveredP101.sentCustomerId,
-      orderId: deliveredP101.sentOrderId,
-      runMode: deliveredP101.sentRunMode,
-    });
+    const payloadCheck = buildLaterPhaseFromDeliveredP101(
+      phase,
+      {
+        customerId: deliveredP101.sentCustomerId,
+        orderId: deliveredP101.sentOrderId,
+        runMode: deliveredP101.sentRunMode,
+      },
+      {
+        orderDate: scope.createdAt,
+        projectName: scope.projectName,
+      },
+    );
     if (!payloadCheck.ok) {
       const first = payloadCheck.errors[0]!;
       await recordRefusedAuditInTx(tx, {
@@ -3754,15 +3767,36 @@ export function createProductionWebhookService(
 
     // Reconstruct directly from the selected `targetRow` (never from `newestDeliveredP101` or mutated settings/customer fields)
     // and enforce exact SHA-256 byte-identity against `targetRow.payloadSha256`.
-    const payloadCheck = buildLaterPhaseFromDeliveredP101(phase, {
-      customerId: targetRow.sentCustomerId,
-      orderId: targetRow.sentOrderId,
-      runMode: targetRow.sentRunMode,
-    });
-    if (
-      !payloadCheck.ok ||
-      sha256Hex(JSON.stringify(payloadCheck.payload)) !== targetRow.payloadSha256
-    ) {
+    const payloadCheck = buildLaterPhaseFromDeliveredP101(
+      phase,
+      {
+        customerId: targetRow.sentCustomerId,
+        orderId: targetRow.sentOrderId,
+        runMode: targetRow.sentRunMode,
+      },
+      {
+        orderDate: scope.createdAt,
+        projectName: scope.projectName,
+      },
+    );
+    let verifiedLaterPayload: P201Payload | LaterPhasePayload | null = null;
+    if (payloadCheck.ok) {
+      if (sha256Hex(JSON.stringify(payloadCheck.payload)) === targetRow.payloadSha256) {
+        verifiedLaterPayload = payloadCheck.payload;
+      } else if (phase === "P201") {
+        // Pre-Increment 28.8 stored P201 rows used the 3-key wire shape (without order_date/project_name);
+        // verify against the stored SHA-256 so pre-upgrade runs resend verbatim without rewriting.
+        const legacyP201Payload: LaterPhasePayload = {
+          customer_id: targetRow.sentCustomerId,
+          order_id: targetRow.sentOrderId,
+          run_mode: targetRow.sentRunMode,
+        };
+        if (sha256Hex(JSON.stringify(legacyP201Payload)) === targetRow.payloadSha256) {
+          verifiedLaterPayload = legacyP201Payload;
+        }
+      }
+    }
+    if (!verifiedLaterPayload) {
       await recordRefusedAuditInTx(tx, {
         phase,
         orderPublicId,
@@ -3787,10 +3821,10 @@ export function createProductionWebhookService(
         orderReference: targetRow.orderReference,
         expectedOwnerUserId: targetRow.expectedOwnerUserId,
         destinationFingerprint,
-        payloadObject: payloadCheck.payload,
-        sentCustomerId: payloadCheck.payload.customer_id,
-        sentOrderId: payloadCheck.payload.order_id,
-        sentRunMode: payloadCheck.payload.run_mode,
+        payloadObject: verifiedLaterPayload,
+        sentCustomerId: verifiedLaterPayload.customer_id,
+        sentOrderId: verifiedLaterPayload.order_id,
+        sentRunMode: verifiedLaterPayload.run_mode,
         packet: targetRow.packet ?? null,
         tier: targetRow.tier ?? null,
         bundleScopeManifest: targetRow.bundleScopeManifest ?? null,
@@ -4679,11 +4713,17 @@ export function createProductionWebhookService(
             message: "Phase I (P101) must be delivered for this order before Phase II (P201) can start.",
           });
         } else {
-          const p201Check = buildP201FromDeliveredP101({
-            customerId: deliveredP101.sentCustomerId,
-            orderId: deliveredP101.sentOrderId,
-            runMode: deliveredP101.sentRunMode,
-          });
+          const p201Check = buildP201FromDeliveredP101(
+            {
+              customerId: deliveredP101.sentCustomerId,
+              orderId: deliveredP101.sentOrderId,
+              runMode: deliveredP101.sentRunMode,
+            },
+            {
+              orderDate: candidate.scope.createdAt,
+              projectName: candidate.scope.projectName,
+            },
+          );
           if (p201Check.ok) {
             previewP201Payload = maskLaterPhasePayloadForRole(p201Check.payload, principal.role);
           } else {
@@ -4707,7 +4747,7 @@ export function createProductionWebhookService(
             });
 
         const p301Errors: ProductionValidationIssue[] = [...baseOrderErrors];
-        let previewP301Payload: P201Payload | null = null;
+        let previewP301Payload: LaterPhasePayload | null = null;
         if (!deliveredP101) {
           p301Errors.push({
             code: "P101_NOT_DELIVERED",
@@ -4749,7 +4789,7 @@ export function createProductionWebhookService(
             });
 
         const p401Errors: ProductionValidationIssue[] = [...baseOrderErrors];
-        let previewP401Payload: P201Payload | null = null;
+        let previewP401Payload: LaterPhasePayload | null = null;
         if (!deliveredP101) {
           p401Errors.push({
             code: "P101_NOT_DELIVERED",
@@ -5220,11 +5260,17 @@ export function createProductionWebhookService(
           }
 
           // Copy identity triple verbatim from the delivered P101 row — NEVER recomputed from users/orders.
-          const p201Check = buildP201FromDeliveredP101({
-            customerId: deliveredP101.sentCustomerId,
-            orderId: deliveredP101.sentOrderId,
-            runMode: deliveredP101.sentRunMode,
-          });
+          const p201Check = buildP201FromDeliveredP101(
+            {
+              customerId: deliveredP101.sentCustomerId,
+              orderId: deliveredP101.sentOrderId,
+              runMode: deliveredP101.sentRunMode,
+            },
+            {
+              orderDate: scope.createdAt,
+              projectName: scope.projectName,
+            },
+          );
           if (!p201Check.ok) {
             const first = p201Check.errors[0]!;
             await recordRefusedAuditInTx(tx, {
@@ -5604,11 +5650,17 @@ export function createProductionWebhookService(
             };
           }
 
-          const p201Check = buildP201FromDeliveredP101({
-            customerId: deliveredP101.sentCustomerId,
-            orderId: deliveredP101.sentOrderId,
-            runMode: deliveredP101.sentRunMode,
-          });
+          const p201Check = buildP201FromDeliveredP101(
+            {
+              customerId: deliveredP101.sentCustomerId,
+              orderId: deliveredP101.sentOrderId,
+              runMode: deliveredP101.sentRunMode,
+            },
+            {
+              orderDate: scope.createdAt,
+              projectName: scope.projectName,
+            },
+          );
           if (!p201Check.ok) {
             const first = p201Check.errors[0]!;
             await recordOverrideRefusal(tx, access.publicId, first.code);
