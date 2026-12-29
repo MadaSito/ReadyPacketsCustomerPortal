@@ -360,6 +360,8 @@ vi.mock("@/lib/trpc", () => {
               client_email: mockState.staffViewer ? "j***@example.test" : "john@example.test",
               release_status: "",
               bundle_scope_manifest: '{"packet_1":"Premium","packet_2":"Basic"}',
+              order_date: "2026-12-29T22:23:05.000Z",
+              project_name: "Zeus Launch Packet",
             },
         maskedForViewer: mockState.staffViewer,
       },

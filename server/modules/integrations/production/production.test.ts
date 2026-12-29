@@ -160,6 +160,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     orderId?: number;
     orderPublicId?: string;
     reference?: string;
+    createdAt?: Date;
+    projectName?: string;
     statusKey?: string;
     statusCanceled?: boolean;
     lockState?: OrderLockState;
@@ -216,6 +218,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
         orderId,
         orderPublicId,
         reference,
+        createdAt: opts?.createdAt ?? new Date("2026-11-15T10:30:00.000Z"),
+        projectName: opts?.projectName ?? "Zeus Launch Packet",
         ownerUserId,
         statusKey: opts?.statusKey ?? "in_production",
         statusCanceled: opts?.statusCanceled ?? false,
@@ -708,6 +712,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       client_email: "morgan@sterling.example.test",
       release_status: "released",
       bundle_scope_manifest: '{"packet_2":"Basic","packet_6":"Premium"}',
+      order_date: "2026-11-15T10:30:00.000Z",
+      project_name: "Zeus Launch Packet",
     });
     expect("order_scope_mode" in sentP101Json).toBe(false);
 
@@ -4268,5 +4274,167 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       orderPublicId: reqOrder.orderPublicId,
       attributes: expect.objectContaining({ phase: "P201" }),
     });
+  });
+
+  it("Increment 28.8: P101 carries order_date and project_name in exact key order across staff-start, retry after clock advance, empty project_name, and pre-upgrade snapshotted runs without leaking project_name to audit or changing P201", async () => {
+    const admin = makeStepUpAdmin(h);
+    const staff = makeStaff(h);
+    await configureEnabledProduction(admin);
+    const staffCaller = createCaller(staff);
+
+    // 1. Staff-started P101 with fixed order createdAt & trimmed project_name, first attempt returns 503 then retry succeeds after clock advances by 2 hours
+    const fixedOrderCreatedAt = new Date("2026-12-29T22:23:05.000Z");
+    const order1 = seedOrderAndCustomer({
+      orderId: 991,
+      orderPublicId: "01JORDER000000000000000991",
+      reference: "ORD-2026-28801",
+      createdAt: fixedOrderCreatedAt,
+      projectName: "  Zeus Greene Launch  ",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+    });
+
+    const auditStartIdx = h.audit.events.length;
+    const queued1 = await staffCaller.production.order.requestP101({ orderPublicId: order1.orderPublicId });
+    const enqueuedJobId = h.jobs.enqueued[0]!.jobId;
+    h.jobs.enqueued = [];
+
+    // First send attempt fails with 503 (retryable)
+    nextHttpHandler = async () => ({
+      status: 503,
+      headers: {},
+      body: Buffer.from("temporarily unavailable", "utf8"),
+    });
+    const handler = h.jobs.handlers.get(PRODUCTION_DELIVERY_JOB)!;
+    const attempt1Res = await handler({
+      jobId: enqueuedJobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      payload: { dispatchId: queued1.publicId } as never,
+      attempt: 1,
+      correlationId: "corr_288_attempt_1",
+      fencingToken: 1,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(attempt1Res).toEqual({
+      outcome: "failed",
+      reasonCode: "PRODUCTION_HTTP_5XX",
+      retryable: true,
+    });
+
+    // Advance the clock by 2 hours before retry attempt 2
+    h.clock.advance(2 * 60 * 60 * 1000);
+    nextHttpHandler = async () => ({
+      status: 200,
+      headers: {},
+      body: Buffer.from("ok", "utf8"),
+    });
+    const attempt2Res = await handler({
+      jobId: enqueuedJobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      payload: { dispatchId: queued1.publicId } as never,
+      attempt: 2,
+      correlationId: "corr_288_attempt_2",
+      fencingToken: 2,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(attempt2Res).toMatchObject({ outcome: "completed" });
+
+    expect(httpCalls).toHaveLength(2);
+    const attempt1Body = httpCalls[0]!.body;
+    const attempt2Body = httpCalls[1]!.body;
+    // Retry keeps the exact same snapshotted body & order_date (never the retry clock)
+    expect(attempt2Body).toBe(attempt1Body);
+    const parsed1 = JSON.parse(attempt1Body) as Record<string, unknown>;
+    expect(Object.keys(parsed1)).toEqual([
+      "customer_id",
+      "order_id",
+      "packet",
+      "tier",
+      "canon_version",
+      "run_mode",
+      "client_name",
+      "client_email",
+      "release_status",
+      "bundle_scope_manifest",
+      "order_date",
+      "project_name",
+    ]);
+    expect(parsed1.order_date).toBe("2026-12-29T22:23:05.000Z");
+    expect(parsed1.project_name).toBe("Zeus Greene Launch");
+
+    // R7: project_name must never appear in audit events
+    const newAuditText = JSON.stringify(h.audit.events.slice(auditStartIdx));
+    expect(newAuditText).not.toContain("Zeus Greene Launch");
+
+    // R1: P201 body remains byte-identical (exact 3 keys only)
+    await staffCaller.production.order.requestP201({
+      orderPublicId: order1.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const p201Body = httpCalls[httpCalls.length - 1]!.body;
+    expect(p201Body).toBe(
+      '{"customer_id":"RPCUS-ZEUGREE-A1B2C3D4","order_id":"ORD-2026-28801","run_mode":"production"}',
+    );
+
+    // 2. Empty project_name -> ""
+    const order2 = seedOrderAndCustomer({
+      orderId: 992,
+      orderPublicId: "01JORDER000000000000000992",
+      reference: "ORD-2026-28802",
+      createdAt: new Date("2026-12-28T08:15:30.000Z"),
+      projectName: "   ",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 2, tier: "Basic" }],
+    });
+    await staffCaller.production.order.requestP101({ orderPublicId: order2.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const parsed2 = JSON.parse(httpCalls[httpCalls.length - 1]!.body) as Record<string, unknown>;
+    expect(parsed2.order_date).toBe("2026-12-28T08:15:30.000Z");
+    expect(parsed2.project_name).toBe("");
+
+    // 3. Pre-upgrade snapshotted 10-key P101 run queued before upgrade resends AS STORED without rewriting
+    const order3 = seedOrderAndCustomer({
+      orderId: 993,
+      orderPublicId: "01JORDER000000000000000993",
+      reference: "ORD-2026-28803",
+      createdAt: new Date("2026-12-20T09:00:00.000Z"),
+      projectName: "Pre-Upgrade Project",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 3, tier: "Premium" }],
+    });
+    const legacyQueued = await staffCaller.production.order.requestP101({ orderPublicId: order3.orderPublicId });
+    const legacy10KeyBody = JSON.stringify({
+      customer_id: "RPCUS-ZEUGREE-A1B2C3D4",
+      order_id: "ORD-2026-28803",
+      packet: "3",
+      tier: "Premium",
+      canon_version: "v3.0",
+      run_mode: "production",
+      client_name: "Zeus Greene",
+      client_email: "zeus@example.test",
+      release_status: "",
+      bundle_scope_manifest: '{"packet_3":"Premium"}',
+    });
+    const legacySha = createHash("sha256").update(legacy10KeyBody, "utf8").digest("hex");
+    const legacyEnc = h.deps.crypto.encrypt(
+      legacy10KeyBody,
+      `integrations.production.dispatch:${legacyQueued.publicId}`,
+    );
+    await tdb.db
+      .update(integrationProductionDispatches)
+      .set({ payloadEnc: legacyEnc, payloadSha256: legacySha })
+      .where(eq(integrationProductionDispatches.publicId, legacyQueued.publicId));
+
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(legacy10KeyBody);
   });
 });

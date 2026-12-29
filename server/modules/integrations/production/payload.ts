@@ -24,8 +24,9 @@ export const CANON_VERSION_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/;
 const PACKET_TIER_SET: ReadonlySet<string> = new Set(PACKET_TIERS);
 const VALID_SINGLE_PACKET_STRINGS: ReadonlySet<string> = new Set(["1", "2", "3", "4", "5", "6"]);
 const MANIFEST_KEY_PATTERN = /^packet_([1-9][0-9]*)$/;
+const ISO_UTC_DATETIME_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
-const P101_EXACT_KEYS = [
+const P101_LEGACY_EXACT_KEYS = [
   "customer_id",
   "order_id",
   "packet",
@@ -37,12 +38,19 @@ const P101_EXACT_KEYS = [
   "release_status",
   "bundle_scope_manifest",
 ] as const;
+
+const P101_EXACT_KEYS = [
+  ...P101_LEGACY_EXACT_KEYS,
+  "order_date",
+  "project_name",
+] as const;
 const P101_KEY_SET: ReadonlySet<string> = new Set(P101_EXACT_KEYS);
+const P101_LEGACY_KEY_SET: ReadonlySet<string> = new Set(P101_LEGACY_EXACT_KEYS);
 
 const P201_EXACT_KEYS = ["customer_id", "order_id", "run_mode"] as const;
 const P201_KEY_SET: ReadonlySet<string> = new Set(P201_EXACT_KEYS);
 
-export interface P101Payload {
+export interface P101LegacyPayload {
   customer_id: string;
   order_id: string;
   packet: string;
@@ -53,6 +61,11 @@ export interface P101Payload {
   client_email: string;
   release_status: string;
   bundle_scope_manifest: string;
+}
+
+export interface P101Payload extends P101LegacyPayload {
+  order_date: string;
+  project_name: string;
 }
 
 export interface P201Payload {
@@ -87,6 +100,8 @@ export type PayloadValidationResult<T> =
 export interface BuildP101Input {
   customerRef: string | null | undefined;
   orderReference: string;
+  orderDate: Date | string;
+  projectName?: string | null;
   canonVersion: string;
   runMode: string;
   clientName: string;
@@ -94,6 +109,12 @@ export interface BuildP101Input {
   releaseStatus?: string;
   packets: readonly OrderPacketSelection[];
   otherItemCount: number;
+}
+
+function isCanonicalIsoUtcString(value: string): boolean {
+  if (!ISO_UTC_DATETIME_PATTERN.test(value)) return false;
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString() === value;
 }
 
 function hasControlChars(value: string): boolean {
@@ -114,7 +135,10 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
  * Validates a candidate P101 payload against every invariant in `P101_PRODUCTION_WEBHOOK_LOGIC_CORRECTED.txt`
  * and `WEBHOOK_TRIGGER_REFERENCE_P101_P201.txt` before queueing or sending.
  */
-export function validateP101(candidate: unknown): PayloadValidationResult<P101Payload> {
+export function validateP101(
+  candidate: unknown,
+  opts?: { allowLegacyPre288?: boolean },
+): PayloadValidationResult<P101Payload> {
   const errors: PayloadValidationIssue[] = [];
 
   if (!isPlainRecord(candidate)) {
@@ -133,10 +157,17 @@ export function validateP101(candidate: unknown): PayloadValidationResult<P101Pa
     });
   }
 
+  const isLegacyStoredShape =
+    opts?.allowLegacyPre288 === true &&
+    !("order_date" in candidate) &&
+    !("project_name" in candidate);
+  const expectedKeys = isLegacyStoredShape ? P101_LEGACY_EXACT_KEYS : P101_EXACT_KEYS;
+  const allowedKeySet = isLegacyStoredShape ? P101_LEGACY_KEY_SET : P101_KEY_SET;
+
   // 2. Enforce exact key set & string-only values (e.g. `packet` must be string `"7"`, never number `7`;
   //    `bundle_scope_manifest` must be an escaped JSON string, never a raw nested object)
   for (const key of Object.keys(candidate)) {
-    if (key !== "order_scope_mode" && !P101_KEY_SET.has(key)) {
+    if (key !== "order_scope_mode" && !allowedKeySet.has(key)) {
       errors.push({
         code: "P101_UNEXPECTED_FIELD",
         message: `Unexpected P101 field: ${key}.`,
@@ -144,7 +175,7 @@ export function validateP101(candidate: unknown): PayloadValidationResult<P101Pa
     }
   }
 
-  for (const requiredKey of P101_EXACT_KEYS) {
+  for (const requiredKey of expectedKeys) {
     const val = candidate[requiredKey];
     if (typeof val !== "string") {
       errors.push({
@@ -348,6 +379,14 @@ export function validateP101(candidate: unknown): PayloadValidationResult<P101Pa
     }
   }
 
+  // 7. Validate `order_date` ISO 8601 UTC format for current payloads
+  if (!isLegacyStoredShape && !isCanonicalIsoUtcString(raw.order_date)) {
+    errors.push({
+      code: "P101_ORDER_DATE_INVALID",
+      message: "order_date must be a canonical ISO 8601 UTC timestamp (Date.prototype.toISOString() form).",
+    });
+  }
+
   if (errors.length > 0) {
     return { ok: false, payload: null, errors };
   }
@@ -414,6 +453,14 @@ export function buildP101Payload(input: BuildP101Input): PayloadValidationResult
     });
   }
 
+  const parsedOrderDate = input.orderDate instanceof Date ? input.orderDate : new Date(input.orderDate);
+  if (Number.isNaN(parsedOrderDate.getTime())) {
+    errors.push({
+      code: "ORDER_DATE_INVALID",
+      message: "Order creation date must be a valid timestamp.",
+    });
+  }
+
   if (errors.length > 0) {
     return { ok: false, payload: null, errors };
   }
@@ -436,6 +483,8 @@ export function buildP101Payload(input: BuildP101Input): PayloadValidationResult
     client_email: input.clientEmail.trim(),
     release_status: (input.releaseStatus ?? "").trim(),
     bundle_scope_manifest: JSON.stringify(manifestObj),
+    order_date: parsedOrderDate.toISOString(),
+    project_name: (input.projectName ?? "").trim(),
   };
 
   return validateP101(candidate);

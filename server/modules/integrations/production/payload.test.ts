@@ -21,11 +21,15 @@ import {
   validateP201,
 } from "./payload.js";
 
+const FIXED_ORDER_DATE = new Date("2026-12-29T22:23:05.000Z");
+
 describe("production webhook payloads — row-by-row verification against P101_CORRECTED & TRIGGER_REFERENCE", () => {
   it("matches Corrected Doc §3A verbatim: Single Packet 1 Premium -> packet='1', tier='Premium', exact 1-entry manifest", () => {
     const built = buildP101Payload({
       customerRef: "RP-CUST-000008",
       orderReference: "RP-C000008-2608-5E4A2D",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Launch Packet",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "John Wick",
@@ -49,6 +53,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         client_email: "test2@readypackets.com",
         release_status: "",
         bundle_scope_manifest: "{\"packet_1\":\"Premium\"}",
+        order_date: "2026-12-29T22:23:05.000Z",
+        project_name: "Zeus Launch Packet",
       },
     });
     expect("order_scope_mode" in (built.payload ?? {})).toBe(false);
@@ -59,6 +65,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const built = buildP101Payload({
       customerRef: "RP-CUST-000008",
       orderReference: "RP-C000008-2608-5E4A2D",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Bundle Packet",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "John Wick",
@@ -85,6 +93,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         client_email: "test2@readypackets.com",
         release_status: "",
         bundle_scope_manifest: "{\"packet_1\":\"Premium\",\"packet_2\":\"Basic\"}",
+        order_date: "2026-12-29T22:23:05.000Z",
+        project_name: "Zeus Bundle Packet",
       },
     });
   });
@@ -94,6 +104,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const built = buildP101Payload({
       customerRef: "dev-001",
       orderReference: "dev-phasei-v11-test-028",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Dev Phase I Run",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "ReadyPackets Dev Test",
@@ -120,6 +132,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         client_email: "dev@test.local",
         release_status: "test_v2_p1_standard_p2_basic_zero_start_after_p104_p105_patch",
         bundle_scope_manifest: "{\"packet_1\":\"Standard\",\"packet_2\":\"Basic\"}",
+        order_date: "2026-12-29T22:23:05.000Z",
+        project_name: "Dev Phase I Run",
       },
     });
 
@@ -138,6 +152,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
         const single = buildP101Payload({
           customerRef: "RP-CUST-000001",
           orderReference: `RP-ORD-${packetNumber}-${tier}`,
+          orderDate: FIXED_ORDER_DATE,
+          projectName: `Packet ${packetNumber}`,
           canonVersion: "ReadyPackets_Production_v2.0",
           runMode: "production",
           clientName: "Ada Lovelace",
@@ -156,6 +172,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const allSix = buildP101Payload({
       customerRef: "RP-CUST-000008",
       orderReference: "RP-ORD-ALL6",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "All Six Packets",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "John Wick",
@@ -183,6 +201,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
       client_email: "test2@readypackets.com",
       release_status: "",
       bundle_scope_manifest: "{\"packet_1\":\"Premium\"}",
+      order_date: "2026-12-29T22:23:05.000Z",
+      project_name: "Zeus Launch Packet",
     };
 
     const invalidMatrix: Array<{ name: string; candidate: unknown; expectedCode: string }> = [
@@ -350,6 +370,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const baseInput = {
       customerRef: "RP-CUST-000008",
       orderReference: "RP-ORD-100",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Launch Packet",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "John Wick",
@@ -453,6 +475,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const built = buildP101Payload({
       customerRef: "RP-CUST-000008",
       orderReference: "RP-C000008-2608-5E4A2D",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Launch Packet",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "John Wick",
@@ -541,6 +565,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const built = buildP101Payload({
       customerRef: "RP-CUST-000008",
       orderReference: "RP-C000008-2608-MAXNAME",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Max Name Packet",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: maxComposedName,
@@ -564,6 +590,8 @@ describe("production webhook payloads — row-by-row verification against P101_C
     const generatedBuilt = buildP101Payload({
       customerRef: "RPCUS-JOHSMIT-F8DU0JR2",
       orderReference: "ORD-2026-1601",
+      orderDate: FIXED_ORDER_DATE,
+      projectName: "Zeus Masked Preview",
       canonVersion: "ReadyPackets_Production_v2.0",
       runMode: "production",
       clientName: "John Smith",
@@ -612,5 +640,115 @@ describe("production webhook payloads — row-by-row verification against P101_C
       expect(later.ok).toBe(true);
       expect(maskLaterPhasePayloadForRole(later.payload!, "staff").customer_id).toBe(nonStandardId);
     }
+  });
+
+  it("Increment 28.8: appends order_date and project_name in exact key order, handles empty/trimmed/160-char project_name, rejects invalid order_date, preserves P201 byte-identically, and supports legacy pre-28.8 stored bodies only when opted in", () => {
+    const fixedDate = new Date("2026-12-29T22:23:05.000Z");
+    const built = buildP101Payload({
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      orderReference: "ORD-2026-2880",
+      orderDate: fixedDate,
+      projectName: "  Zeus Greene Launch  ",
+      canonVersion: "ReadyPackets_Production_v2.0",
+      runMode: "production",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      releaseStatus: "",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+      otherItemCount: 0,
+    });
+    expect(built.ok).toBe(true);
+    expect(Object.keys(built.payload!)).toEqual([
+      "customer_id",
+      "order_id",
+      "packet",
+      "tier",
+      "canon_version",
+      "run_mode",
+      "client_name",
+      "client_email",
+      "release_status",
+      "bundle_scope_manifest",
+      "order_date",
+      "project_name",
+    ]);
+    expect(built.payload?.order_date).toBe("2026-12-29T22:23:05.000Z");
+    expect(built.payload?.project_name).toBe("Zeus Greene Launch");
+
+    // Empty / whitespace / null projectName -> ""
+    for (const emptyName of ["", "   ", null, undefined]) {
+      const emptyBuilt = buildP101Payload({
+        customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+        orderReference: "ORD-2026-2881",
+        orderDate: fixedDate,
+        projectName: emptyName,
+        canonVersion: "ReadyPackets_Production_v2.0",
+        runMode: "production",
+        clientName: "Zeus Greene",
+        clientEmail: "zeus@example.test",
+        packets: [{ packetNumber: 1, tier: "Basic" }],
+        otherItemCount: 0,
+      });
+      expect(emptyBuilt.ok).toBe(true);
+      expect(emptyBuilt.payload?.project_name).toBe("");
+    }
+
+    // Full 160-char project_name preserved with no truncation
+    const maxProjectName = "Z".repeat(160);
+    const maxBuilt = buildP101Payload({
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      orderReference: "ORD-2026-2882",
+      orderDate: fixedDate,
+      projectName: maxProjectName,
+      canonVersion: "ReadyPackets_Production_v2.0",
+      runMode: "production",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 2, tier: "Premium" }],
+      otherItemCount: 0,
+    });
+    expect(maxBuilt.ok).toBe(true);
+    expect(maxBuilt.payload?.project_name).toBe(maxProjectName);
+    expect(maxBuilt.payload?.project_name.length).toBe(160);
+
+    // Invalid order_date rejected
+    for (const badDate of [
+      "2026-12-29",
+      "2026-12-29T22:23:05Z",
+      "2026-12-29T17:23:05.000-05:00",
+      "2026-02-31T00:00:00.000Z",
+      "not-a-date",
+    ]) {
+      const bad = validateP101({ ...built.payload!, order_date: badDate });
+      expect(bad.ok).toBe(false);
+      expect(bad.errors.map((e) => e.code)).toContain("P101_ORDER_DATE_INVALID");
+    }
+
+    // P201 body is byte-identical (exact 3 keys, never includes order_date or project_name)
+    const p201 = buildP201FromDeliveredP101({
+      customerId: "RPCUS-ZEUGREE-A1B2C3D4",
+      orderId: "ORD-2026-2880",
+      runMode: "production",
+    });
+    expect(p201.ok).toBe(true);
+    expect(Object.keys(p201.payload!)).toEqual(["customer_id", "order_id", "run_mode"]);
+    expect(JSON.stringify(p201.payload!)).toBe(
+      '{"customer_id":"RPCUS-ZEUGREE-A1B2C3D4","order_id":"ORD-2026-2880","run_mode":"production"}',
+    );
+    expect(
+      validateP201({
+        ...p201.payload!,
+        order_date: "2026-12-29T22:23:05.000Z",
+        project_name: "Zeus Greene Launch",
+      }).ok,
+    ).toBe(false);
+
+    // Pre-upgrade 10-key stored body rejected by default, accepted only with allowLegacyPre288
+    const { order_date: _od, project_name: _pn, ...legacy10Key } = built.payload!;
+    expect(validateP101(legacy10Key).ok).toBe(false);
+    expect(validateP101(legacy10Key, { allowLegacyPre288: true }).ok).toBe(true);
+    // Partial (only one of the two new keys) is still rejected even with allowLegacyPre288
+    expect(validateP101({ ...legacy10Key, order_date: "2026-12-29T22:23:05.000Z" }, { allowLegacyPre288: true }).ok).toBe(false);
+    expect(validateP101({ ...legacy10Key, project_name: "Zeus Greene Launch" }, { allowLegacyPre288: true }).ok).toBe(false);
   });
 });

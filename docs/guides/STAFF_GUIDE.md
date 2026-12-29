@@ -139,8 +139,9 @@ Both **Phase I intake (P101)** and **Phase II start (P201)** are **manual** oper
      (P101)**. Client name and email are masked in this preview for staff; the server sends the order owner's canonical
      contact details along with `customer_id` (customer ID), `order_id` (order reference), `packet` and `tier`
      (that packet and tier for a single-packet order, or `"7"` and `"Mixed"` when more than one packet is in the order),
-     `bundle_scope_manifest` (escaped JSON string of `packet_<n>` → tier), `canon_version`, `run_mode` and an optional
-     `release_status` (`^[A-Za-z0-9_.-]{0,120}$`, blank by default). `order_scope_mode` is never sent.
+     `bundle_scope_manifest` (escaped JSON string of `packet_<n>` → tier), `canon_version`, `run_mode`, an optional
+     `release_status` (`^[A-Za-z0-9_.-]{0,120}$`, blank by default), `order_date` (ISO 8601 UTC creation timestamp) and
+     `project_name` (trimmed project name, blank when none). `order_scope_mode` is never sent.
   2. Enter an optional **Release status label** only if instructed for a tracked run, choose **Start Phase I**, and confirm
      **Start Phase I** in the **Start Phase I (P101)?** dialog.
   3. Watch the Phase I status badge move from **Queued** / **Sending** to **Delivered**. **Delivered** means the production

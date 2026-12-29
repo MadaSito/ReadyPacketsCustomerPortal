@@ -77,6 +77,7 @@ import {
   RUN_MODE_PATTERN,
   validateLaterPhasePayload,
   validateP101,
+  type P101LegacyPayload,
   type P101Payload,
   type P201Payload,
   type PayloadValidationIssue,
@@ -1629,6 +1630,8 @@ export function createProductionWebhookService(
     const built = buildP101Payload({
       customerRef: owner?.customerRef ?? null,
       orderReference: scope.reference,
+      orderDate: scope.createdAt,
+      projectName: scope.projectName,
       canonVersion: prodState.cfg.canonVersion,
       runMode: prodState.cfg.runMode,
       clientName: owner?.name ?? "",
@@ -1704,7 +1707,7 @@ export function createProductionWebhookService(
       expectedOwnerUserId: number;
       destinationFingerprint: string;
       phase: ProductionPhase;
-      payloadObject: P101Payload | P201Payload;
+      payloadObject: P101Payload | P101LegacyPayload | P201Payload;
       sentCustomerId: string;
       sentOrderId: string;
       sentRunMode: string;
@@ -2232,6 +2235,8 @@ export function createProductionWebhookService(
         const liveP101 = buildP101Payload({
           customerRef: owner.customerRef ?? null,
           orderReference: scope.reference,
+          orderDate: scope.createdAt,
+          projectName: scope.projectName,
           canonVersion: prodState.cfg.canonVersion,
           runMode: prodState.cfg.runMode,
           clientName: owner.name,
@@ -2276,7 +2281,7 @@ export function createProductionWebhookService(
           const parsed: unknown = JSON.parse(payloadJson);
           schemaOk =
             phase === "P101"
-              ? validateP101(parsed).ok
+              ? validateP101(parsed, { allowLegacyPre288: true }).ok
               : validateLaterPhasePayload(phase, parsed, {
                   customerId: row.sentCustomerId,
                   orderId: row.sentOrderId,
@@ -3032,7 +3037,7 @@ export function createProductionWebhookService(
     orderReference: string;
     expectedOwnerUserId: number;
     destinationFingerprint: string;
-    payloadObject: P101Payload | P201Payload;
+    payloadObject: P101Payload | P101LegacyPayload | P201Payload;
     sentCustomerId: string;
     sentOrderId: string;
     sentRunMode: string;
@@ -3545,6 +3550,8 @@ export function createProductionWebhookService(
     const scopeProbe = buildP101Payload({
       customerRef: "CUST-SCOPE-PROBE",
       orderReference: scope.reference,
+      orderDate: scope.createdAt,
+      projectName: scope.projectName,
       canonVersion: "canon-scope-probe",
       runMode: "production",
       clientName: "Scope Probe",
@@ -3614,6 +3621,8 @@ export function createProductionWebhookService(
       const liveP101 = buildP101Payload({
         customerRef: replayCustomerRef,
         orderReference: scope.reference,
+        orderDate: scope.createdAt,
+        projectName: scope.projectName,
         canonVersion: prodState.cfg.canonVersion,
         runMode: prodState.cfg.runMode,
         clientName: owner.name,
@@ -3622,14 +3631,26 @@ export function createProductionWebhookService(
         packets: scope.packets,
         otherItemCount: scope.otherItemCount,
       });
-      if (
-        !liveP101.ok ||
-        !liveP101.payload ||
-        liveP101.payload.customer_id !== targetRow.sentCustomerId ||
-        liveP101.payload.order_id !== targetRow.sentOrderId ||
-        liveP101.payload.run_mode !== targetRow.sentRunMode ||
-        sha256Hex(JSON.stringify(liveP101.payload)) !== targetRow.payloadSha256
-      ) {
+      const currentMatches =
+        liveP101.ok &&
+        liveP101.payload !== null &&
+        liveP101.payload.customer_id === targetRow.sentCustomerId &&
+        liveP101.payload.order_id === targetRow.sentOrderId &&
+        liveP101.payload.run_mode === targetRow.sentRunMode;
+
+      let replayPayloadObject: P101Payload | P101LegacyPayload | null = null;
+      if (currentMatches && liveP101.payload) {
+        if (sha256Hex(JSON.stringify(liveP101.payload)) === targetRow.payloadSha256) {
+          replayPayloadObject = liveP101.payload;
+        } else {
+          // Increment 28.8 (R5): preserve exact pre-upgrade 10-key body when replaying a dispatch stored before order_date/project_name were added.
+          const { order_date: _orderDate, project_name: _projectName, ...legacyPayload } = liveP101.payload;
+          if (sha256Hex(JSON.stringify(legacyPayload)) === targetRow.payloadSha256) {
+            replayPayloadObject = legacyPayload;
+          }
+        }
+      }
+      if (!replayPayloadObject) {
         await recordRefusedAuditInTx(tx, {
           phase: "P101",
           orderPublicId,
@@ -3648,7 +3669,7 @@ export function createProductionWebhookService(
         };
       }
 
-      const p = liveP101.payload;
+      const p = replayPayloadObject;
       return {
         ok: true,
         prepared: {

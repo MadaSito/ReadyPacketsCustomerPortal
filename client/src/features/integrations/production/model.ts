@@ -119,6 +119,8 @@ export interface P101Payload {
   client_email: string;
   release_status: string;
   bundle_scope_manifest: string;
+  order_date: string;
+  project_name: string;
 }
 
 export interface P201Payload {

@@ -2890,6 +2890,12 @@ Key administrator controls and guarantees:
   orders send that packet number (`"1"`–`"6"`) and tier; multi-packet orders send `packet = "7"` and `tier = "Mixed"`.
   `bundle_scope_manifest` is sent as an escaped JSON string (`"{\"packet_1\":\"Premium\"}"`), and `order_scope_mode` is
   never sent. Contradictory combinations are refused before anything is queued (`integration.production.dispatch.refused`).
+- **Phase I (P101) payload fields (exact order)**: `customer_id`, `order_id`, `packet`, `tier`, `canon_version`,
+  `run_mode`, `client_name`, `client_email`, `release_status`, `bundle_scope_manifest`, `order_date`, `project_name`.
+  `order_date` is the order's creation timestamp (`orders.created_at`) formatted as an ISO 8601 UTC string
+  (`YYYY-MM-DDTHH:mm:ss.sssZ`, never the send or retry clock). `project_name` is the order's stored project name, trimmed
+  (`""` when blank; for an add-on order, its own project name). Runs queued before an upgrade resend their snapshotted
+  body as stored without rewriting it.
 - **Start Phase I** (**Phase I intake (P101)**): writes an encrypted outbox record in the same database transaction and
   delivers it via the background job worker with `Idempotency-Key`, `X-ReadyPackets-Delivery` and correlation headers.
 - **Start Phase II** (**Phase II start (P201)**): enabled only after Phase I (`P101`) for the same order reaches

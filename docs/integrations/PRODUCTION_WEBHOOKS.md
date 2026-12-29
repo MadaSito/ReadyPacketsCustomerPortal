@@ -84,16 +84,18 @@ ReadyPackets dispatches outbound HTTPS JSON webhooks to the configured productio
 
 ```json
 {
-  "customer_id": "RP-9A8B7C6",
+  "customer_id": "RPCUS-ZEUGREE-A1B2C3D4",
   "order_id": "ORD-2026-0777",
   "packet": "7",
   "tier": "Mixed",
   "canon_version": "v3.0",
   "run_mode": "production",
-  "client_name": "Morgan Sterling",
-  "client_email": "morgan@sterling.example.test",
+  "client_name": "Zeus Greene",
+  "client_email": "zeus@example.test",
   "release_status": "",
-  "bundle_scope_manifest": "{\"packet_2\":\"Basic\",\"packet_6\":\"Premium\"}"
+  "bundle_scope_manifest": "{\"packet_2\":\"Basic\",\"packet_6\":\"Premium\"}",
+  "order_date": "2026-12-29T22:23:05.000Z",
+  "project_name": "Zeus Launch Packet"
 }
 ```
 
@@ -108,7 +110,11 @@ Field validation rules (`validateP101` / `buildP101Payload` in `server/modules/i
 - `client_name`: Required trimmed customer full name (`1..200` printable chars).
 - `client_email`: Required valid customer email (`<= 254` chars).
 - `release_status`: Optional operator string (`<= 120` printable chars); defaults to `""` when omitted (`PW-08`).
-- `bundle_scope_manifest`: `""` when `packet` is `"1".."6"`; canonical JSON object string (`"{\"packet_2\":\"Basic\",\"packet_6\":\"Premium\"}"`) with `>= 2` ascending `packet_1..packet_6` keys when `packet === "7"`.
+- `bundle_scope_manifest`: Canonical JSON object string mapping ascending `packet_1..packet_6` keys to tiers (`"{\"packet_1\":\"Premium\"}"` for single-packet orders; `"{\"packet_2\":\"Basic\",\"packet_6\":\"Premium\"}"` for multi-packet bundles).
+- `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (e.g. `"2026-12-29T22:23:05.000Z"`). Never uses the send or retry clock.
+- `project_name`: Order's stored project name from `orders.project_name`, trimmed as a string (`""` when empty; for an add-on order, its own project name). No truncation beyond the stored column value.
+
+Note on snapshotted runs: `P101` payloads are serialized, hashed (`payload_sha256`), and encrypted (`payload_enc`) at queue time. Automatic retries resend the snapshotted bytes unchanged, and runs queued before `order_date` and `project_name` were added resend as stored without rewriting their body. `P201`–`P401` payloads remain unchanged (`customer_id`, `order_id`, `run_mode`).
 
 ### 3.2 `P201`, `P301` & `P401` — Downstream Phase Payload (`P201Payload` / `P301Payload` / `P401Payload`)
 
