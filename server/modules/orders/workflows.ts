@@ -77,6 +77,23 @@ export const PUBLISH_DENIED_REASON_CODES: ReadonlySet<string> = new Set([
   "WORKFLOW_ARCHIVED",
 ]);
 
+/**
+ * Increment 28.7 (C3): closed set of workflow lifecycle refusals audited as
+ * `workflow.archive_refused`, `workflow.restore_refused`, or `workflow.delete_refused`.
+ * Everything else (`STEP_UP_REQUIRED`, `STALE_VERSION`, `WORKFLOW_NOT_FOUND`, actor/capability
+ * errors, and session/infrastructure errors) is rethrown unchanged without emitting these events.
+ */
+export const WORKFLOW_LIFECYCLE_REFUSAL_REASON_CODES: ReadonlySet<string> = new Set([
+  "WORKFLOW_IS_DEFAULT",
+  "WORKFLOW_NOT_PUBLISHED",
+  "WORKFLOW_DRAFT_EXISTS",
+  "WORKFLOW_ALREADY_ARCHIVED",
+  "WORKFLOW_NOT_ARCHIVED",
+  "WORKFLOW_DELETE_CONFIRMATION_MISMATCH",
+  "WORKFLOW_IN_USE",
+  "WORKFLOW_IN_USE_BY_RULES",
+]);
+
 export interface WorkflowDeps {
   db: Db;
   clock: Clock;
@@ -284,14 +301,36 @@ export function createWorkflowService(deps: WorkflowDeps) {
   }
 
   async function currentDefault(db: DbOrTx, options?: { forShare?: boolean }): Promise<BoundWorkflow | null> {
-    const query = db
-      .select({ currentVersionId: orderWorkflows.currentVersionId })
-      .from(orderWorkflows)
-      .where(eq(orderWorkflows.isDefault, true))
-      .orderBy(asc(orderWorkflows.id))
-      .limit(1);
-    const [row] = options?.forShare ? await query.for("share") : await query;
-    return row?.currentVersionId ? byVersionId(db, row.currentVersionId) : null;
+    if (!options?.forShare) {
+      const [row] = await db
+        .select({ currentVersionId: orderWorkflows.currentVersionId })
+        .from(orderWorkflows)
+        .where(eq(orderWorkflows.isDefault, true))
+        .orderBy(asc(orderWorkflows.id))
+        .limit(1);
+      return row?.currentVersionId ? byVersionId(db, row.currentVersionId) : null;
+    }
+    // Increment 28.7 (C2): two-step primary-key point lock so order creation only S-locks
+    // the single default row rather than scanning and locking unrelated rows under REPEATABLE READ.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      const [candidate] = await db
+        .select({ id: orderWorkflows.id })
+        .from(orderWorkflows)
+        .where(eq(orderWorkflows.isDefault, true))
+        .orderBy(asc(orderWorkflows.id))
+        .limit(1);
+      if (!candidate) return null;
+      const [locked] = await db
+        .select({ isDefault: orderWorkflows.isDefault, currentVersionId: orderWorkflows.currentVersionId })
+        .from(orderWorkflows)
+        .where(eq(orderWorkflows.id, candidate.id))
+        .limit(1)
+        .for("share");
+      if (locked?.isDefault) {
+        return locked.currentVersionId ? byVersionId(db, locked.currentVersionId) : null;
+      }
+    }
+    return null;
   }
 
   /** Inserts the standard workflow as the default (caller verified none exists). `principal` null = system. */
@@ -352,7 +391,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
             break;
           }
         } catch {
-          // Malformed JSON ignored safely.
+          // Fail closed: raw JSON contains workflowKey and could not be parsed.
+          hit = true;
+          break;
         }
       }
       if (hit) matches += 1;
@@ -406,7 +447,7 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return { orderCount, relatedCount };
   }
 
-  /** Increment 28.7 (R7 / A8): writes lifecycle refusal audit events outside any rolled-back transaction. */
+  /** Increment 28.7 (R7 / A8 / C3): writes lifecycle refusal audit events outside any rolled-back transaction. */
   async function auditLifecycleRefusal(
     principal: SessionPrincipal,
     eventName: "workflow.archive_refused" | "workflow.restore_refused" | "workflow.delete_refused",
@@ -416,26 +457,32 @@ export function createWorkflowService(deps: WorkflowDeps) {
     error: DomainError,
     safeCounts?: Record<string, number>,
   ): Promise<void> {
+    if (!WORKFLOW_LIFECYCLE_REFUSAL_REASON_CODES.has(error.reasonCode)) return;
+    const sessionActor = getRequestContext()?.actor;
+    if (!sessionActor || sessionActor.userId !== principal.userId || sessionActor.sessionId !== principal.sessionId) return;
     const attributes: Record<string, string | number | boolean> = {
       reason_code: error.reasonCode,
     };
     if (workflowKey && workflowKey.length <= 128 && ATTRIBUTE_STRING_RE.test(workflowKey)) {
       attributes.workflow_key = workflowKey;
     }
-    const correlationId = getRequestContext()?.correlationId;
-    await deps.audit.record({
-      category: "admin",
-      eventName,
-      action,
-      outcome: "denied",
-      severity: "WARN",
-      actor: { userId: principal.userId, role: principal.role },
-      resource: { type: "order_workflow", publicId: workflowPublicId },
-      reasonCode: error.reasonCode,
-      ...(correlationId ? { correlationId } : {}),
-      attributes,
-      ...(safeCounts && Object.keys(safeCounts).length > 0 ? { safeCounts } : {}),
-    });
+    const resourcePublicId = ULID_PATTERN.test(workflowPublicId) ? workflowPublicId : null;
+    try {
+      await deps.audit.record({
+        category: "admin",
+        eventName,
+        action,
+        outcome: "denied",
+        severity: "WARN",
+        actor: { userId: principal.userId, role: principal.role },
+        resource: { type: "order_workflow", publicId: resourcePublicId },
+        reasonCode: error.reasonCode,
+        attributes,
+        ...(safeCounts && Object.keys(safeCounts).length > 0 ? { safeCounts } : {}),
+      });
+    } catch {
+      // The refusal stands regardless; nothing was written that needs audit atomicity.
+    }
   }
 
   /** Re-validates the actor in-tx and, for publish-class writes, requires a fresh PERSISTED step-up. */

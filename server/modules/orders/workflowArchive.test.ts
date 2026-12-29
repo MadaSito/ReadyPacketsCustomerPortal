@@ -10,7 +10,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq } from "drizzle-orm";
 import { DomainError } from "../../core/errors.js";
 import { ulid } from "../../core/ids.js";
-import { newRequestContext } from "../../core/requestContext.js";
+import { newRequestContext, runWithRequestContext } from "../../core/requestContext.js";
+import type { SessionPrincipal } from "../../core/types.js";
 import type { Services } from "../../container.js";
 import { createCallerFactory } from "../../trpc/trpc.js";
 import { createTestDeps, type fakePrincipal, type TestHarness } from "../../../tests/helpers/fakes.js";
@@ -30,6 +31,7 @@ import {
   orderWorkflowVersions,
 } from "./schema.js";
 import { BLANK_DRAFT } from "./workflowDesign.js";
+import { WORKFLOW_LIFECYCLE_REFUSAL_REASON_CODES } from "./workflows.js";
 import { FakeEngagement, FakeFiles, fakeIdentity, idemKey, insertUser, type TestUser } from "./testSupport.js";
 
 let t: TestDb;
@@ -60,6 +62,12 @@ const call = (principal: ReturnType<typeof fakePrincipal> | null) =>
     request: newRequestContext("test"),
     transport: { issue() {}, clear() {} },
   });
+
+function withActor<T>(principal: SessionPrincipal, fn: () => Promise<T>): Promise<T> {
+  const ctx = newRequestContext("test");
+  ctx.actor = { userId: principal.userId, role: principal.role, sessionId: principal.sessionId };
+  return runWithRequestContext(ctx, fn);
+}
 
 async function publishNewWorkflow(workflowKey: string, name: string, makeDefault = false) {
   const draft = await mod.workflows.createDraft(admin.principal, { from: "blank", workflowKey, name });
@@ -134,10 +142,21 @@ beforeEach(() => {
 });
 
 describe("Increment 28.7 — archive, restore, and archived guards", () => {
-  it("refuses archiving the default, an unpublished workflow, an open draft, stale version, or already-archived workflow and audits refusals outside rolled-back tx", async () => {
+  it("refuses archiving the default, an unpublished workflow, an open draft, stale version, or already-archived workflow and audits closed-set refusals outside rolled-back tx", async () => {
+    expect([...WORKFLOW_LIFECYCLE_REFUSAL_REASON_CODES].sort()).toEqual([
+      "WORKFLOW_ALREADY_ARCHIVED",
+      "WORKFLOW_DELETE_CONFIRMATION_MISMATCH",
+      "WORKFLOW_DRAFT_EXISTS",
+      "WORKFLOW_IN_USE",
+      "WORKFLOW_IN_USE_BY_RULES",
+      "WORKFLOW_IS_DEFAULT",
+      "WORKFLOW_NOT_ARCHIVED",
+      "WORKFLOW_NOT_PUBLISHED",
+    ]);
+
     const std = (await wfRow(standardId))!;
     await expectError(
-      mod.workflows.archive(admin.principal, { workflowId: standardId, expectedVersion: std.version }),
+      withActor(admin.principal, () => mod.workflows.archive(admin.principal, { workflowId: standardId, expectedVersion: std.version })),
       "CONFLICT:WORKFLOW_IS_DEFAULT",
     );
     expect(h.audit.named("workflow.archive_refused").at(-1)).toMatchObject({
@@ -145,6 +164,22 @@ describe("Increment 28.7 — archive, restore, and archived guards", () => {
       reasonCode: "WORKFLOW_IS_DEFAULT",
       attributes: { reason_code: "WORKFLOW_IS_DEFAULT", workflow_key: "standard" },
     });
+
+    // Audit failure never replaces the original refusal error (C3)
+    h.audit.failRecords = true;
+    await expectError(
+      withActor(admin.principal, () => mod.workflows.archive(admin.principal, { workflowId: standardId, expectedVersion: std.version })),
+      "CONFLICT:WORKFLOW_IS_DEFAULT",
+    );
+    h.audit.failRecords = false;
+
+    // Without matching session actor in request context, no refusal event is written (C3)
+    h.audit.clear();
+    await expectError(
+      mod.workflows.archive(admin.principal, { workflowId: standardId, expectedVersion: std.version }),
+      "CONFLICT:WORKFLOW_IS_DEFAULT",
+    );
+    expect(h.audit.named("workflow.archive_refused")).toHaveLength(0);
 
     // Unpublished workflow row
     const unpubId = ulid(h.clock.now().getTime());
@@ -155,7 +190,7 @@ describe("Increment 28.7 — archive, restore, and archived guards", () => {
       isDefault: false,
     });
     await expectError(
-      mod.workflows.archive(admin.principal, { workflowId: unpubId, expectedVersion: 1 }),
+      withActor(admin.principal, () => mod.workflows.archive(admin.principal, { workflowId: unpubId, expectedVersion: 1 })),
       "VALIDATION:WORKFLOW_NOT_PUBLISHED",
     );
     expect(h.audit.named("workflow.archive_refused").at(-1)).toMatchObject({
@@ -171,7 +206,7 @@ describe("Increment 28.7 — archive, restore, and archived guards", () => {
       workflowId: pub.workflowPublicId,
     });
     const draftErr = await expectError(
-      mod.workflows.archive(admin.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version }),
+      withActor(admin.principal, () => mod.workflows.archive(admin.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version })),
       "CONFLICT:WORKFLOW_DRAFT_EXISTS",
     );
     expect(draftErr.details).toMatchObject({ draftId: openDraft.publicId });
@@ -180,18 +215,38 @@ describe("Increment 28.7 — archive, restore, and archived guards", () => {
       safeCounts: { open_drafts: 1 },
     });
 
-    // Stale version
+    // Stale version, missing workflow, and stale step-up emit NO *_refused audit events (C3)
     await mod.workflows.discardDraft(admin.principal, { draftId: openDraft.publicId, expectedVersion: 1 });
+    h.audit.clear();
     await expectError(
-      mod.workflows.archive(admin.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version + 99 }),
+      withActor(admin.principal, () => mod.workflows.archive(admin.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version + 99 })),
       "CONFLICT:STALE_VERSION",
     );
-
-    // Step-up required
     await expectError(
-      mod.workflows.archive(adminNoStepUp.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version }),
+      withActor(admin.principal, () => mod.workflows.archive(admin.principal, { workflowId: ulid(h.clock.now().getTime()), expectedVersion: 1 })),
+      "NOT_FOUND:WORKFLOW_NOT_FOUND",
+    );
+    await expectError(
+      withActor(adminNoStepUp.principal, () => mod.workflows.archive(adminNoStepUp.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version })),
       "STEP_UP_REQUIRED:STEP_UP_REQUIRED",
     );
+    await expectError(
+      withActor(adminNoStepUp.principal, () => mod.workflows.restore(adminNoStepUp.principal, { workflowId: pub.workflowPublicId, expectedVersion: row.version })),
+      "STEP_UP_REQUIRED:STEP_UP_REQUIRED",
+    );
+    await expectError(
+      withActor(adminNoStepUp.principal, () =>
+        mod.workflows.deletePermanently(adminNoStepUp.principal, {
+          workflowId: pub.workflowPublicId,
+          expectedVersion: row.version,
+          confirmation: "Draft Block Flow",
+        }),
+      ),
+      "STEP_UP_REQUIRED:STEP_UP_REQUIRED",
+    );
+    expect(h.audit.named("workflow.archive_refused")).toHaveLength(0);
+    expect(h.audit.named("workflow.restore_refused")).toHaveLength(0);
+    expect(h.audit.named("workflow.delete_refused")).toHaveLength(0);
 
     // Success archive
     h.audit.clear();
@@ -304,7 +359,7 @@ describe("Increment 28.7 — archive, restore, and archived guards", () => {
 
     // Restoring an active workflow is refused + audited
     await expectError(
-      mod.workflows.restore(admin.principal, { workflowId: pub.workflowPublicId, expectedVersion: restored.rowVersion }),
+      withActor(admin.principal, () => mod.workflows.restore(admin.principal, { workflowId: pub.workflowPublicId, expectedVersion: restored.rowVersion })),
       "CONFLICT:WORKFLOW_NOT_ARCHIVED",
     );
     expect(h.audit.named("workflow.restore_refused").at(-1)).toMatchObject({
@@ -335,11 +390,13 @@ describe("Increment 28.7 — deletePermanently (R5, A3, A4, A9)", () => {
 
     // A9: server enforces exact trimmed name confirmation
     await expectError(
-      mod.workflows.deletePermanently(admin.principal, {
-        workflowId: pub.workflowPublicId,
-        expectedVersion: archived.rowVersion,
-        confirmation: "delete guard flow",
-      }),
+      withActor(admin.principal, () =>
+        mod.workflows.deletePermanently(admin.principal, {
+          workflowId: pub.workflowPublicId,
+          expectedVersion: archived.rowVersion,
+          confirmation: "delete guard flow",
+        }),
+      ),
       "VALIDATION:WORKFLOW_DELETE_CONFIRMATION_MISMATCH",
     );
     expect(h.audit.named("workflow.delete_refused").at(-1)).toMatchObject({
@@ -370,11 +427,13 @@ describe("Increment 28.7 — deletePermanently (R5, A3, A4, A9)", () => {
       requestId: "req-test-1",
     });
     const accErr = await expectError(
-      mod.workflows.deletePermanently(admin.principal, {
-        workflowId: pub.workflowPublicId,
-        expectedVersion: archived.rowVersion,
-        confirmation: "  Delete Guard Flow  ",
-      }),
+      withActor(admin.principal, () =>
+        mod.workflows.deletePermanently(admin.principal, {
+          workflowId: pub.workflowPublicId,
+          expectedVersion: archived.rowVersion,
+          confirmation: "  Delete Guard Flow  ",
+        }),
+      ),
       "CONFLICT:WORKFLOW_IN_USE",
     );
     expect(accErr.details).toMatchObject({ orderCount: 0, relatedCount: 1 });
@@ -400,11 +459,13 @@ describe("Increment 28.7 — deletePermanently (R5, A3, A4, A9)", () => {
       updatedAt: h.clock.now(),
     });
     const ruleErr = await expectError(
-      mod.workflows.deletePermanently(admin.principal, {
-        workflowId: pub.workflowPublicId,
-        expectedVersion: archived.rowVersion,
-        confirmation: "Delete Guard Flow",
-      }),
+      withActor(admin.principal, () =>
+        mod.workflows.deletePermanently(admin.principal, {
+          workflowId: pub.workflowPublicId,
+          expectedVersion: archived.rowVersion,
+          confirmation: "Delete Guard Flow",
+        }),
+      ),
       "CONFLICT:WORKFLOW_IN_USE_BY_RULES",
     );
     expect(ruleErr.details).toMatchObject({ ruleCount: 1 });
@@ -413,6 +474,34 @@ describe("Increment 28.7 — deletePermanently (R5, A3, A4, A9)", () => {
       safeCounts: { rule_count: 1 },
     });
     await t.db.delete(automations).where(eq(automations.publicId, rulePublicId));
+
+    // C4: malformed JSON containing workflowKey fails closed and still refuses deletion
+    const corruptRulePublicId = ulid(h.clock.now().getTime());
+    await t.db.insert(automations).values({
+      publicId: corruptRulePublicId,
+      name: "Corrupt JSON workflow rule",
+      enabled: true,
+      triggerMode: "event",
+      triggerEventName: "order.created",
+      conditionsJson: "{not-valid-json:\"del_guard_flow\"",
+      actionsJson: JSON.stringify([]),
+      createdByUserId: admin.principal.userId,
+      updatedByUserId: admin.principal.userId,
+      createdAt: h.clock.now(),
+      updatedAt: h.clock.now(),
+    });
+    const corruptRuleErr = await expectError(
+      withActor(admin.principal, () =>
+        mod.workflows.deletePermanently(admin.principal, {
+          workflowId: pub.workflowPublicId,
+          expectedVersion: archived.rowVersion,
+          confirmation: "Delete Guard Flow",
+        }),
+      ),
+      "CONFLICT:WORKFLOW_IN_USE_BY_RULES",
+    );
+    expect(corruptRuleErr.details).toMatchObject({ ruleCount: 1 });
+    await t.db.delete(automations).where(eq(automations.publicId, corruptRulePublicId));
 
     // Seed auto-queue entry (A4) and an import history row (A3: must stay untouched)
     await writeSetting(h.deps.settings, INTEGRATIONS_PRODUCTION_WORKFLOW_AUTO_QUEUE, {
@@ -619,5 +708,63 @@ describe("Increment 28.7 — router authz for archive, restore, deletePermanentl
       confirmation: "Router Auth Flow",
     });
     expect(del.workflowPublicId).toBe(pub.workflowPublicId);
+  });
+
+  it("C2 two-connection lock scope: currentDefault(forShare) blocks concurrent setDefault until commit without blocking non-default workflow publish", async () => {
+    const candidateDefault = await publishNewWorkflow("lock_cand_def", "Lock Candidate Default");
+    const nonDefaultFlow = await publishNewWorkflow("lock_non_def", "Lock Non-Default");
+    const nonDefaultDraft = await mod.workflows.createDraft(admin.principal, {
+      from: "copy",
+      copyVersionId: nonDefaultFlow.versionPublicId,
+      workflowId: nonDefaultFlow.workflowPublicId,
+    });
+
+    let releaseTxA!: () => void;
+    const txARelease = new Promise<void>((resolve) => {
+      releaseTxA = resolve;
+    });
+    let txAHoldsShare!: () => void;
+    const txALocked = new Promise<void>((resolve) => {
+      txAHoldsShare = resolve;
+    });
+
+    const txAPromise = t.db.transaction(async (txA) => {
+      const bound = await mod.workflows.currentDefault(txA, { forShare: true });
+      expect(bound?.workflowKey).toBe("standard");
+      txAHoldsShare();
+      await txARelease;
+    });
+
+    await txALocked;
+
+    // Connection B (1): publishing a DIFFERENT, non-default workflow MUST NOT be blocked by Tx A
+    const publishedNonDefault = await mod.workflows.publishDraft(admin.principal, {
+      draftId: nonDefaultDraft.publicId,
+      expectedVersion: 1,
+      makeDefault: false,
+    });
+    expect(publishedNonDefault.versionNumber).toBe(2);
+
+    // Connection B (2): setDefault MUST wait for Tx A's FOR SHARE on the default row
+    let setDefaultSettled = false;
+    const setDefaultPromise = mod.workflows
+      .setDefault(admin.principal, { workflowId: candidateDefault.workflowPublicId })
+      .then((res) => {
+        setDefaultSettled = true;
+        return res;
+      });
+
+    // Give InnoDB time to block setDefault on the default row's S-lock
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(setDefaultSettled).toBe(false);
+
+    // Release Tx A -> setDefault completes immediately
+    releaseTxA();
+    await txAPromise;
+    const setResult = await setDefaultPromise;
+    expect(setResult.changed).toBe(true);
+
+    // Restore standard as default for test cleanliness
+    await mod.workflows.setDefault(admin.principal, { workflowId: standardId });
   });
 });

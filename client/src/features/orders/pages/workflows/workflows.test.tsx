@@ -1076,7 +1076,9 @@ describe("increment 28.7: archive, restore, and permanent delete on the workflow
     const { container } = renderUi(<AdminWorkflowsPage />, { path: "/admin/workflows" });
     const toggle = await screen.findByRole("button", { name: "Archived workflows (2)" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
-    expect(screen.queryByText("Legacy Used")).not.toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-controls", "archived-workflows-panel");
+    expect(document.getElementById("archived-workflows-panel")).toHaveAttribute("hidden");
+    expect(screen.getByText("Legacy Used")).not.toBeVisible();
 
     // Expand archived section
     await user.click(toggle);

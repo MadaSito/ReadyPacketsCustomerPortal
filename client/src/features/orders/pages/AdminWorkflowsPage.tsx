@@ -399,9 +399,8 @@ export default function AdminWorkflowsPage() {
                 </button>
               </h2>
             </div>
-            {archivedOpen ? (
-              <div id="archived-workflows-panel" className="mt-4 grid gap-4 lg:grid-cols-2">
-                {archivedRows.map((wf) => {
+            <div id="archived-workflows-panel" hidden={!archivedOpen} className="mt-4 grid gap-4 lg:grid-cols-2">
+              {archivedRows.map((wf) => {
                   const hasOrders = (wf.orderCount ?? 0) > 0;
                   const countText = `${wf.orderCount} ${wf.orderCount === 1 ? "order" : "orders"}`;
                   const blockedId = `delete-blocked-${wf.publicId}`;
@@ -489,8 +488,7 @@ export default function AdminWorkflowsPage() {
                     </Card>
                   );
                 })}
-              </div>
-            ) : null}
+            </div>
           </section>
         ) : null}
       </div>
