@@ -1279,4 +1279,25 @@ describe("cross-customer isolation (assembled system)", () => {
       .map(([path, procedure]) => `${path} (${inputKeys(procedure).join(", ")})`);
     expect(missing).toEqual([]);
   });
+
+  it("Increment 28.7: workflow archive, restore, and deletePermanently reject anonymous and customer callers and require step-up for admin", async () => {
+    const anon = sys.browser();
+    const workflows = Browser.ok(await admin.browser.query<{ publicId: string; rowVersion: number; name: string }[]>("orders.admin.workflows.list"));
+    const target = workflows[0]!;
+    const cases = [
+      { path: "orders.admin.workflows.archive", input: { workflowId: target.publicId, expectedVersion: target.rowVersion } },
+      { path: "orders.admin.workflows.restore", input: { workflowId: target.publicId, expectedVersion: target.rowVersion } },
+      { path: "orders.admin.workflows.deletePermanently", input: { workflowId: target.publicId, expectedVersion: target.rowVersion, confirmation: target.name } },
+    ] as const;
+    sys.clock.advance(STEP_UP_MAX_AGE_MS + 1000);
+    for (const c of cases) {
+      const unauth = await anon.mutate(c.path, c.input);
+      expect(unauth.status).toBe(401);
+      const cust = await a.browser.mutate(c.path, c.input);
+      expect(cust.status).toBe(403);
+      const staleAdmin = await admin.browser.mutate(c.path, c.input);
+      expect(staleAdmin.status).toBe(403);
+      expect(staleAdmin.error?.safe.domainCode).toBe("STEP_UP_REQUIRED");
+    }
+  });
 });

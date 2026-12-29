@@ -8,7 +8,7 @@
  * workflow (confirm dialog, step-up; the server switches the single default in one audited transaction).
  */
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Copy, Workflow } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Copy, RotateCcw, Trash2, Workflow } from "lucide-react";
 import { useRef, useState, type Ref, type RefObject } from "react";
 import { Link, useLocation } from "wouter";
 import { errorMessage, safeError, useTRPC } from "@/lib/trpc";
@@ -41,9 +41,16 @@ export default function AdminWorkflowsPage() {
   const convertDefault = useMutation(trpc.orders.admin.workflows.phases.convertDefault.mutationOptions());
   const [convertAsk, setConvertAsk] = useState<{ draftId: string; draftName: string } | null>(null);
   const [makingDefault, setMakingDefault] = useState<WorkflowListRow | null>(null);
+  const [archiving, setArchiving] = useState<WorkflowListRow | null>(null);
+  const [restoring, setRestoring] = useState<WorkflowListRow | null>(null);
+  const [deleting, setDeleting] = useState<WorkflowListRow | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   // Where focus goes when the "Set as default" dialog closes: the clicked button on cancel, the summary on success
   // (the new default's button disappears).
   const defaultFocus = useRef<HTMLElement | null>(null);
+  const archiveFocus = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef<HTMLElement | null>(null);
+  const deleteFocus = useRef<HTMLElement | null>(null);
   const discardFocus = useRef<HTMLElement | null>(null);
   const summaryRef = useRef<HTMLParagraphElement>(null);
 
@@ -146,8 +153,10 @@ export default function AdminWorkflowsPage() {
       </>
     );
   const rows = workflows.data;
+  const activeRows = rows.filter((wf) => !wf.archivedAt);
+  const archivedRows = rows.filter((wf) => Boolean(wf.archivedAt));
   const draftRows = drafts.data ?? [];
-  const defaultWorkflow = rows.find((wf) => wf.isDefault && wf.currentVersionPublicId) ?? null;
+  const defaultWorkflow = activeRows.find((wf) => wf.isDefault && wf.currentVersionPublicId) ?? null;
   // Lead QA (8): keyed on the default workflow, so new orders can't silently keep using a phase-less default.
   const showPhasesNotice = !noticeDismissed && defaultWorkflow !== null && (defaultWorkflow.definition?.stages?.length ?? 0) === 0;
   return (
@@ -187,7 +196,7 @@ export default function AdminWorkflowsPage() {
             </div>
           </section>
         ) : null}
-        {rows.length === 0 ? (
+        {activeRows.length === 0 ? (
           <EmptyState
             icon={Workflow}
             title="No workflow installed yet"
@@ -200,7 +209,7 @@ export default function AdminWorkflowsPage() {
           />
         ) : (
           <div className="grid gap-4 lg:grid-cols-2">
-            {rows.map((wf) => (
+            {activeRows.map((wf) => (
               <Card
                 key={wf.publicId}
                 as="article"
@@ -257,6 +266,21 @@ export default function AdminWorkflowsPage() {
                       </Link>
                     ) : null}
                     {transfer.exportAction(wf.workflowKey, wf.name)}
+                    {!wf.isDefault && wf.currentVersionPublicId ? (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className="min-h-11 min-w-11"
+                        leadingIcon={<Archive aria-hidden="true" />}
+                        aria-label={`Archive ${wf.name}`}
+                        onClick={(event) => {
+                          archiveFocus.current = event.currentTarget;
+                          setArchiving(wf);
+                        }}
+                      >
+                        Archive
+                      </Button>
+                    ) : null}
                   </div>
                 }
               >
@@ -359,6 +383,114 @@ export default function AdminWorkflowsPage() {
             </div>
           )}
         />
+        {archivedRows.length > 0 ? (
+          <section aria-labelledby="archived-workflows-heading" className="rounded-[var(--radius-card)] border border-line bg-surface p-4 sm:p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 id="archived-workflows-heading" className="text-base font-semibold text-ink">
+                <button
+                  type="button"
+                  aria-expanded={archivedOpen}
+                  aria-controls="archived-workflows-panel"
+                  className="inline-flex min-h-11 items-center gap-2 rounded-md px-1 text-left font-semibold text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus"
+                  onClick={() => setArchivedOpen((open) => !open)}
+                >
+                  {archivedOpen ? <ChevronDown className="h-4 w-4 shrink-0" aria-hidden="true" /> : <ChevronRight className="h-4 w-4 shrink-0" aria-hidden="true" />}
+                  <span>{`Archived workflows (${archivedRows.length})`}</span>
+                </button>
+              </h2>
+            </div>
+            <div id="archived-workflows-panel" hidden={!archivedOpen} className="mt-4 grid gap-4 lg:grid-cols-2">
+              {archivedRows.map((wf) => {
+                  const hasOrders = (wf.orderCount ?? 0) > 0;
+                  const countText = `${wf.orderCount} ${wf.orderCount === 1 ? "order" : "orders"}`;
+                  const blockedId = `delete-blocked-${wf.publicId}`;
+                  return (
+                    <Card
+                      key={wf.publicId}
+                      as="article"
+                      title={wf.name}
+                      description={`${wf.workflowKey} · version ${wf.versionNumber}`}
+                      actions={<Badge tone="neutral">Archived</Badge>}
+                      footer={
+                        <div className="flex flex-col gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              className="min-h-11 min-w-11"
+                              leadingIcon={<RotateCcw aria-hidden="true" />}
+                              aria-label={`Restore ${wf.name}`}
+                              onClick={(event) => {
+                                restoreFocus.current = event.currentTarget;
+                                setRestoring(wf);
+                              }}
+                            >
+                              Restore
+                            </Button>
+                            {wf.currentVersionPublicId ? (
+                              <Button
+                                size="sm"
+                                variant="secondary"
+                                className="min-h-11 min-w-11"
+                                leadingIcon={<Copy aria-hidden="true" />}
+                                aria-label={`Clone ${wf.name}`}
+                                onClick={() =>
+                                  setCloning({
+                                    kind: "workflow",
+                                    workflowPublicId: wf.publicId,
+                                    workflowName: wf.name,
+                                    defaultVersionPublicId: wf.currentVersionPublicId!,
+                                  })
+                                }
+                              >
+                                Clone
+                              </Button>
+                            ) : null}
+                            <Link
+                              href={`/admin/workflows/${wf.publicId}/versions`}
+                              aria-label={`Versions of ${wf.name}`}
+                              className="inline-flex min-h-11 items-center px-1 text-sm font-semibold text-link underline-offset-2 hover:underline"
+                            >
+                              Versions
+                            </Link>
+                            <Button
+                              size="sm"
+                              variant="danger"
+                              className="min-h-11 min-w-11"
+                              leadingIcon={<Trash2 aria-hidden="true" />}
+                              aria-label={`Delete permanently: ${wf.name}`}
+                              aria-describedby={hasOrders ? blockedId : undefined}
+                              disabled={hasOrders}
+                              onClick={(event) => {
+                                deleteFocus.current = event.currentTarget;
+                                setDeleting(wf);
+                              }}
+                            >
+                              Delete permanently
+                            </Button>
+                          </div>
+                          {hasOrders ? (
+                            <p id={blockedId} className="text-xs text-muted [overflow-wrap:anywhere]">
+                              {`Cannot delete permanently while ${countText} ${wf.orderCount === 1 ? "uses" : "use"} this workflow.`}
+                            </p>
+                          ) : null}
+                        </div>
+                      }
+                    >
+                      <div className="grid min-w-0 gap-1 text-sm text-body">
+                        <p className="[overflow-wrap:anywhere]">
+                          <span className="font-medium text-ink">Archived:</span> {wf.archivedAt ? <DateTime value={wf.archivedAt} /> : "—"}
+                        </p>
+                        <p className="[overflow-wrap:anywhere]">
+                          <span className="font-medium text-ink">Orders:</span> {countText}
+                        </p>
+                      </div>
+                    </Card>
+                  );
+                })}
+            </div>
+          </section>
+        ) : null}
       </div>
       {creating ? <NewWorkflowDialog workflows={rows} onClose={() => setCreating(false)} onCreated={(id) => void refresh().then(() => navigate(`/admin/workflows/drafts/${id}`))} /> : null}
       <CloneWorkflowDialog source={cloning} onClose={() => setCloning(null)} onCloned={(id) => void refresh().then(() => navigate(`/admin/workflows/drafts/${id}`))} />
@@ -389,6 +521,39 @@ export default function AdminWorkflowsPage() {
             defaultFocus.current = summaryRef.current;
           }}
           onClose={() => setMakingDefault(null)}
+          onDone={() => refresh()}
+        />
+      ) : null}
+      {archiving ? (
+        <ArchiveWorkflowDialog
+          workflow={archiving}
+          returnFocus={archiveFocus}
+          onSuccess={() => {
+            archiveFocus.current = summaryRef.current;
+          }}
+          onClose={() => setArchiving(null)}
+          onDone={() => refresh()}
+        />
+      ) : null}
+      {restoring ? (
+        <RestoreWorkflowDialog
+          workflow={restoring}
+          returnFocus={restoreFocus}
+          onSuccess={() => {
+            restoreFocus.current = summaryRef.current;
+          }}
+          onClose={() => setRestoring(null)}
+          onDone={() => refresh()}
+        />
+      ) : null}
+      {deleting ? (
+        <DeleteWorkflowDialog
+          workflow={deleting}
+          returnFocus={deleteFocus}
+          onSuccess={() => {
+            deleteFocus.current = summaryRef.current;
+          }}
+          onClose={() => setDeleting(null)}
           onDone={() => refresh()}
         />
       ) : null}
@@ -502,6 +667,242 @@ function SetDefaultDialog({
           <li>Workflows are not chosen per product or package, so nothing else needs changing.</li>
         </ul>
         {current ? <p className="text-sm">{`Current default: ${current.name} (version ${current.versionNumber}). You can switch back any time.`}</p> : null}
+      </div>
+    </Dialog>
+  );
+}
+
+/** Increment 28.7 (R2, R8, A7): confirms archiving a published non-default workflow with step-up verification. */
+function ArchiveWorkflowDialog({
+  workflow,
+  returnFocus,
+  onSuccess,
+  onClose,
+  onDone,
+}: {
+  workflow: WorkflowListRow;
+  returnFocus: RefObject<HTMLElement | null>;
+  onSuccess: () => void;
+  onClose: () => void;
+  onDone: () => Promise<unknown>;
+}) {
+  const trpc = useTRPC();
+  const toast = useToast();
+  const stepUp = useStepUp();
+  const archive = useMutation(trpc.orders.admin.workflows.archive.mutationOptions());
+  const [problem, setProblem] = useState<string | null>(null);
+  const busy = archive.isPending;
+  const confirm = async () => {
+    setProblem(null);
+    try {
+      const result = await stepUp.run(
+        () => archive.mutateAsync({ workflowId: workflow.publicId, expectedVersion: workflow.rowVersion }),
+        { reason: "Archiving a workflow removes it from active use." },
+      );
+      toast.show({
+        tone: "success",
+        title: `${result.name} archived`,
+        description: "Existing orders are unaffected and no new order will use it.",
+      });
+      await onDone();
+      onSuccess();
+      onClose();
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      setProblem(errorMessage(err, "The workflow could not be archived. Please try again."));
+    }
+  };
+  return (
+    <Dialog
+      open
+      size="md"
+      dismissible={!busy}
+      returnFocusRef={returnFocus}
+      onOpenChange={(open) => (open || busy ? undefined : onClose())}
+      title={`Archive “${workflow.name}”?`}
+      description="Existing orders are unaffected and no new order will use it."
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button loading={busy} onClick={() => void confirm()}>
+            Archive workflow
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-body">
+        {problem ? (
+          <Callout tone="danger" live="assertive">
+            {problem}
+          </Callout>
+        ) : null}
+        <p>
+          Existing orders on this workflow are unaffected and keep working as before. No new order will use this workflow, and it cannot be edited, published, exported, or set as the default while archived.
+        </p>
+        <p className="text-sm text-muted">You can restore it at any time from the Archived workflows section.</p>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Increment 28.7 (R4, R8, A7): confirms restoring an archived workflow to active status (never default). */
+function RestoreWorkflowDialog({
+  workflow,
+  returnFocus,
+  onSuccess,
+  onClose,
+  onDone,
+}: {
+  workflow: WorkflowListRow;
+  returnFocus: RefObject<HTMLElement | null>;
+  onSuccess: () => void;
+  onClose: () => void;
+  onDone: () => Promise<unknown>;
+}) {
+  const trpc = useTRPC();
+  const toast = useToast();
+  const stepUp = useStepUp();
+  const restore = useMutation(trpc.orders.admin.workflows.restore.mutationOptions());
+  const [problem, setProblem] = useState<string | null>(null);
+  const busy = restore.isPending;
+  const confirm = async () => {
+    setProblem(null);
+    try {
+      const result = await stepUp.run(
+        () => restore.mutateAsync({ workflowId: workflow.publicId, expectedVersion: workflow.rowVersion }),
+        { reason: "Restoring an archived workflow returns it to active workflows." },
+      );
+      toast.show({
+        tone: "success",
+        title: `${result.name} restored`,
+        description: "It is back in active workflows and is not the default.",
+      });
+      await onDone();
+      onSuccess();
+      onClose();
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      setProblem(errorMessage(err, "The workflow could not be restored. Please try again."));
+    }
+  };
+  return (
+    <Dialog
+      open
+      size="md"
+      dismissible={!busy}
+      returnFocusRef={returnFocus}
+      onOpenChange={(open) => (open || busy ? undefined : onClose())}
+      title={`Restore “${workflow.name}”?`}
+      description="This returns the workflow to active workflows."
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button loading={busy} onClick={() => void confirm()}>
+            Restore workflow
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-body">
+        {problem ? (
+          <Callout tone="danger" live="assertive">
+            {problem}
+          </Callout>
+        ) : null}
+        <p>
+          Restoring moves “{workflow.name}” back to the active workflows list. It does not become the default workflow; existing orders are unchanged.
+        </p>
+      </div>
+    </Dialog>
+  );
+}
+
+/** Increment 28.7 (R5, R8, A7, A9): permanently deletes an archived workflow with zero usage after typing its name. */
+function DeleteWorkflowDialog({
+  workflow,
+  returnFocus,
+  onSuccess,
+  onClose,
+  onDone,
+}: {
+  workflow: WorkflowListRow;
+  returnFocus: RefObject<HTMLElement | null>;
+  onSuccess: () => void;
+  onClose: () => void;
+  onDone: () => Promise<unknown>;
+}) {
+  const trpc = useTRPC();
+  const toast = useToast();
+  const stepUp = useStepUp();
+  const remove = useMutation(trpc.orders.admin.workflows.deletePermanently.mutationOptions());
+  const [confirmation, setConfirmation] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const busy = remove.isPending;
+  const matches = confirmation.trim() === workflow.name.trim();
+  const confirm = async () => {
+    if (!matches || busy) return;
+    setProblem(null);
+    try {
+      const result = await stepUp.run(
+        () => remove.mutateAsync({ workflowId: workflow.publicId, expectedVersion: workflow.rowVersion, confirmation }),
+        { reason: "Permanently deleting an archived workflow cannot be undone." },
+      );
+      toast.show({
+        tone: "success",
+        title: `${result.name} deleted permanently`,
+      });
+      await onDone();
+      onSuccess();
+      onClose();
+    } catch (err) {
+      if (err instanceof StepUpCancelledError) return;
+      setProblem(errorMessage(err, "The workflow could not be deleted. Please try again."));
+    }
+  };
+  return (
+    <Dialog
+      open
+      size="md"
+      dismissible={!busy}
+      initialFocusRef={inputRef}
+      returnFocusRef={returnFocus}
+      onOpenChange={(open) => (open || busy ? undefined : onClose())}
+      title={`Delete “${workflow.name}” permanently?`}
+      description="This permanently removes the workflow and cannot be undone."
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="danger" loading={busy} disabled={!matches || busy} onClick={() => void confirm()}>
+            Delete permanently
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3 text-body">
+        {problem ? (
+          <Callout tone="danger" live="assertive">
+            {problem}
+          </Callout>
+        ) : null}
+        <p>
+          This permanently deletes “{workflow.name}”, all of its versions and layouts, and any production auto-queue entry for it. It is only allowed when no orders, related records, or automation rules reference this workflow.
+        </p>
+        <Field label={`Type “${workflow.name}” to confirm`} required>
+          <Input
+            ref={inputRef}
+            value={confirmation}
+            disabled={busy}
+            autoComplete="off"
+            onChange={(event) => setConfirmation(event.currentTarget.value)}
+          />
+        </Field>
       </div>
     </Dialog>
   );

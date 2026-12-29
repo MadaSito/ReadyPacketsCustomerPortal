@@ -997,6 +997,13 @@ export default function ProductionPipelinePage() {
                             </Badge>
                           </span>
                         ) : null}
+                        {row.archivedAt ? (
+                          <span className="inline-flex min-w-0 max-w-full" title="Archived">
+                            <Badge className="min-w-0" tone="neutral">
+                              Archived
+                            </Badge>
+                          </span>
+                        ) : null}
                       </div>
                       <code className="break-all text-xs text-muted">{row.workflowKey}</code>
                     </div>

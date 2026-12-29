@@ -177,6 +177,7 @@ export interface WorkflowAutoQueueItemView {
   workflowKey: string;
   workflowName: string;
   isDefault: boolean;
+  archivedAt: Date | null;
   p101OnPaymentConfirmed: boolean;
   p201OnPhase1Locked: boolean;
   updatedAt: Date | null;
@@ -4210,6 +4211,7 @@ export function createProductionWebhookService(
           workflowKey: wf.workflowKey,
           workflowName: wf.name,
           isDefault: wf.isDefault,
+          archivedAt: wf.archivedAt ?? null,
           p101OnPaymentConfirmed: entry?.p101OnPaymentConfirmed ?? false,
           p201OnPhase1Locked: entry?.p201OnPhase1Locked ?? false,
           updatedAt: entry?.updatedAt ? new Date(entry.updatedAt) : null,
@@ -4276,6 +4278,7 @@ export function createProductionWebhookService(
             workflowKey: wf.workflowKey,
             workflowName: wf.name,
             isDefault: wf.isDefault,
+            archivedAt: wf.archivedAt ?? null,
             p101OnPaymentConfirmed: entry?.p101OnPaymentConfirmed ?? false,
             p201OnPhase1Locked: entry?.p201OnPhase1Locked ?? false,
             updatedAt: entry?.updatedAt ? new Date(entry.updatedAt) : null,

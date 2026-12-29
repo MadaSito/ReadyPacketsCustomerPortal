@@ -80,8 +80,8 @@ export interface TransferStatus {
 export interface TransferBlockedAction {
   action: "draft";
   severity: "error";
-  code: "STAGE_KEY_RETIRED_REUSE";
-  /** The phase key that is refused. */
+  code: "STAGE_KEY_RETIRED_REUSE" | "WORKFLOW_ARCHIVED";
+  /** The phase key (or workflow key for WORKFLOW_ARCHIVED) that is refused. */
   key: string;
   path: string;
   message: string;
@@ -99,7 +99,7 @@ export interface TransferPreview {
     unpublished: boolean;
     valid: boolean;
     findings: TransferFinding[];
-    existing: { workflowPublicId: string | null; name: string; hasDraft: boolean } | null;
+    existing: { workflowPublicId: string | null; name: string; hasDraft: boolean; archived?: boolean } | null;
     suggestedKey: string;
     /**
      * Increment 27 (L-27c / L-27k): actions refused for this workflow although it is otherwise valid. Today only
@@ -195,19 +195,35 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
 
   /** Key → existing workflow (or standalone draft) on this installation. */
   async function existingByKey(db: DbOrTx, keys: string[]) {
-    const out = new Map<string, { workflowId: number | null; workflowPublicId: string | null; name: string; hasDraft: boolean; currentVersionId: number | null }>();
+    const out = new Map<string, { workflowId: number | null; workflowPublicId: string | null; name: string; hasDraft: boolean; archived: boolean; currentVersionId: number | null }>();
     if (!keys.length) return out;
     const workflowRows = await db
-      .select({ id: orderWorkflows.id, publicId: orderWorkflows.publicId, key: orderWorkflows.workflowKey, name: orderWorkflows.name, currentVersionId: orderWorkflows.currentVersionId, draftId: orderWorkflowDrafts.id })
+      .select({
+        id: orderWorkflows.id,
+        publicId: orderWorkflows.publicId,
+        key: orderWorkflows.workflowKey,
+        name: orderWorkflows.name,
+        archivedAt: orderWorkflows.archivedAt,
+        currentVersionId: orderWorkflows.currentVersionId,
+        draftId: orderWorkflowDrafts.id,
+      })
       .from(orderWorkflows)
       .leftJoin(orderWorkflowDrafts, eq(orderWorkflowDrafts.workflowId, orderWorkflows.id))
       .where(inArray(orderWorkflows.workflowKey, keys));
-    for (const row of workflowRows) out.set(row.key, { workflowId: row.id, workflowPublicId: row.publicId, name: row.name, hasDraft: row.draftId !== null, currentVersionId: row.currentVersionId });
+    for (const row of workflowRows)
+      out.set(row.key, {
+        workflowId: row.id,
+        workflowPublicId: row.publicId,
+        name: row.name,
+        hasDraft: row.draftId !== null,
+        archived: row.archivedAt !== null,
+        currentVersionId: row.currentVersionId,
+      });
     const standalone = await db
       .select({ key: orderWorkflowDrafts.workflowKey, name: orderWorkflowDrafts.name })
       .from(orderWorkflowDrafts)
       .where(and(isNull(orderWorkflowDrafts.workflowId), inArray(orderWorkflowDrafts.workflowKey, keys)));
-    for (const row of standalone) if (!out.has(row.key)) out.set(row.key, { workflowId: null, workflowPublicId: null, name: row.name, hasDraft: true, currentVersionId: null });
+    for (const row of standalone) if (!out.has(row.key)) out.set(row.key, { workflowId: null, workflowPublicId: null, name: row.name, hasDraft: true, archived: false, currentVersionId: null });
     return out;
   }
 
@@ -256,7 +272,19 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
       // blocks only the "draft" action (blockedActions); "Create as new workflow" has no history and stays allowed.
       const lineage = found?.workflowId ? lineageByWorkflow.get(found.workflowId) : undefined;
       const reuse = lineage ? retiredKeyReuse(toDraftDefinition(workflow.definition, resolution), lineage, found!.name) : null;
-      const blockedActions: TransferBlockedAction[] = reuse ? [{ action: "draft", severity: "error", code: "STAGE_KEY_RETIRED_REUSE", ...reuse }] : [];
+      const blockedActions: TransferBlockedAction[] = [];
+      // Increment 28.7 (A6): archived local workflows cannot receive a draft on import; "Create as new" and "Skip" stay allowed.
+      if (found?.archived) {
+        blockedActions.push({
+          action: "draft",
+          severity: "error",
+          code: "WORKFLOW_ARCHIVED",
+          key: workflow.key,
+          path: "workflow",
+          message: `“${found.name.slice(0, 60)}” is archived on this installation. Restore it before adding a draft to it, or choose “Create as new workflow”.`,
+        });
+      }
+      if (reuse) blockedActions.push({ action: "draft", severity: "error", code: "STAGE_KEY_RETIRED_REUSE", ...reuse });
       const suggestedKey = /^[a-z][a-z0-9_]{1,47}$/.test(workflow.key) ? uniqueKey(workflow.key, (key) => taken.has(key) || assigned.has(key)) : workflow.key;
       assigned.add(suggestedKey);
       return {
@@ -265,7 +293,7 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
         unpublished: workflow.unpublished,
         valid: !findings.some((finding) => finding.severity === "error"),
         findings: findings.slice(0, 100),
-        existing: found ? { workflowPublicId: found.workflowPublicId, name: found.name, hasDraft: found.hasDraft } : null,
+        existing: found ? { workflowPublicId: found.workflowPublicId, name: found.name, hasDraft: found.hasDraft, archived: found.archived } : null,
         suggestedKey,
         blockedActions,
       };
@@ -358,9 +386,19 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
           .select({ workflow: orderWorkflows, version: orderWorkflowVersions })
           .from(orderWorkflows)
           .leftJoin(orderWorkflowVersions, eq(orderWorkflowVersions.id, orderWorkflows.currentVersionId))
-          .where(wanted ? inArray(orderWorkflows.workflowKey, wanted) : undefined)
+          // Increment 28.7 (A6): `all: true` skips archived workflows; naming an archived key explicitly is refused below.
+          .where(wanted ? inArray(orderWorkflows.workflowKey, wanted) : isNull(orderWorkflows.archivedAt))
           .orderBy(orderWorkflows.workflowKey)
           .limit(TRANSFER_MAX_WORKFLOWS + 1);
+        if (wanted) {
+          const archivedHit = workflowRows.find(({ workflow }) => workflow.archivedAt !== null);
+          if (archivedHit) {
+            throw conflict(
+              "WORKFLOW_ARCHIVED",
+              `“${archivedHit.workflow.name.slice(0, 60)}” is archived and cannot be exported. Restore it first.`,
+            );
+          }
+        }
         const draftRows = await tx
           .select()
           .from(orderWorkflowDrafts)
@@ -564,6 +602,12 @@ export function createWorkflowTransferService(deps: WorkflowTransferDeps) {
               const [target] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.workflowKey, workflow.key)).limit(1).for("update");
               if (!target)
                 throw validation("IMPORT_NO_EXISTING_WORKFLOW", `There is no workflow with the key “${workflow.key}” to add a draft to. Choose “Create as new workflow”.`, { key: workflow.key });
+              if (target.archivedAt !== null) {
+                throw conflict(
+                  "WORKFLOW_ARCHIVED",
+                  `“${target.name.slice(0, 60)}” is archived. Restore it before adding a draft to it, or choose “Create as new workflow”.`,
+                );
+              }
               const [open] = await tx.select({ publicId: orderWorkflowDrafts.publicId }).from(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.workflowId, target.id)).limit(1);
               if (open) throw new DomainError("CONFLICT", "WORKFLOW_DRAFT_EXISTS", `“${target.name.slice(0, 60)}” already has a draft. Publish or discard it first, or choose “Create as new workflow”.`, { key: workflow.key });
               // Increment 27 (L-27c / L-27k): the same lineage rule as drafts.save and publish, never a copy of it.

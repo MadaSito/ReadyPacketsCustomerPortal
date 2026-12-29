@@ -3,7 +3,7 @@
  * ("All occurrences" vs "Specific value" condition pickers and action editors) and
  * Phase Actions UI present named options rather than raw database keys or ULIDs.
  */
-import { asc, eq, inArray } from "drizzle-orm";
+import { asc, eq, inArray, isNull } from "drizzle-orm";
 import { workflowStageSchema } from "../../../shared/workflowStages.js";
 import type { ModuleDeps } from "../../container.js";
 import type { SessionPrincipal } from "../../core/types.js";
@@ -103,6 +103,8 @@ export async function buildCataloguePickerOptions(
         isDefault: orderWorkflows.isDefault,
       })
       .from(orderWorkflows)
+      // Increment 28.7 (A5): exclude archived workflows from pickers for new automation rules.
+      .where(isNull(orderWorkflows.archivedAt))
       .orderBy(asc(orderWorkflows.id));
 
     for (const wf of wfRows) {

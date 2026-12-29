@@ -71,6 +71,7 @@ export interface WorkflowAutoQueueItemView {
   workflowKey: string;
   workflowName: string;
   isDefault: boolean;
+  archivedAt?: Date | string | null;
   p101OnPaymentConfirmed: boolean;
   p201OnPhase1Locked: boolean;
   updatedAt: Date | string | null;

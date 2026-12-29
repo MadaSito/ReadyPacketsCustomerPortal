@@ -264,6 +264,17 @@ const AUDITED: AuditedCase[] = [
       return { principal: admin.principal, draftId: draft.publicId, expectedVersion: 1, workflowPublicId, resourceLoaded: true };
     },
   },
+  {
+    reason: "WORKFLOW_ARCHIVED",
+    expected: "CONFLICT:WORKFLOW_ARCHIVED",
+    setup: async () => {
+      const key = `s27_24_k${++keySeq}`;
+      const { publicId: workflowPublicId } = await service.create(admin.principal, { workflowKey: key, name: "Synthetic archived", definition: DEFAULT_WORKFLOW });
+      const draft = await service.createDraft(admin.principal, { from: "standard", workflowId: workflowPublicId });
+      await t.db.update(orderWorkflows).set({ archivedAt: new Date() }).where(eq(orderWorkflows.publicId, workflowPublicId));
+      return { principal: admin.principal, draftId: draft.publicId, expectedVersion: 1, workflowPublicId, resourceLoaded: true };
+    },
+  },
 ];
 
 describe("S27-24: workflow.publish.denied (LD-27-29)", () => {
