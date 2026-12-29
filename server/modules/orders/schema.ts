@@ -141,6 +141,7 @@ export const orderWorkflows = mysqlTable(
     name: varchar("name", { length: 120 }).notNull(),
     currentVersionId: refColumn("current_version_id"),
     isDefault: boolean("is_default").notNull().default(false),
+    archivedAt: utcDateTime("archived_at"),
     version: versionColumn(),
     createdAt: createdAtColumn(),
     updatedAt: updatedAtColumn(),

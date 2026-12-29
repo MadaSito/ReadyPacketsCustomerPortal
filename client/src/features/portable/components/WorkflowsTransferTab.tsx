@@ -18,7 +18,8 @@ export function WorkflowsTransferTab() {
     ]);
   };
 
-  const publishedRows = workflows.data ?? [];
+  // Increment 28.7 (A5, A6): exclude archived workflows from the export picker.
+  const publishedRows = (workflows.data ?? []).filter((wf) => !wf.archivedAt);
   const draftRows = drafts.data ?? [];
   const transfer = useWorkflowTransfer(publishedRows, draftRows, refresh);
 

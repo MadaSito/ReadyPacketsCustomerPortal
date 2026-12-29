@@ -3054,6 +3054,15 @@ When a workflow phase defines a **Completion percentage** action (`stageActions.
 - **Other phase actions remain manual:** only **Completion percentage** runs automatically. Status changes, e-mail templates, dashboard alerts, and webhooks configured on a phase still run only when a team member runs that phase on an order after a preview.
 - **Workflow version visibility:** the console order header displays the pinned workflow name and version (for example, `Workflow: Standard (version 2)`). Existing orders keep the workflow version they were created with.
 
+### Archiving, restoring, and permanently deleting workflows
+
+On **Workflows** (`/admin/workflows`), administrators with `workflows.manage` and fresh step-up verification can retire or remove order workflows without affecting existing orders:
+
+- **Archive:** available on any active published workflow that is not the default workflow. Before archiving, discard or publish any open draft for that workflow. Archiving hides the workflow from the active list and from pickers for new automation rules and workflow exports, while keeping its key reserved and leaving existing orders, their pinned versions, their production auto-queue setting, and any existing automation rules unchanged.
+- **Archived workflows section:** archived workflows appear in a collapsed **Archived workflows** disclosure at the bottom of `/admin/workflows`, showing the archive date and the number of orders bound to the workflow. Production auto-queue settings keep archived workflows visible and marked **Archived** so existing orders can still be managed.
+- **Restore:** returns an archived workflow to the active list as a non-default workflow. Existing drafts cannot be created or published against an archived workflow until it is restored, and an archived workflow cannot be set as default or updated by a workflow import (`draft` action).
+- **Delete permanently:** available only on an archived workflow that has zero orders, zero related order or policy-acceptance records across all of its versions, and zero automation rules referencing its workflow key. Administrators must type the workflow name to confirm. Permanent deletion removes the workflow, its versions, version layouts, and any residual drafts, removes its key from the production auto-queue map in the same transaction, leaves workflow import history untouched, and releases the workflow key for reuse.
+
 ## Feature status summary
 
 | Area | Status |

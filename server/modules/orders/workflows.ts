@@ -11,7 +11,23 @@ import { ATTRIBUTE_STRING_RE } from "../audit/envelope.js";
 import { scanValue } from "../../observability/redact.js";
 import type { ActorCheck } from "./actor.js";
 import type { AuditEmitter, Clock, Db, DbOrTx, SessionPrincipal, Tx } from "../../core/types.js";
-import { orders, orderStatusCatalog, orderWorkflowDrafts, orderWorkflows, orderWorkflowVersionLayouts, orderWorkflowVersions, type WorkflowDraftSource } from "./schema.js";
+import {
+  orderAcknowledgements,
+  orderPhaseLocks,
+  orders,
+  orderStageProgress,
+  orderStatusCatalog,
+  orderTaskNotes,
+  orderTaskWaivers,
+  orderWorkflowDrafts,
+  orderWorkflows,
+  orderWorkflowVersionLayouts,
+  orderWorkflowVersions,
+  type WorkflowDraftSource,
+} from "./schema.js";
+import { orderAdminTasks, orderQuestions } from "./questionsSchema.js";
+import { automations, orderCompletionJobs, orderStageRuns } from "../automations/schema.js";
+import { orderPolicyAcceptances } from "../compliance/acceptanceSchema.js";
 import type { OrderStatusCategory } from "../../../shared/orderStatusCatalog.js";
 import { liveOrderPredicate } from "./trashGate.js";
 import { compileRuntimeDefinition, STANDARD_V3_DEFINITION, STANDARD_V3_WORKFLOW_KEY, STANDARD_V3_WORKFLOW_NAME } from "./stageModel.js";
@@ -58,6 +74,7 @@ export const PUBLISH_DENIED_REASON_CODES: ReadonlySet<string> = new Set([
   "STAGE_TARGETS_UNCHECKED",
   "WORKFLOW_KEY_TAKEN",
   "WORKFLOW_CHANGED_SINCE_DRAFT",
+  "WORKFLOW_ARCHIVED",
 ]);
 
 export interface WorkflowDeps {
@@ -82,6 +99,11 @@ export interface WorkflowDeps {
    * Absent ⇒ `updatedByDisplayName` is always null.
    */
   editorDisplayName?: (db: DbOrTx, userId: number) => Promise<string | null>;
+  /**
+   * Increment 28.7 (A4): removes any `integrations.production.workflow_auto_queue` map entries for a
+   * permanently deleted workflow inside the same transaction. Returns the number of entries removed.
+   */
+  cleanupAutoQueueInTx?: (workflowPublicId: string, workflowKey: string, tx: Tx) => Promise<number>;
 }
 
 /**
@@ -261,13 +283,14 @@ export function createWorkflowService(deps: WorkflowDeps) {
     return row!.id;
   }
 
-  async function currentDefault(db: DbOrTx): Promise<BoundWorkflow | null> {
-    const [row] = await db
+  async function currentDefault(db: DbOrTx, options?: { forShare?: boolean }): Promise<BoundWorkflow | null> {
+    const query = db
       .select({ currentVersionId: orderWorkflows.currentVersionId })
       .from(orderWorkflows)
       .where(eq(orderWorkflows.isDefault, true))
       .orderBy(asc(orderWorkflows.id))
       .limit(1);
+    const [row] = options?.forShare ? await query.for("share") : await query;
     return row?.currentVersionId ? byVersionId(db, row.currentVersionId) : null;
   }
 
@@ -294,6 +317,125 @@ export function createWorkflowService(deps: WorkflowDeps) {
       tx,
     );
     return byVersionId(tx, versionId);
+  }
+
+  /** Increment 28.7 (A4): recursively checks parsed automation rule JSON for a reference to `workflowKey`. */
+  function ruleReferencesWorkflowKey(node: unknown, workflowKey: string): boolean {
+    if (node === null || node === undefined) return false;
+    if (Array.isArray(node)) return node.some((item) => ruleReferencesWorkflowKey(item, workflowKey));
+    if (typeof node !== "object") return false;
+    const obj = node as Record<string, unknown>;
+    const field = obj.field;
+    if (field === "workflow_key" || field === "workflowKey" || field === "order.workflow_key") {
+      const val = obj.value;
+      if (typeof val === "string" && val.trim() === workflowKey) return true;
+      if (Array.isArray(val) && val.some((entry) => typeof entry === "string" && entry.trim() === workflowKey)) return true;
+    }
+    if (typeof obj.workflowKey === "string" && obj.workflowKey.trim() === workflowKey) return true;
+    if (typeof obj.workflow_key === "string" && obj.workflow_key.trim() === workflowKey) return true;
+    return Object.values(obj).some((child) => ruleReferencesWorkflowKey(child, workflowKey));
+  }
+
+  /** Increment 28.7 (A4): counts automation rules whose conditions or actions reference `workflowKey`. */
+  async function countAutomationRulesReferencingWorkflowInTx(tx: Tx, workflowKey: string): Promise<number> {
+    const rows = await tx
+      .select({ id: automations.id, conditionsJson: automations.conditionsJson, actionsJson: automations.actionsJson })
+      .from(automations);
+    let matches = 0;
+    for (const row of rows) {
+      let hit = false;
+      for (const raw of [row.conditionsJson, row.actionsJson]) {
+        if (!raw || !raw.includes(workflowKey)) continue;
+        try {
+          if (ruleReferencesWorkflowKey(JSON.parse(raw), workflowKey)) {
+            hit = true;
+            break;
+          }
+        } catch {
+          // Malformed JSON ignored safely.
+        }
+      }
+      if (hit) matches += 1;
+    }
+    return matches;
+  }
+
+  /** Increment 28.7 (A3): counts rows across `orders` and all 10 per-order child tables referencing any version of a workflow. */
+  async function countWorkflowVersionUsageInTx(
+    tx: Tx,
+    versionIds: readonly number[],
+  ): Promise<{ orderCount: number; relatedCount: number }> {
+    if (versionIds.length === 0) return { orderCount: 0, relatedCount: 0 };
+    const [
+      [ordRow],
+      [lockRow],
+      [ackRow],
+      [noteRow],
+      [waiverRow],
+      [progressRow],
+      [questionRow],
+      [adminTaskRow],
+      [stageRunRow],
+      [completionJobRow],
+      [policyAccRow],
+    ] = await Promise.all([
+      tx.select({ n: count() }).from(orders).where(inArray(orders.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderPhaseLocks).where(inArray(orderPhaseLocks.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderAcknowledgements).where(inArray(orderAcknowledgements.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderTaskNotes).where(inArray(orderTaskNotes.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderTaskWaivers).where(inArray(orderTaskWaivers.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderStageProgress).where(inArray(orderStageProgress.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderQuestions).where(inArray(orderQuestions.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderAdminTasks).where(inArray(orderAdminTasks.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderStageRuns).where(inArray(orderStageRuns.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderCompletionJobs).where(inArray(orderCompletionJobs.workflowVersionId, versionIds)),
+      tx.select({ n: count() }).from(orderPolicyAcceptances).where(inArray(orderPolicyAcceptances.workflowVersionId, versionIds)),
+    ]);
+    const orderCount = Number(ordRow?.n ?? 0);
+    const relatedCount =
+      Number(lockRow?.n ?? 0) +
+      Number(ackRow?.n ?? 0) +
+      Number(noteRow?.n ?? 0) +
+      Number(waiverRow?.n ?? 0) +
+      Number(progressRow?.n ?? 0) +
+      Number(questionRow?.n ?? 0) +
+      Number(adminTaskRow?.n ?? 0) +
+      Number(stageRunRow?.n ?? 0) +
+      Number(completionJobRow?.n ?? 0) +
+      Number(policyAccRow?.n ?? 0);
+    return { orderCount, relatedCount };
+  }
+
+  /** Increment 28.7 (R7 / A8): writes lifecycle refusal audit events outside any rolled-back transaction. */
+  async function auditLifecycleRefusal(
+    principal: SessionPrincipal,
+    eventName: "workflow.archive_refused" | "workflow.restore_refused" | "workflow.delete_refused",
+    action: "update" | "delete",
+    workflowPublicId: string,
+    workflowKey: string | null,
+    error: DomainError,
+    safeCounts?: Record<string, number>,
+  ): Promise<void> {
+    const attributes: Record<string, string | number | boolean> = {
+      reason_code: error.reasonCode,
+    };
+    if (workflowKey && workflowKey.length <= 128 && ATTRIBUTE_STRING_RE.test(workflowKey)) {
+      attributes.workflow_key = workflowKey;
+    }
+    const correlationId = getRequestContext()?.correlationId;
+    await deps.audit.record({
+      category: "admin",
+      eventName,
+      action,
+      outcome: "denied",
+      severity: "WARN",
+      actor: { userId: principal.userId, role: principal.role },
+      resource: { type: "order_workflow", publicId: workflowPublicId },
+      reasonCode: error.reasonCode,
+      ...(correlationId ? { correlationId } : {}),
+      attributes,
+      ...(safeCounts && Object.keys(safeCounts).length > 0 ? { safeCounts } : {}),
+    });
   }
 
   /** Re-validates the actor in-tx and, for publish-class writes, requires a fresh PERSISTED step-up. */
@@ -652,6 +794,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
         if (input.workflowId) {
           const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1);
           if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+          if (workflow.archivedAt !== null) {
+            throw conflict("WORKFLOW_ARCHIVED", "This workflow is archived. Restore it before creating a new draft, or clone it as a separate workflow.");
+          }
           const [open] = await tx.select({ publicId: orderWorkflowDrafts.publicId }).from(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.workflowId, workflow.id)).limit(1);
           if (open) throw new DomainError("CONFLICT", "WORKFLOW_DRAFT_EXISTS", "This workflow already has a draft. Open it, or discard it first.", { draftId: open.publicId });
           workflowId = workflow.id;
@@ -715,6 +860,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
         await assertDesigner(principal, tx, false);
         const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1).for("update");
         if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+        if (workflow.archivedAt !== null) {
+          throw conflict("WORKFLOW_ARCHIVED", "This workflow is archived. Restore it before restoring an earlier version.");
+        }
         const [version] = await tx
           .select()
           .from(orderWorkflowVersions)
@@ -1059,6 +1207,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
           if (row.workflowId !== null) {
             const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.id, row.workflowId)).limit(1).for("update");
             if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+            if (workflow.archivedAt !== null) {
+              throw conflict("WORKFLOW_ARCHIVED", "This workflow is archived and cannot be published. Restore it first.");
+            }
             if (workflow.currentVersionId !== row.baseVersionId)
               throw conflict("WORKFLOW_CHANGED_SINCE_DRAFT", "A newer version of this workflow was published after this draft was started. Discard the draft and start again from the current version.");
             workflowRow = workflow;
@@ -1158,6 +1309,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
           .for("update");
         const target = locked.find((row) => row.publicId === input.workflowId);
         if (!target) throw notFound("WORKFLOW_NOT_FOUND");
+        if (target.archivedAt !== null) {
+          throw conflict("WORKFLOW_ARCHIVED", "An archived workflow cannot be set as the default. Restore it first.");
+        }
         if (target.currentVersionId === null)
           throw validation("WORKFLOW_NOT_PUBLISHED", "This workflow has no published version yet. Publish it first, then make it the default.");
         const [current] = await tx
@@ -1193,6 +1347,296 @@ export function createWorkflowService(deps: WorkflowDeps) {
         );
         return { ...result, changed: true as const, previousWorkflowPublicId: before?.publicId ?? null };
       });
+    },
+
+    /**
+     * Increment 28.7 (R2, R6, R7, A7, A8): archives a published non-default workflow with no open draft.
+     * Existing orders bound to any of its versions keep working unchanged; no new order or draft can bind to it.
+     */
+    async archive(principal: SessionPrincipal, input: { workflowId: string; expectedVersion: number }) {
+      let workflowKey: string | null = null;
+      let refusalCounts: Record<string, number> | undefined;
+      try {
+        return await deps.db.transaction(async (tx) => {
+          await assertDesigner(principal, tx, true);
+          const [workflow] = await tx
+            .select()
+            .from(orderWorkflows)
+            .where(eq(orderWorkflows.publicId, input.workflowId))
+            .limit(1)
+            .for("update");
+          if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+          workflowKey = workflow.workflowKey;
+          if (workflow.version !== input.expectedVersion) {
+            throw conflict("STALE_VERSION", "This workflow was changed by someone else. Reload and try again.");
+          }
+          if (workflow.archivedAt !== null) {
+            throw conflict("WORKFLOW_ALREADY_ARCHIVED", "This workflow is already archived.");
+          }
+          if (workflow.isDefault) {
+            throw conflict("WORKFLOW_IS_DEFAULT", "Set another workflow as the default first.");
+          }
+          if (workflow.currentVersionId === null) {
+            throw validation("WORKFLOW_NOT_PUBLISHED", "Only published workflows can be archived. Discard the draft instead.");
+          }
+          const [openDraft] = await tx
+            .select({ publicId: orderWorkflowDrafts.publicId, name: orderWorkflowDrafts.name })
+            .from(orderWorkflowDrafts)
+            .where(eq(orderWorkflowDrafts.workflowId, workflow.id))
+            .limit(1);
+          if (openDraft) {
+            refusalCounts = { open_drafts: 1 };
+            throw new DomainError(
+              "CONFLICT",
+              "WORKFLOW_DRAFT_EXISTS",
+              `Publish or discard the open draft “${openDraft.name}” before archiving this workflow.`,
+              { draftId: openDraft.publicId, draftName: openDraft.name },
+            );
+          }
+          const versionRows = await tx
+            .select({ id: orderWorkflowVersions.id })
+            .from(orderWorkflowVersions)
+            .where(eq(orderWorkflowVersions.workflowId, workflow.id));
+          const versionIds = versionRows.map((v) => v.id);
+          const { orderCount } = await countWorkflowVersionUsageInTx(tx, versionIds);
+          const now = deps.clock.now();
+          const nextVersion = workflow.version + 1;
+          await tx
+            .update(orderWorkflows)
+            .set({ archivedAt: now, version: nextVersion, updatedAt: now })
+            .where(and(eq(orderWorkflows.id, workflow.id), eq(orderWorkflows.version, workflow.version)));
+          const correlationId = getRequestContext()?.correlationId;
+          await deps.audit.record(
+            {
+              category: "admin",
+              eventName: "workflow.archived",
+              action: "update",
+              outcome: "completed",
+              actor: { userId: principal.userId, role: principal.role },
+              resource: { type: "order_workflow", publicId: workflow.publicId },
+              reasonCode: "WORKFLOW_ARCHIVED",
+              ...(correlationId ? { correlationId } : {}),
+              attributes: {
+                workflow_key: workflow.workflowKey,
+              },
+              safeCounts: {
+                order_count: orderCount,
+                version_count: versionIds.length,
+              },
+            },
+            tx,
+          );
+          return {
+            workflowPublicId: workflow.publicId,
+            workflowKey: workflow.workflowKey,
+            name: workflow.name,
+            archivedAt: now,
+            rowVersion: nextVersion,
+          };
+        });
+      } catch (error) {
+        if (error instanceof DomainError) {
+          await auditLifecycleRefusal(principal, "workflow.archive_refused", "update", input.workflowId, workflowKey, error, refusalCounts);
+        }
+        throw error;
+      }
+    },
+
+    /**
+     * Increment 28.7 (R4, R7, A7, A8): restores an archived workflow to active status (never default).
+     */
+    async restore(principal: SessionPrincipal, input: { workflowId: string; expectedVersion: number }) {
+      let workflowKey: string | null = null;
+      try {
+        return await deps.db.transaction(async (tx) => {
+          await assertDesigner(principal, tx, true);
+          const [workflow] = await tx
+            .select()
+            .from(orderWorkflows)
+            .where(eq(orderWorkflows.publicId, input.workflowId))
+            .limit(1)
+            .for("update");
+          if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+          workflowKey = workflow.workflowKey;
+          if (workflow.version !== input.expectedVersion) {
+            throw conflict("STALE_VERSION", "This workflow was changed by someone else. Reload and try again.");
+          }
+          if (workflow.archivedAt === null) {
+            throw conflict("WORKFLOW_NOT_ARCHIVED", "This workflow is not archived.");
+          }
+          const versionRows = await tx
+            .select({ id: orderWorkflowVersions.id })
+            .from(orderWorkflowVersions)
+            .where(eq(orderWorkflowVersions.workflowId, workflow.id));
+          const { orderCount } = await countWorkflowVersionUsageInTx(tx, versionRows.map((v) => v.id));
+          const now = deps.clock.now();
+          const nextVersion = workflow.version + 1;
+          await tx
+            .update(orderWorkflows)
+            .set({ archivedAt: null, isDefault: false, version: nextVersion, updatedAt: now })
+            .where(and(eq(orderWorkflows.id, workflow.id), eq(orderWorkflows.version, workflow.version)));
+          const correlationId = getRequestContext()?.correlationId;
+          await deps.audit.record(
+            {
+              category: "admin",
+              eventName: "workflow.restored",
+              action: "update",
+              outcome: "completed",
+              actor: { userId: principal.userId, role: principal.role },
+              resource: { type: "order_workflow", publicId: workflow.publicId },
+              reasonCode: "WORKFLOW_RESTORED",
+              ...(correlationId ? { correlationId } : {}),
+              attributes: {
+                workflow_key: workflow.workflowKey,
+              },
+              safeCounts: {
+                order_count: orderCount,
+              },
+            },
+            tx,
+          );
+          return {
+            workflowPublicId: workflow.publicId,
+            workflowKey: workflow.workflowKey,
+            name: workflow.name,
+            rowVersion: nextVersion,
+          };
+        });
+      } catch (error) {
+        if (error instanceof DomainError) {
+          await auditLifecycleRefusal(principal, "workflow.restore_refused", "update", input.workflowId, workflowKey, error);
+        }
+        throw error;
+      }
+    },
+
+    /**
+     * Increment 28.7 (R5, R6, R7, A2, A3, A4, A7, A8, A9): permanently deletes an archived workflow
+     * when zero orders, zero related order records across all 10 child tables, and zero automation rules reference it.
+     */
+    async deletePermanently(
+      principal: SessionPrincipal,
+      input: { workflowId: string; expectedVersion: number; confirmation: string },
+    ) {
+      let workflowKey: string | null = null;
+      let refusalCounts: Record<string, number> | undefined;
+      let deletedVersionIds: number[] = [];
+      try {
+        const result = await deps.db.transaction(async (tx) => {
+          await assertDesigner(principal, tx, true);
+          const [workflow] = await tx
+            .select()
+            .from(orderWorkflows)
+            .where(eq(orderWorkflows.publicId, input.workflowId))
+            .limit(1)
+            .for("update");
+          if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+          workflowKey = workflow.workflowKey;
+          if (workflow.version !== input.expectedVersion) {
+            throw conflict("STALE_VERSION", "This workflow was changed by someone else. Reload and try again.");
+          }
+          if (workflow.isDefault) {
+            throw conflict("WORKFLOW_IS_DEFAULT", "Set another workflow as the default first.");
+          }
+          if (workflow.archivedAt === null) {
+            throw conflict("WORKFLOW_NOT_ARCHIVED", "Archive this workflow before deleting it permanently.");
+          }
+          if (input.confirmation.trim() !== workflow.name.trim()) {
+            throw validation("WORKFLOW_DELETE_CONFIRMATION_MISMATCH", "Type the workflow name exactly to confirm permanent deletion.");
+          }
+          const versionRows = await tx
+            .select({ id: orderWorkflowVersions.id })
+            .from(orderWorkflowVersions)
+            .where(eq(orderWorkflowVersions.workflowId, workflow.id));
+          const versionIds = versionRows.map((v) => v.id);
+          const { orderCount, relatedCount } = await countWorkflowVersionUsageInTx(tx, versionIds);
+          if (orderCount > 0 || relatedCount > 0) {
+            refusalCounts = { order_count: orderCount, related_records: relatedCount };
+            const parts: string[] = [];
+            if (orderCount > 0) parts.push(`${orderCount} ${orderCount === 1 ? "order" : "orders"}`);
+            if (relatedCount > 0) parts.push(`${relatedCount} related ${relatedCount === 1 ? "record" : "records"}`);
+            throw new DomainError(
+              "CONFLICT",
+              "WORKFLOW_IN_USE",
+              `This workflow cannot be deleted permanently because it is still referenced by ${parts.join(" and ")}.`,
+              { orderCount, relatedCount },
+            );
+          }
+          const ruleCount = await countAutomationRulesReferencingWorkflowInTx(tx, workflow.workflowKey);
+          if (ruleCount > 0) {
+            refusalCounts = { rule_count: ruleCount };
+            throw new DomainError(
+              "CONFLICT",
+              "WORKFLOW_IN_USE_BY_RULES",
+              `This workflow cannot be deleted permanently because ${ruleCount} automation ${ruleCount === 1 ? "rule references" : "rules reference"} it. Remove or update those rules first.`,
+              { ruleCount },
+            );
+          }
+          let layoutsDeleted = 0;
+          if (versionIds.length > 0) {
+            const existingLayouts = await tx
+              .select({ id: orderWorkflowVersionLayouts.id })
+              .from(orderWorkflowVersionLayouts)
+              .where(inArray(orderWorkflowVersionLayouts.versionId, versionIds));
+            layoutsDeleted = existingLayouts.length;
+            if (layoutsDeleted > 0) {
+              await tx.delete(orderWorkflowVersionLayouts).where(inArray(orderWorkflowVersionLayouts.versionId, versionIds));
+            }
+            await tx.delete(orderWorkflowVersions).where(eq(orderWorkflowVersions.workflowId, workflow.id));
+          }
+          const existingDrafts = await tx
+            .select({ id: orderWorkflowDrafts.id })
+            .from(orderWorkflowDrafts)
+            .where(eq(orderWorkflowDrafts.workflowId, workflow.id));
+          const draftsDeleted = existingDrafts.length;
+          if (draftsDeleted > 0) {
+            await tx.delete(orderWorkflowDrafts).where(eq(orderWorkflowDrafts.workflowId, workflow.id));
+          }
+          await tx.delete(orderWorkflows).where(eq(orderWorkflows.id, workflow.id));
+          const autoQueueEntriesRemoved = deps.cleanupAutoQueueInTx
+            ? await deps.cleanupAutoQueueInTx(workflow.publicId, workflow.workflowKey, tx)
+            : 0;
+          const correlationId = getRequestContext()?.correlationId;
+          await deps.audit.record(
+            {
+              category: "admin",
+              eventName: "workflow.deleted",
+              action: "delete",
+              outcome: "completed",
+              actor: { userId: principal.userId, role: principal.role },
+              resource: { type: "order_workflow", publicId: workflow.publicId },
+              reasonCode: "WORKFLOW_DELETED",
+              ...(correlationId ? { correlationId } : {}),
+              attributes: {
+                workflow_key: workflow.workflowKey,
+                auto_queue_cleaned: autoQueueEntriesRemoved > 0,
+              },
+              safeCounts: {
+                versions_deleted: versionIds.length,
+                layouts_deleted: layoutsDeleted,
+                drafts_deleted: draftsDeleted,
+                auto_queue_entries_removed: autoQueueEntriesRemoved,
+              },
+            },
+            tx,
+          );
+          deletedVersionIds = versionIds;
+          return {
+            workflowPublicId: workflow.publicId,
+            workflowKey: workflow.workflowKey,
+            name: workflow.name,
+            versionsDeleted: versionIds.length,
+            autoQueueEntriesRemoved,
+          };
+        });
+        for (const vid of deletedVersionIds) versionCache.delete(vid);
+        return result;
+      } catch (error) {
+        if (error instanceof DomainError) {
+          await auditLifecycleRefusal(principal, "workflow.delete_refused", "delete", input.workflowId, workflowKey, error, refusalCounts);
+        }
+        throw error;
+      }
     },
 
     /** Published versions of one workflow, newest first, with how many orders are bound to each. */
@@ -1359,7 +1803,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
 
     /** Returns the default workflow, installing the neutral starter definition once if none exists. */
     async ensureDefault(tx: Tx): Promise<BoundWorkflow> {
-      const existing = await currentDefault(tx);
+      // Increment 28.7 (A2): shared row lock on the default workflow row serialises against setDefault's FOR UPDATE
+      // so an in-flight order cannot bind to a version whose workflow is un-defaulted, archived and deleted concurrently.
+      const existing = await currentDefault(tx, { forShare: true });
       if (existing) return existing;
       return installStandardTx(tx, null);
     },
@@ -1372,11 +1818,24 @@ export function createWorkflowService(deps: WorkflowDeps) {
         .leftJoin(orderWorkflowDrafts, eq(orderWorkflowDrafts.workflowId, orderWorkflows.id))
         .orderBy(desc(orderWorkflows.isDefault), asc(orderWorkflows.id))
         .limit(50);
+      const workflowIds = rows.map(({ workflow }) => workflow.id);
+      const orderCountByWorkflowId = new Map<number, number>();
+      if (workflowIds.length > 0) {
+        const countRows = await deps.db
+          .select({ workflowId: orderWorkflowVersions.workflowId, n: count() })
+          .from(orders)
+          .innerJoin(orderWorkflowVersions, eq(orderWorkflowVersions.id, orders.workflowVersionId))
+          .where(inArray(orderWorkflowVersions.workflowId, workflowIds))
+          .groupBy(orderWorkflowVersions.workflowId);
+        for (const r of countRows) orderCountByWorkflowId.set(r.workflowId, Number(r.n));
+      }
       return rows.map(({ workflow, version, draftPublicId }) => ({
         publicId: workflow.publicId,
         workflowKey: workflow.workflowKey,
         name: workflow.name,
         isDefault: workflow.isDefault,
+        archivedAt: workflow.archivedAt ?? null,
+        orderCount: orderCountByWorkflowId.get(workflow.id) ?? 0,
         rowVersion: workflow.version,
         versionNumber: version?.versionNumber ?? 0,
         /** Increment 03: for "copy" drafts and the read-only view. */
@@ -1450,6 +1909,9 @@ export function createWorkflowService(deps: WorkflowDeps) {
         await assertDesigner(principal, tx, true);
         const [workflow] = await tx.select().from(orderWorkflows).where(eq(orderWorkflows.publicId, input.workflowId)).limit(1).for("update");
         if (!workflow) throw notFound("WORKFLOW_NOT_FOUND");
+        if (workflow.archivedAt !== null) {
+          throw conflict("WORKFLOW_ARCHIVED", "This workflow is archived and cannot be published. Restore it first.");
+        }
         if (workflow.version !== input.expectedVersion)
           throw conflict("STALE_VERSION", "This workflow was changed by someone else. Reload and try again.");
         const [latest] = await tx

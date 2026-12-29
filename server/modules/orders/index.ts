@@ -199,6 +199,33 @@ export function createOrdersModule(deps: ModuleDeps): OrdersModule {
       const info = await gates.phasePolicy({ tx: db, policyPublicId });
       return info === null ? null : info.available;
     },
+    // Increment 28.7 (A4): prune any production auto-queue setting entries referencing a deleted workflow in the same tx.
+    cleanupAutoQueueInTx: async (workflowPublicId, workflowKey, tx) => {
+      const SETTING_KEY = "integrations.production.workflow_auto_queue";
+      const current = await deps.settings.get<Record<string, unknown>>(
+        SETTING_KEY,
+        (raw) => (raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}),
+        {},
+        tx,
+      );
+      let removed = 0;
+      const next: Record<string, unknown> = {};
+      for (const [entryKey, entryVal] of Object.entries(current)) {
+        const entryWorkflowKey =
+          entryVal && typeof entryVal === "object" && typeof (entryVal as { workflowKey?: unknown }).workflowKey === "string"
+            ? (entryVal as { workflowKey: string }).workflowKey
+            : null;
+        if (entryKey === workflowPublicId || entryKey === workflowKey || entryWorkflowKey === workflowKey) {
+          removed += 1;
+          continue;
+        }
+        next[entryKey] = entryVal;
+      }
+      if (removed > 0) {
+        await deps.settings.set(SETTING_KEY, next, tx);
+      }
+      return removed;
+    },
   });
   const gates = createGatesService({
     db: deps.db,

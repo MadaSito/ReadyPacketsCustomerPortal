@@ -974,3 +974,149 @@ describe("increment 10 (D1): status colours", () => {
     expect(screen.queryByText(/based on version 3/)).toBeNull();
   });
 });
+
+describe("increment 28.7: archive, restore, and permanent delete on the workflows page", () => {
+  const RUSH = "01JTESTWF0000000000000000B";
+  const ARCH_USED = "01JTESTWF0000000000000000C";
+  const ARCH_UNUSED = "01JTESTWF0000000000000000D";
+  const rushActive = {
+    ...workflowRow,
+    publicId: RUSH,
+    workflowKey: "rush",
+    name: "Rush",
+    isDefault: false,
+    archivedAt: null,
+    orderCount: 0,
+    rowVersion: 2,
+    versionNumber: 3,
+  };
+  const archivedUsed = {
+    ...workflowRow,
+    publicId: ARCH_USED,
+    workflowKey: "legacy_used",
+    name: "Legacy Used",
+    isDefault: false,
+    archivedAt: now,
+    orderCount: 4,
+    rowVersion: 5,
+    versionNumber: 2,
+  };
+  const archivedUnused = {
+    ...workflowRow,
+    publicId: ARCH_UNUSED,
+    workflowKey: "legacy_unused",
+    name: "Legacy Unused",
+    isDefault: false,
+    archivedAt: now,
+    orderCount: 0,
+    rowVersion: 3,
+    versionNumber: 1,
+  };
+  const stepUpError = Object.assign(new Error("Verify"), {
+    data: { safe: { domainCode: "STEP_UP_REQUIRED", reasonCode: "STEP_UP_REQUIRED", safeMessage: "Confirm your password to continue.", requestId: "r-su" } },
+  });
+
+  it("shows Archive only on non-default published workflows, cancels cleanly without mutating, and handles step-up cancellation without retrying", async () => {
+    handlers.set("orders.admin.workflows.list", () => [
+      { ...workflowRow, archivedAt: null, orderCount: 2 },
+      rushActive,
+    ]);
+    handlers.set("orders.admin.workflows.drafts.list", () => []);
+    handlers.set("orders.admin.workflows.archive", () => {
+      throw stepUpError;
+    });
+    const user = userEvent.setup();
+    const { container } = renderUi(<AdminWorkflowsPage />, { path: "/admin/workflows" });
+    await screen.findByRole("button", { name: "Archive Rush" });
+    expect(screen.queryByRole("button", { name: "Archive Standard" })).not.toBeInTheDocument();
+
+    // Cancel confirmation dialog: zero mutation sent, focus returns to Archive button
+    const archiveBtn = screen.getByRole("button", { name: "Archive Rush" });
+    await user.click(archiveBtn);
+    const dialog = await screen.findByRole("dialog", { name: "Archive “Rush”?" });
+    expect(dialog).toHaveTextContent("Existing orders are unaffected and no new order will use it.");
+    await expectNoAxeViolations(container);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.some((c) => c.path === "orders.admin.workflows.archive")).toBe(false);
+    await waitFor(() => expect(archiveBtn).toHaveFocus());
+
+    // Confirm triggers step-up; cancelling step-up sends no retry mutation and shows no error callout
+    await user.click(archiveBtn);
+    const dialog2 = await screen.findByRole("dialog", { name: "Archive “Rush”?" });
+    await user.click(within(dialog2).getByRole("button", { name: "Archive workflow" }));
+    const stepUpDialog = await screen.findByRole("dialog", { name: /Confirm it's you/i });
+    const callsBeforeCancel = calls.filter((c) => c.path === "orders.admin.workflows.archive").length;
+    await user.click(within(stepUpDialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Confirm it's you/i })).not.toBeInTheDocument());
+    expect(calls.filter((c) => c.path === "orders.admin.workflows.archive")).toHaveLength(callsBeforeCancel);
+    expect(within(dialog2).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("renders collapsed Archived workflows section, disables Delete permanently with count when orders exist, restores, and deletes unused after exact name confirmation", async () => {
+    let list = [
+      { ...workflowRow, archivedAt: null, orderCount: 1 },
+      archivedUsed,
+      archivedUnused,
+    ];
+    handlers.set("orders.admin.workflows.list", () => list);
+    handlers.set("orders.admin.workflows.drafts.list", () => []);
+    handlers.set("orders.admin.workflows.restore", (input) => {
+      const { workflowId } = input as { workflowId: string };
+      list = list.map((w) => (w.publicId === workflowId ? { ...w, archivedAt: null, rowVersion: w.rowVersion + 1 } : w));
+      return { workflowPublicId: workflowId, workflowKey: "legacy_used", name: "Legacy Used", rowVersion: 6 };
+    });
+    handlers.set("orders.admin.workflows.deletePermanently", (input) => {
+      const { workflowId } = input as { workflowId: string };
+      list = list.filter((w) => w.publicId !== workflowId);
+      return { workflowPublicId: workflowId, workflowKey: "legacy_unused", name: "Legacy Unused", versionsDeleted: 1, autoQueueEntriesRemoved: 0 };
+    });
+
+    const user = userEvent.setup();
+    const { container } = renderUi(<AdminWorkflowsPage />, { path: "/admin/workflows" });
+    const toggle = await screen.findByRole("button", { name: "Archived workflows (2)" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("Legacy Used")).not.toBeInTheDocument();
+
+    // Expand archived section
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("Legacy Used")).toBeInTheDocument();
+    expect(screen.getByText("Legacy Unused")).toBeInTheDocument();
+    expect(screen.getByText("Cannot delete permanently while 4 orders use this workflow.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Delete permanently: Legacy Used" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Delete permanently: Legacy Unused" })).toBeEnabled();
+    await expectNoAxeViolations(container);
+
+    // Delete unused workflow requires exact name confirmation
+    await user.click(screen.getByRole("button", { name: "Delete permanently: Legacy Unused" }));
+    const delDialog = await screen.findByRole("dialog", { name: "Delete “Legacy Unused” permanently?" });
+    const confirmDel = within(delDialog).getByRole("button", { name: "Delete permanently" });
+    expect(confirmDel).toBeDisabled();
+    const input = within(delDialog).getByRole("textbox");
+    await user.type(input, "wrong name");
+    expect(confirmDel).toBeDisabled();
+    await user.clear(input);
+    await user.type(input, "Legacy Unused");
+    expect(confirmDel).toBeEnabled();
+    await user.click(confirmDel);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.find((c) => c.path === "orders.admin.workflows.deletePermanently")?.input).toEqual({
+      workflowId: ARCH_UNUSED,
+      expectedVersion: 3,
+      confirmation: "Legacy Unused",
+    });
+    expect(await screen.findByText("Legacy Unused deleted permanently")).toBeInTheDocument();
+
+    // Restore archived used workflow
+    await user.click(screen.getByRole("button", { name: "Restore Legacy Used" }));
+    const restoreDialog = await screen.findByRole("dialog", { name: "Restore “Legacy Used”?" });
+    await user.click(within(restoreDialog).getByRole("button", { name: "Restore workflow" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.find((c) => c.path === "orders.admin.workflows.restore")?.input).toEqual({
+      workflowId: ARCH_USED,
+      expectedVersion: 5,
+    });
+    expect(await screen.findByText("Legacy Used restored")).toBeInTheDocument();
+  });
+});

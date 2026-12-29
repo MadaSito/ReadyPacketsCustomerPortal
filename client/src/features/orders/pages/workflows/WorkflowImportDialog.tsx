@@ -245,9 +245,10 @@ export function WorkflowImportDialog({ close, preview, apply, policies, policyAv
             <Badge tone={workflow.valid ? "success" : "danger"}>{workflow.valid ? "Valid" : "Invalid"}</Badge>
             {workflow.unpublished ? <Badge tone="neutral">Unpublished at source</Badge> : null}
             {workflow.existing ? <Badge tone="info">Matching workflow</Badge> : null}
+            {workflow.existing?.archived ? <Badge tone="neutral">Archived</Badge> : null}
           </div>
           {workflow.existing ? <p className="text-sm text-body [overflow-wrap:anywhere]">
-            Existing: {workflow.existing.name}.{workflow.existing.hasDraft ? " It already has an open draft." : ""}
+            Existing: {workflow.existing.name}.{workflow.existing.archived ? " It is currently archived." : ""}{workflow.existing.hasDraft ? " It already has an open draft." : ""}
           </p> : null}
           {workflow.findings.length ? <ul className="grid gap-1 pl-5 text-sm [overflow-wrap:anywhere]">
             {workflow.findings.map((finding, index) => <li key={`${finding.code}:${finding.path}:${index}`} className="list-disc">

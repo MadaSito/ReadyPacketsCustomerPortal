@@ -173,6 +173,21 @@ const workflowsAdmin = router({
     .use(requireCapability("workflows.manage"))
     .input(z.strictObject({ workflowId: id }))
     .mutation(({ ctx, input }) => ctx.services.orders.workflows.setDefault(ctx.session, input)),
+  /** Increment 28.7 (R2, A7, A8): archive a published non-default workflow with no open draft (step-up in the service). */
+  archive: adminProcedure
+    .use(requireCapability("workflows.manage"))
+    .input(z.strictObject({ workflowId: id, expectedVersion: version }))
+    .mutation(({ ctx, input }) => ctx.services.orders.workflows.archive(ctx.session, input)),
+  /** Increment 28.7 (R4, A7, A8): restore an archived workflow to active status (never default; step-up in the service). */
+  restore: adminProcedure
+    .use(requireCapability("workflows.manage"))
+    .input(z.strictObject({ workflowId: id, expectedVersion: version }))
+    .mutation(({ ctx, input }) => ctx.services.orders.workflows.restore(ctx.session, input)),
+  /** Increment 28.7 (R5, A3, A4, A7, A8, A9): permanently delete an archived workflow with zero usage (step-up in the service). */
+  deletePermanently: adminProcedure
+    .use(requireCapability("workflows.manage"))
+    .input(z.strictObject({ workflowId: id, expectedVersion: version, confirmation: z.string().max(160) }))
+    .mutation(({ ctx, input }) => ctx.services.orders.workflows.deletePermanently(ctx.session, input)),
   versions: adminProcedure
     .use(requireCapability("workflows.manage"))
     .input(z.strictObject({ workflowId: id }))

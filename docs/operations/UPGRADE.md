@@ -303,6 +303,10 @@ Existing orders keep their pinned workflow version. The start-up job `orders.inc
   - **Receipts issued before the upgrade** keep their original PDF.
 - **Default workflow.** Nothing changes by itself. To use another published workflow for new orders, choose **Set as default** in **Workflows**.
 
+## Increment 28.7: workflow archiving and permanent delete
+
+Increment 28.7 adds one additive migration, `0026_increment_28_7_workflow_archive`: a nullable `archived_at` column and index `order_workflows_archived_idx` on `order_workflows`. All existing workflows start with `archived_at = NULL` (active). Existing orders, workflow versions, and workflow export/import formats are unchanged.
+
 ## Increment 25: factory reset and the upgrade
 
 Increment 25 adds one additive migration, `0023_increment_25_factory_reset`: a new table `factory_reset_runs` and its

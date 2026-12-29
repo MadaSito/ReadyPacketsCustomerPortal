@@ -16,8 +16,9 @@ export function useWorkflowTransfer(workflows: readonly WorkflowListRow[], draft
   const canExport = !status.error && status.data?.enabled === true && status.data.canExport;
   const canImport = !status.error && status.data?.enabled === true && status.data.canImport;
   const maxWorkflows = status.data?.maxWorkflows ?? 0;
+  // Increment 28.7 (A5, A6): archived workflows are excluded from export pickers and actions.
   const eligible = new Set([
-    ...workflows.map(({ workflowKey }) => workflowKey),
+    ...workflows.filter((wf) => !wf.archivedAt).map(({ workflowKey }) => workflowKey),
     ...drafts.filter(({ workflowPublicId }) => !workflowPublicId).map(({ workflowKey }) => workflowKey),
   ]);
   const [selection, setSelection] = useState<ReadonlySet<string>>(new Set());
