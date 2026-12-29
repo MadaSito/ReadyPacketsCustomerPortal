@@ -3677,7 +3677,7 @@ export function createProductionWebhookService(
           ok: false,
           error: conflict(
             "ORIGINAL_PAYLOAD_UNVERIFIABLE",
-            "Original Phase I (P101) payload bytes no longer match current customer or pipeline metadata; start a new order workflow or restore the original values.",
+            "Original Phase I (P101) payload bytes no longer match the current customer details, project name or pipeline settings; start a new order workflow or restore the original values to re-send.",
           ),
         };
       }
@@ -3810,7 +3810,7 @@ export function createProductionWebhookService(
         ok: false,
         error: conflict(
           "ORIGINAL_PAYLOAD_UNVERIFIABLE",
-          `Original ${label} (${phase}) payload bytes could not be verified against the stored SHA-256 digest; replay is refused.`,
+          `Original ${label} (${phase}) payload bytes no longer match the current customer details, project name or pipeline settings; restore the original values to re-send.`,
         ),
       };
     }

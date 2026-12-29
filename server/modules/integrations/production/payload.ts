@@ -137,6 +137,16 @@ function hasControlChars(value: string): boolean {
   return false;
 }
 
+/**
+ * Normalises `project_name` for webhook JSON bodies: each run of ASCII control characters
+ * (`0x00`–`0x1F` or `0x7F`) is collapsed to a single space before trimming, and nothing else is altered.
+ */
+function normalizeProjectName(value: string | null | undefined): string {
+  if (!value) return "";
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const proto = Object.getPrototypeOf(value);
@@ -496,7 +506,7 @@ export function buildP101Payload(input: BuildP101Input): PayloadValidationResult
     release_status: (input.releaseStatus ?? "").trim(),
     bundle_scope_manifest: JSON.stringify(manifestObj),
     order_date: parsedOrderDate.toISOString(),
-    project_name: (input.projectName ?? "").trim(),
+    project_name: normalizeProjectName(input.projectName),
   };
 
   return validateP101(candidate);
@@ -793,7 +803,7 @@ export function buildP201FromDeliveredP101(
     order_id: deliveredP101.orderId,
     run_mode: deliveredP101.runMode,
     order_date: parsedOrderDate.toISOString(),
-    project_name: (orderMeta.projectName ?? "").trim(),
+    project_name: normalizeProjectName(orderMeta.projectName),
   };
   return validateP201(candidate, deliveredP101);
 }

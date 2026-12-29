@@ -774,7 +774,7 @@ describe("production webhook payloads — row-by-row verification against P101_C
     expect(maxP201.payload?.project_name.length).toBe(160);
 
     // P201 body keeps every previous key byte-identical in order and appends order_date, project_name last;
-    // P101 and P201 for the same order carry identical order_date and project_name.
+    // P101 and P201 for the same order carry identical order_date and each carries the project_name current when queued.
     const p201 = buildP201FromDeliveredP101(
       {
         customerId: "RPCUS-ZEUGREE-A1B2C3D4",
@@ -816,6 +816,37 @@ describe("production webhook payloads — row-by-row verification against P101_C
       expect(badP201.ok).toBe(false);
       expect(badP201.errors.map((e) => e.code)).toContain("P201_ORDER_DATE_INVALID");
     }
+
+    // C2: runs of ASCII control characters in project_name collapse to a single space before trimming; nothing else altered
+    const rawControlProjectName = "\t\nZeus\r\n\tGreene\u0000\u0007\u007fLaunch — Café!\u001f ";
+    const controlP101 = buildP101Payload({
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      orderReference: "ORD-2026-2883",
+      orderDate: fixedDate,
+      projectName: rawControlProjectName,
+      canonVersion: "ReadyPackets_Production_v2.0",
+      runMode: "production",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+      otherItemCount: 0,
+    });
+    expect(controlP101.ok).toBe(true);
+    expect(controlP101.payload?.project_name).toBe("Zeus Greene Launch — Café!");
+
+    const controlP201 = buildP201FromDeliveredP101(
+      {
+        customerId: "RPCUS-ZEUGREE-A1B2C3D4",
+        orderId: "ORD-2026-2883",
+        runMode: "production",
+      },
+      {
+        orderDate: fixedDate,
+        projectName: rawControlProjectName,
+      },
+    );
+    expect(controlP201.ok).toBe(true);
+    expect(controlP201.payload?.project_name).toBe("Zeus Greene Launch — Café!");
 
     // Pre-upgrade 10-key P101 and 3-key P201 stored bodies rejected by default, accepted only with allowLegacyPre288
     const { order_date: _od, project_name: _pn, ...legacy10Key } = built.payload!;

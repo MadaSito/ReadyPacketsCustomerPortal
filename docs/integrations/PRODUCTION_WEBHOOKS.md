@@ -111,10 +111,10 @@ Field validation rules (`validateP101` / `buildP101Payload` in `server/modules/i
 - `client_email`: Required valid customer email (`<= 254` chars).
 - `release_status`: Optional operator string (`<= 120` printable chars); defaults to `""` when omitted (`PW-08`).
 - `bundle_scope_manifest`: Canonical JSON object string mapping ascending `packet_1..packet_6` keys to tiers (`"{\"packet_1\":\"Premium\"}"` for single-packet orders; `"{\"packet_2\":\"Basic\",\"packet_6\":\"Premium\"}"` for multi-packet bundles).
-- `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (e.g. `"2026-12-29T22:23:05.000Z"`). Never uses the send or retry clock.
-- `project_name`: Order's stored project name from `orders.project_name`, trimmed as a string (`""` when empty; for an add-on order, its own project name). No truncation beyond the stored column value.
+- `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (e.g. `"2026-12-29T22:23:05.000Z"`). Never uses the send or retry clock, and never changes for an order.
+- `project_name`: Order's stored project name from `orders.project_name` as it is when that webhook is queued (`""` when empty; for an add-on order, its own project name). Each run of ASCII control characters in `project_name` is collapsed to a single space before trimming; nothing else is altered and no truncation is applied beyond the stored column value.
 
-Note on snapshotted runs: `P101` and `P201` payloads are serialized, hashed (`payload_sha256`), and encrypted (`payload_enc`) at queue time. Automatic retries resend the snapshotted bytes unchanged, and runs queued before `order_date` and `project_name` were added resend as stored without rewriting their body. `P301` and `P401` payloads remain `{ customer_id, order_id, run_mode }`.
+Note on snapshotted runs and project renames: `P101` and `P201` payloads are serialized, hashed (`payload_sha256`), and encrypted (`payload_enc`) at queue time. Automatic retries resend the snapshotted bytes unchanged, and runs queued before `order_date` and `project_name` were added resend as stored without rewriting their body. Each webhook carries the project name as it is when that webhook is queued; if the project is renamed after a webhook was delivered, that webhook cannot be re-sent (`409 ORIGINAL_PAYLOAD_UNVERIFIABLE`) until the original project name is restored. The order date never changes. `P301` and `P401` payloads remain `{ customer_id, order_id, run_mode }`.
 
 ### 3.2 `P201` — Phase II Payload (`P201Payload`)
 
@@ -130,8 +130,8 @@ Note on snapshotted runs: `P101` and `P201` payloads are serialized, hashed (`pa
 
 Field validation rules (`validateP201` and `buildP201FromDeliveredP101`):
 - `customer_id`, `order_id`, `run_mode`: Copied verbatim from the delivered `P101` row (`sentCustomerId`, `sentOrderId`, `sentRunMode`) and verified byte-for-byte before enqueueing and again in the worker before sending.
-- `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (same value as `P101`, never the send or retry clock).
-- `project_name`: Order's stored project name from `orders.project_name`, trimmed as a string (`""` when empty; same value as `P101`).
+- `order_date`: Order creation timestamp from `orders.created_at` formatted as an ISO 8601 UTC string in `Date.prototype.toISOString()` form (always equal to `P101`, never the send or retry clock).
+- `project_name`: Order's stored project name from `orders.project_name` as it is when `P201` is queued (`""` when empty; each run of ASCII control characters collapsed to a single space before trimming). If the project was renamed between `P101` and `P201`, the first `P201` carries the current project name.
 
 ### 3.3 `P301` & `P401` — Optional Downstream Phase Payload (`P301Payload` / `P401Payload`)
 

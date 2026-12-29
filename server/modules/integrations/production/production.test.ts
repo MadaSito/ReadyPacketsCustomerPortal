@@ -4292,7 +4292,7 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     });
   });
 
-  it("Increment 28.8: P101 and P201 carry identical order_date and project_name in exact key order across staff-start, retry after clock advance, empty project_name, and pre-upgrade snapshotted runs without leaking project_name to audit", async () => {
+  it("Increment 28.8: P101 and P201 carry order_date and project_name in exact key order across staff-start, retry after clock advance, empty project_name, project rename/restore, and pre-upgrade snapshotted runs without leaking project_name to audit", async () => {
     const admin = makeStepUpAdmin(h);
     const staff = makeStaff(h);
     await configureEnabledProduction(admin);
@@ -4538,5 +4538,123 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
 
     await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
     expect(httpCalls[httpCalls.length - 1]!.body).toBe(legacy3KeyP201Body);
+
+    // 4. C1(b) & C1(c): project rename after delivery refuses re-send until original name is restored (both P101 & P201),
+    //    while a first P201 send after a rename carries the current project_name and the same order_date.
+    const adminCaller = createCaller(makeStepUpAdmin(h));
+    const fixedOrder4Date = new Date("2026-12-27T14:05:00.000Z");
+    const order4 = seedOrderAndCustomer({
+      orderId: 994,
+      orderPublicId: "01JORDER000000000000000994",
+      reference: "ORD-2026-28804",
+      createdAt: fixedOrder4Date,
+      projectName: "Zeus Original Name",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+    });
+    const order4Scope = mockOrders.get(order4.orderPublicId)!.scope;
+
+    // Deliver P101 with original name
+    const p101Orig = await staffCaller.production.order.requestP101({ orderPublicId: order4.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const p101OrigBody = httpCalls[httpCalls.length - 1]!.body;
+    expect(JSON.parse(p101OrigBody)).toMatchObject({
+      order_date: "2026-12-27T14:05:00.000Z",
+      project_name: "Zeus Original Name",
+    });
+
+    // Rename project after P101 delivery
+    order4Scope.projectName = "Zeus Renamed Phase II";
+
+    // C1(b) P101: re-send refused with ORIGINAL_PAYLOAD_UNVERIFIABLE and refusal audit recorded
+    const p101RefusalAuditBefore = h.audit.events.length;
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: order4.orderPublicId,
+        dispatchPublicId: p101Orig.publicId,
+        reason: "Testing P101 redeliver refusal after project rename",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-288-p101-renamed-001",
+      }),
+    ).rejects.toMatchObject({
+      cause: { reasonCode: "ORIGINAL_PAYLOAD_UNVERIFIABLE" },
+      message: expect.stringContaining("project name"),
+    });
+    const p101RenameRefusals = h.audit.events
+      .slice(p101RefusalAuditBefore)
+      .filter(
+        (e) =>
+          e.eventName === "integration.production.dispatch.refused" &&
+          e.reasonCode === "ORIGINAL_PAYLOAD_UNVERIFIABLE" &&
+          e.attributes?.phase === "P101",
+      );
+    expect(p101RenameRefusals).toHaveLength(1);
+
+    // C1(c): First P201 send after rename is accepted and carries CURRENT project_name while order_date matches P101
+    const p201AfterRename = await staffCaller.production.order.requestP201({
+      orderPublicId: order4.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const p201AfterRenameBody = httpCalls[httpCalls.length - 1]!.body;
+    expect(JSON.parse(p201AfterRenameBody)).toEqual({
+      customer_id: "RPCUS-ZEUGREE-A1B2C3D4",
+      order_id: "ORD-2026-28804",
+      run_mode: "production",
+      order_date: "2026-12-27T14:05:00.000Z",
+      project_name: "Zeus Renamed Phase II",
+    });
+
+    // C1(b) P101 restore: rename back to original -> P101 re-send accepted with exact same payloadSha256 and order_date
+    order4Scope.projectName = "Zeus Original Name";
+    const p101Restored = await adminCaller.production.order.redeliver({
+      orderPublicId: order4.orderPublicId,
+      dispatchPublicId: p101Orig.publicId,
+      reason: "Re-send P101 after restoring original project name",
+      confirmation: "REDELIVER",
+      idempotencyKey: "rdlv-288-p101-restored-001",
+    });
+    expect(p101Restored.payloadSha256).toBe(p101Orig.payloadSha256);
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(p101OrigBody);
+
+    // C1(b) P201: while project is renamed away from "Zeus Renamed Phase II", P201 re-send is refused with audit
+    const p201RefusalAuditBefore = h.audit.events.length;
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: order4.orderPublicId,
+        dispatchPublicId: p201AfterRename.publicId,
+        reason: "Testing P201 redeliver refusal after project rename",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-288-p201-renamed-001",
+      }),
+    ).rejects.toMatchObject({
+      cause: { reasonCode: "ORIGINAL_PAYLOAD_UNVERIFIABLE" },
+      message: expect.stringContaining("project name"),
+    });
+    const p201RenameRefusals = h.audit.events
+      .slice(p201RefusalAuditBefore)
+      .filter(
+        (e) =>
+          e.eventName === "integration.production.dispatch.refused" &&
+          e.reasonCode === "ORIGINAL_PAYLOAD_UNVERIFIABLE" &&
+          e.attributes?.phase === "P201",
+      );
+    expect(p201RenameRefusals).toHaveLength(1);
+
+    // C1(b) P201 restore: rename back to "Zeus Renamed Phase II" -> P201 re-send accepted with exact same payloadSha256 & order_date
+    order4Scope.projectName = "Zeus Renamed Phase II";
+    const p201Restored = await adminCaller.production.order.redeliver({
+      orderPublicId: order4.orderPublicId,
+      dispatchPublicId: p201AfterRename.publicId,
+      reason: "Re-send P201 after restoring original project name",
+      confirmation: "REDELIVER",
+      idempotencyKey: "rdlv-288-p201-restored-001",
+    });
+    expect(p201Restored.payloadSha256).toBe(p201AfterRename.payloadSha256);
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(p201AfterRenameBody);
   });
 });
