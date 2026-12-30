@@ -230,7 +230,7 @@ export type ProviderState = "disabled" | "not_configured" | "configured" | "degr
     activeState: ProductionDispatchState | null;
     validationErrors: ProductionValidationIssue[];
     disabledReasons: ProductionDisabledReason[];
-    payload: P201Payload | null;
+    payload: LaterPhasePayload | null;
   }
 
   export interface ProductionOrderPreview {

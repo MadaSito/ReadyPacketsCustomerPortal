@@ -2890,12 +2890,26 @@ Key administrator controls and guarantees:
   orders send that packet number (`"1"`–`"6"`) and tier; multi-packet orders send `packet = "7"` and `tier = "Mixed"`.
   `bundle_scope_manifest` is sent as an escaped JSON string (`"{\"packet_1\":\"Premium\"}"`), and `order_scope_mode` is
   never sent. Contradictory combinations are refused before anything is queued (`integration.production.dispatch.refused`).
+- **Phase I (P101) payload fields (exact order)**: `customer_id`, `order_id`, `packet`, `tier`, `canon_version`,
+  `run_mode`, `client_name`, `client_email`, `release_status`, `bundle_scope_manifest`, `order_date`, `project_name`.
+  `order_date` is the order's creation timestamp (`orders.created_at`) formatted as an ISO 8601 UTC string
+  (`YYYY-MM-DDTHH:mm:ss.sssZ`, never the send or retry clock); the order date never changes. `project_name` is the
+  order's stored project name as it is when the webhook is queued (`""` when blank; for an add-on order, its own project
+  name; any run of control characters is collapsed to a single space before trimming). Runs queued before an upgrade
+  resend their snapshotted body as stored without rewriting it.
+- **Phase II (P201) payload fields (exact order)**: `customer_id`, `order_id`, `run_mode`, `order_date`, `project_name`.
+  `P201` copies `customer_id`, `order_id` and `run_mode` verbatim from the delivered `P101` row and appends `order_date`
+  (`orders.created_at` UTC ISO 8601) and `project_name` as the project is named when `P201` is queued (`""` when blank;
+  any run of control characters is collapsed to a single space before trimming). Each webhook carries the project name as
+  it is when that webhook is queued; if the project is renamed after a webhook was delivered, that webhook cannot be
+  re-sent until the original project name is restored. Runs queued before an upgrade resend their snapshotted 3-key body
+  as stored without rewriting it.
 - **Start Phase I** (**Phase I intake (P101)**): writes an encrypted outbox record in the same database transaction and
   delivers it via the background job worker with `Idempotency-Key`, `X-ReadyPackets-Delivery` and correlation headers.
 - **Start Phase II** (**Phase II start (P201)**): enabled only after Phase I (`P101`) for the same order reaches
   **Delivered**, and requires checking **"I confirm the Phase I final output artifacts exist for this order ID"** (the
   portal receives no inbound completion callback). `P201` copies the exact `customer_id`, `order_id` and `run_mode`
-  recorded on the delivered `P101` so a later reference change cannot split a run.
+  recorded on the delivered `P101` (plus `order_date` and `project_name`) so a later reference change cannot split a run.
 - **Retries, personal-data clearing and Production dispatches**: network errors, `429` and `5xx` responses retry with
   bounded backoff; other `4xx` responses stop immediately. The encrypted personal-data payload (`client_name`,
   `client_email`) is cleared from the outbox row as soon as the dispatch reaches a final state. Under **Production

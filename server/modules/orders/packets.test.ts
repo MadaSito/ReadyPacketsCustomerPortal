@@ -264,6 +264,8 @@ describe("offerings import, packet rules, bundle discount, quote, production sco
       orderId: row!.id,
       orderPublicId: created.publicId,
       reference: created.reference,
+      createdAt: row!.createdAt,
+      projectName: row!.projectName,
       ownerUserId: alice.id,
       statusKey: row!.statusKey,
       statusCanceled: false,

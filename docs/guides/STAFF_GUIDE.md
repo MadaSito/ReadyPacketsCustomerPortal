@@ -139,8 +139,9 @@ Both **Phase I intake (P101)** and **Phase II start (P201)** are **manual** oper
      (P101)**. Client name and email are masked in this preview for staff; the server sends the order owner's canonical
      contact details along with `customer_id` (customer ID), `order_id` (order reference), `packet` and `tier`
      (that packet and tier for a single-packet order, or `"7"` and `"Mixed"` when more than one packet is in the order),
-     `bundle_scope_manifest` (escaped JSON string of `packet_<n>` → tier), `canon_version`, `run_mode` and an optional
-     `release_status` (`^[A-Za-z0-9_.-]{0,120}$`, blank by default). `order_scope_mode` is never sent.
+     `bundle_scope_manifest` (escaped JSON string of `packet_<n>` → tier), `canon_version`, `run_mode`, an optional
+     `release_status` (`^[A-Za-z0-9_.-]{0,120}$`, blank by default), `order_date` (ISO 8601 UTC creation timestamp) and
+     `project_name` (trimmed project name, blank when none). `order_scope_mode` is never sent.
   2. Enter an optional **Release status label** only if instructed for a tracked run, choose **Start Phase I**, and confirm
      **Start Phase I** in the **Start Phase I (P101)?** dialog.
   3. Watch the Phase I status badge move from **Queued** / **Sending** to **Delivered**. **Delivered** means the production
@@ -154,8 +155,11 @@ Both **Phase I intake (P101)** and **Phase II start (P201)** are **manual** oper
      tick **"I confirm the Phase I final output artifacts exist for this order ID"**, choose **Start Phase II**, and
      confirm **Start Phase II** in the **Start Phase II (P201)?** dialog.
   3. The portal automatically sends the exact `customer_id`, `order_id` and `run_mode` recorded on the delivered `P101`
-     dispatch — never recomputing them — so a later customer or order reference change cannot split the run. Allow
-     downstream phases (Phase III / IV) to continue automatically.
+     dispatch — never recomputing them — followed by `order_date` (ISO 8601 UTC creation timestamp, which never changes)
+     and `project_name` (the project name as it is when the webhook is queued, blank when none, with any run of control
+     characters collapsed to a single space before trimming), so a later customer or order reference change cannot split
+     the run. If the project is renamed after a webhook was delivered, that webhook cannot be re-sent until the original
+     project name is restored. Allow downstream phases (Phase III / IV) to continue automatically.
 - **Dispatch history, failures and re-sending**:
   - Network errors, `429` and `5xx` responses retry automatically (**Failed (retrying)** → **Dead-lettered** if exhausted);
     other `4xx` responses stop immediately and show a safe HTTP status summary under **Dispatch history**.

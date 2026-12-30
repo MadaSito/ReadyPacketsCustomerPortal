@@ -160,6 +160,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     orderId?: number;
     orderPublicId?: string;
     reference?: string;
+    createdAt?: Date;
+    projectName?: string;
     statusKey?: string;
     statusCanceled?: boolean;
     lockState?: OrderLockState;
@@ -216,6 +218,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
         orderId,
         orderPublicId,
         reference,
+        createdAt: opts?.createdAt ?? new Date("2026-11-15T10:30:00.000Z"),
+        projectName: opts?.projectName ?? "Zeus Launch Packet",
         ownerUserId,
         statusKey: opts?.statusKey ?? "in_production",
         statusCanceled: opts?.statusCanceled ?? false,
@@ -708,6 +712,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       client_email: "morgan@sterling.example.test",
       release_status: "released",
       bundle_scope_manifest: '{"packet_2":"Basic","packet_6":"Premium"}',
+      order_date: "2026-11-15T10:30:00.000Z",
+      project_name: "Zeus Launch Packet",
     });
     expect("order_scope_mode" in sentP101Json).toBe(false);
 
@@ -760,6 +766,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       customer_id: "RP-9A8B7C6",
       order_id: "ORD-2026-0777",
       run_mode: "production",
+      order_date: "2026-11-15T10:30:00.000Z",
+      project_name: "Zeus Launch Packet",
     });
 
     // Verify audit trail carries safe attributes ONLY (no URLs, auth tokens, client_name, or client_email)
@@ -3019,7 +3027,19 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
     });
     await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
     const origP201Body = httpCalls[httpCalls.length - 1]!.body;
-    expect(origP201Body).toBe('{"customer_id":"RP-ORIG-966","order_id":"ORD-2026-0966","run_mode":"production"}');
+    const origP201Parsed = JSON.parse(origP201Body) as Record<string, unknown>;
+    expect(Object.keys(origP201Parsed)).toEqual([
+      "customer_id",
+      "order_id",
+      "run_mode",
+      "order_date",
+      "project_name",
+    ]);
+    expect(origP201Parsed).toMatchObject({
+      customer_id: "RP-ORIG-966",
+      order_id: "ORD-2026-0966",
+      run_mode: "production",
+    });
 
     nextHttpHandler = async () => ({
       status: 422,
@@ -3030,6 +3050,8 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       orderPublicId: p101OrderPub,
     });
     await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const origP301Body = httpCalls[httpCalls.length - 1]!.body;
+    expect(origP301Body).toBe('{"customer_id":"RP-ORIG-966","order_id":"ORD-2026-0966","run_mode":"production"}');
 
     // Insert a NEWER delivered P101 row with DIFFERENT `{sentCustomerId, sentRunMode}` AND mutate live `customerRef` + `runMode`
     ownerEntry.customerRef = "RP-MUTATED-LIVE";
@@ -3086,9 +3108,9 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       orderPublicId: p101OrderPub,
       dispatchPublicId: failedOrigP301.publicId,
     });
-    expect(retriedP301.payloadSha256).toBe(origP201.payloadSha256);
+    expect(retriedP301.payloadSha256).toBe(failedOrigP301.payloadSha256);
     await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
-    expect(httpCalls[httpCalls.length - 1]!.body).toBe(origP201Body);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(origP301Body);
 
     // Tampering persisted `sentRunMode` on delivered `retriedP301` so it disagrees with `payloadSha256` -> refused fail-closed!
     await tdb.db
@@ -4268,5 +4290,371 @@ describe("integrations.production — settings, strict egress, P101/P201 outbox,
       orderPublicId: reqOrder.orderPublicId,
       attributes: expect.objectContaining({ phase: "P201" }),
     });
+  });
+
+  it("Increment 28.8: P101 and P201 carry order_date and project_name in exact key order across staff-start, retry after clock advance, empty project_name, project rename/restore, and pre-upgrade snapshotted runs without leaking project_name to audit", async () => {
+    const admin = makeStepUpAdmin(h);
+    const staff = makeStaff(h);
+    await configureEnabledProduction(admin);
+    const staffCaller = createCaller(staff);
+
+    // 1. Staff-started P101 with fixed order createdAt & trimmed project_name, first attempt returns 503 then retry succeeds after clock advances by 2 hours
+    const fixedOrderCreatedAt = new Date("2026-12-29T22:23:05.000Z");
+    const order1 = seedOrderAndCustomer({
+      orderId: 991,
+      orderPublicId: "01JORDER000000000000000991",
+      reference: "ORD-2026-28801",
+      createdAt: fixedOrderCreatedAt,
+      projectName: "  Zeus Greene Launch  ",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+    });
+
+    const auditStartIdx = h.audit.events.length;
+    const queued1 = await staffCaller.production.order.requestP101({ orderPublicId: order1.orderPublicId });
+    const enqueuedJobId = h.jobs.enqueued[0]!.jobId;
+    h.jobs.enqueued = [];
+
+    // First send attempt fails with 503 (retryable)
+    nextHttpHandler = async () => ({
+      status: 503,
+      headers: {},
+      body: Buffer.from("temporarily unavailable", "utf8"),
+    });
+    const handler = h.jobs.handlers.get(PRODUCTION_DELIVERY_JOB)!;
+    const attempt1Res = await handler({
+      jobId: enqueuedJobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      payload: { dispatchId: queued1.publicId } as never,
+      attempt: 1,
+      correlationId: "corr_288_attempt_1",
+      fencingToken: 1,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(attempt1Res).toEqual({
+      outcome: "failed",
+      reasonCode: "PRODUCTION_HTTP_5XX",
+      retryable: true,
+    });
+
+    // Advance the clock by 2 hours before retry attempt 2
+    h.clock.advance(2 * 60 * 60 * 1000);
+    nextHttpHandler = async () => ({
+      status: 200,
+      headers: {},
+      body: Buffer.from("ok", "utf8"),
+    });
+    const attempt2Res = await handler({
+      jobId: enqueuedJobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      payload: { dispatchId: queued1.publicId } as never,
+      attempt: 2,
+      correlationId: "corr_288_attempt_2",
+      fencingToken: 2,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(attempt2Res).toMatchObject({ outcome: "completed" });
+
+    expect(httpCalls).toHaveLength(2);
+    const attempt1Body = httpCalls[0]!.body;
+    const attempt2Body = httpCalls[1]!.body;
+    // Retry keeps the exact same snapshotted body & order_date (never the retry clock)
+    expect(attempt2Body).toBe(attempt1Body);
+    const parsed1 = JSON.parse(attempt1Body) as Record<string, unknown>;
+    expect(Object.keys(parsed1)).toEqual([
+      "customer_id",
+      "order_id",
+      "packet",
+      "tier",
+      "canon_version",
+      "run_mode",
+      "client_name",
+      "client_email",
+      "release_status",
+      "bundle_scope_manifest",
+      "order_date",
+      "project_name",
+    ]);
+    expect(parsed1.order_date).toBe("2026-12-29T22:23:05.000Z");
+    expect(parsed1.project_name).toBe("Zeus Greene Launch");
+
+    // R7: project_name must never appear in audit events
+    const newAuditText = JSON.stringify(h.audit.events.slice(auditStartIdx));
+    expect(newAuditText).not.toContain("Zeus Greene Launch");
+
+    // Amended R1: P201 carries every existing key byte-identical in order plus order_date and project_name last,
+    // matching P101 for the same order, and keeps the same order_date across retry after clock advance.
+    const queuedP201 = await staffCaller.production.order.requestP201({
+      orderPublicId: order1.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    const p201JobId = h.jobs.enqueued[0]!.jobId;
+    h.jobs.enqueued = [];
+    nextHttpHandler = async () => ({
+      status: 503,
+      headers: {},
+      body: Buffer.from("p201 temporarily unavailable", "utf8"),
+    });
+    const p201Attempt1 = await handler({
+      jobId: p201JobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      payload: { dispatchId: queuedP201.publicId } as never,
+      attempt: 1,
+      correlationId: "corr_288_p201_attempt_1",
+      fencingToken: 1,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(p201Attempt1).toEqual({
+      outcome: "failed",
+      reasonCode: "PRODUCTION_HTTP_5XX",
+      retryable: true,
+    });
+    h.clock.advance(60 * 60 * 1000);
+    nextHttpHandler = async () => ({
+      status: 200,
+      headers: {},
+      body: Buffer.from("ok", "utf8"),
+    });
+    const p201Attempt2 = await handler({
+      jobId: p201JobId,
+      type: PRODUCTION_DELIVERY_JOB,
+      payload: { dispatchId: queuedP201.publicId } as never,
+      attempt: 2,
+      correlationId: "corr_288_p201_attempt_2",
+      fencingToken: 2,
+      signal: new AbortController().signal,
+      assertStillOwned: async () => {},
+    });
+    expect(p201Attempt2).toMatchObject({ outcome: "completed" });
+    const p201Attempt1Body = httpCalls[httpCalls.length - 2]!.body;
+    const p201Attempt2Body = httpCalls[httpCalls.length - 1]!.body;
+    expect(p201Attempt2Body).toBe(p201Attempt1Body);
+    expect(p201Attempt1Body).toBe(
+      '{"customer_id":"RPCUS-ZEUGREE-A1B2C3D4","order_id":"ORD-2026-28801","run_mode":"production","order_date":"2026-12-29T22:23:05.000Z","project_name":"Zeus Greene Launch"}',
+    );
+    const parsedP201 = JSON.parse(p201Attempt1Body) as Record<string, unknown>;
+    expect(Object.keys(parsedP201)).toEqual([
+      "customer_id",
+      "order_id",
+      "run_mode",
+      "order_date",
+      "project_name",
+    ]);
+    expect(parsedP201.order_date).toBe(parsed1.order_date);
+    expect(parsedP201.project_name).toBe(parsed1.project_name);
+
+    // R7: project_name must still never appear in audit events after both P101 and P201
+    const allAuditText = JSON.stringify(h.audit.events.slice(auditStartIdx));
+    expect(allAuditText).not.toContain("Zeus Greene Launch");
+
+    // 2. Empty project_name -> "" on both P101 and P201
+    const order2 = seedOrderAndCustomer({
+      orderId: 992,
+      orderPublicId: "01JORDER000000000000000992",
+      reference: "ORD-2026-28802",
+      createdAt: new Date("2026-12-28T08:15:30.000Z"),
+      projectName: "   ",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 2, tier: "Basic" }],
+    });
+    await staffCaller.production.order.requestP101({ orderPublicId: order2.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const parsed2 = JSON.parse(httpCalls[httpCalls.length - 1]!.body) as Record<string, unknown>;
+    expect(parsed2.order_date).toBe("2026-12-28T08:15:30.000Z");
+    expect(parsed2.project_name).toBe("");
+
+    await staffCaller.production.order.requestP201({
+      orderPublicId: order2.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const parsed2P201 = JSON.parse(httpCalls[httpCalls.length - 1]!.body) as Record<string, unknown>;
+    expect(parsed2P201.order_date).toBe("2026-12-28T08:15:30.000Z");
+    expect(parsed2P201.project_name).toBe("");
+
+    // 3. Pre-upgrade snapshotted 10-key P101 and 3-key P201 runs queued before upgrade resend AS STORED without rewriting
+    const order3 = seedOrderAndCustomer({
+      orderId: 993,
+      orderPublicId: "01JORDER000000000000000993",
+      reference: "ORD-2026-28803",
+      createdAt: new Date("2026-12-20T09:00:00.000Z"),
+      projectName: "Pre-Upgrade Project",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 3, tier: "Premium" }],
+    });
+    const legacyQueued = await staffCaller.production.order.requestP101({ orderPublicId: order3.orderPublicId });
+    const legacy10KeyBody = JSON.stringify({
+      customer_id: "RPCUS-ZEUGREE-A1B2C3D4",
+      order_id: "ORD-2026-28803",
+      packet: "3",
+      tier: "Premium",
+      canon_version: "v3.0",
+      run_mode: "production",
+      client_name: "Zeus Greene",
+      client_email: "zeus@example.test",
+      release_status: "",
+      bundle_scope_manifest: '{"packet_3":"Premium"}',
+    });
+    const legacySha = createHash("sha256").update(legacy10KeyBody, "utf8").digest("hex");
+    const legacyEnc = h.deps.crypto.encrypt(
+      legacy10KeyBody,
+      `integration_production_dispatches.payload:${legacyQueued.publicId}`,
+    );
+    await tdb.db
+      .update(integrationProductionDispatches)
+      .set({ payloadEnc: legacyEnc, payloadSha256: legacySha })
+      .where(eq(integrationProductionDispatches.publicId, legacyQueued.publicId));
+
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(legacy10KeyBody);
+
+    const legacyQueuedP201 = await staffCaller.production.order.requestP201({
+      orderPublicId: order3.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    const legacy3KeyP201Body = JSON.stringify({
+      customer_id: "RPCUS-ZEUGREE-A1B2C3D4",
+      order_id: "ORD-2026-28803",
+      run_mode: "production",
+    });
+    const legacyP201Sha = createHash("sha256").update(legacy3KeyP201Body, "utf8").digest("hex");
+    const legacyP201Enc = h.deps.crypto.encrypt(
+      legacy3KeyP201Body,
+      `integration_production_dispatches.payload:${legacyQueuedP201.publicId}`,
+    );
+    await tdb.db
+      .update(integrationProductionDispatches)
+      .set({ payloadEnc: legacyP201Enc, payloadSha256: legacyP201Sha })
+      .where(eq(integrationProductionDispatches.publicId, legacyQueuedP201.publicId));
+
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(legacy3KeyP201Body);
+
+    // 4. C1(b) & C1(c): project rename after delivery refuses re-send until original name is restored (both P101 & P201),
+    //    while a first P201 send after a rename carries the current project_name and the same order_date.
+    const adminCaller = createCaller(makeStepUpAdmin(h));
+    const fixedOrder4Date = new Date("2026-12-27T14:05:00.000Z");
+    const order4 = seedOrderAndCustomer({
+      orderId: 994,
+      orderPublicId: "01JORDER000000000000000994",
+      reference: "ORD-2026-28804",
+      createdAt: fixedOrder4Date,
+      projectName: "Zeus Original Name",
+      customerRef: "RPCUS-ZEUGREE-A1B2C3D4",
+      clientName: "Zeus Greene",
+      clientEmail: "zeus@example.test",
+      packets: [{ packetNumber: 1, tier: "Standard" }],
+    });
+    const order4Scope = mockOrders.get(order4.orderPublicId)!.scope;
+
+    // Deliver P101 with original name
+    const p101Orig = await staffCaller.production.order.requestP101({ orderPublicId: order4.orderPublicId });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const p101OrigBody = httpCalls[httpCalls.length - 1]!.body;
+    expect(JSON.parse(p101OrigBody)).toMatchObject({
+      order_date: "2026-12-27T14:05:00.000Z",
+      project_name: "Zeus Original Name",
+    });
+
+    // Rename project after P101 delivery
+    order4Scope.projectName = "Zeus Renamed Phase II";
+
+    // C1(b) P101: re-send refused with ORIGINAL_PAYLOAD_UNVERIFIABLE and refusal audit recorded
+    const p101RefusalAuditBefore = h.audit.events.length;
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: order4.orderPublicId,
+        dispatchPublicId: p101Orig.publicId,
+        reason: "Testing P101 redeliver refusal after project rename",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-288-p101-renamed-001",
+      }),
+    ).rejects.toMatchObject({
+      cause: { reasonCode: "ORIGINAL_PAYLOAD_UNVERIFIABLE" },
+      message: expect.stringContaining("project name"),
+    });
+    const p101RenameRefusals = h.audit.events
+      .slice(p101RefusalAuditBefore)
+      .filter(
+        (e) =>
+          e.eventName === "integration.production.dispatch.refused" &&
+          e.reasonCode === "ORIGINAL_PAYLOAD_UNVERIFIABLE" &&
+          e.attributes?.phase === "P101",
+      );
+    expect(p101RenameRefusals).toHaveLength(1);
+
+    // C1(c): First P201 send after rename is accepted and carries CURRENT project_name while order_date matches P101
+    const p201AfterRename = await staffCaller.production.order.requestP201({
+      orderPublicId: order4.orderPublicId,
+      phase1ArtifactsConfirmed: true,
+    });
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    const p201AfterRenameBody = httpCalls[httpCalls.length - 1]!.body;
+    expect(JSON.parse(p201AfterRenameBody)).toEqual({
+      customer_id: "RPCUS-ZEUGREE-A1B2C3D4",
+      order_id: "ORD-2026-28804",
+      run_mode: "production",
+      order_date: "2026-12-27T14:05:00.000Z",
+      project_name: "Zeus Renamed Phase II",
+    });
+
+    // C1(b) P101 restore: rename back to original -> P101 re-send accepted with exact same payloadSha256 and order_date
+    order4Scope.projectName = "Zeus Original Name";
+    const p101Restored = await adminCaller.production.order.redeliver({
+      orderPublicId: order4.orderPublicId,
+      dispatchPublicId: p101Orig.publicId,
+      reason: "Re-send P101 after restoring original project name",
+      confirmation: "REDELIVER",
+      idempotencyKey: "rdlv-288-p101-restored-001",
+    });
+    expect(p101Restored.payloadSha256).toBe(p101Orig.payloadSha256);
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(p101OrigBody);
+
+    // C1(b) P201: while project is renamed away from "Zeus Renamed Phase II", P201 re-send is refused with audit
+    const p201RefusalAuditBefore = h.audit.events.length;
+    await expect(
+      adminCaller.production.order.redeliver({
+        orderPublicId: order4.orderPublicId,
+        dispatchPublicId: p201AfterRename.publicId,
+        reason: "Testing P201 redeliver refusal after project rename",
+        confirmation: "REDELIVER",
+        idempotencyKey: "rdlv-288-p201-renamed-001",
+      }),
+    ).rejects.toMatchObject({
+      cause: { reasonCode: "ORIGINAL_PAYLOAD_UNVERIFIABLE" },
+      message: expect.stringContaining("project name"),
+    });
+    const p201RenameRefusals = h.audit.events
+      .slice(p201RefusalAuditBefore)
+      .filter(
+        (e) =>
+          e.eventName === "integration.production.dispatch.refused" &&
+          e.reasonCode === "ORIGINAL_PAYLOAD_UNVERIFIABLE" &&
+          e.attributes?.phase === "P201",
+      );
+    expect(p201RenameRefusals).toHaveLength(1);
+
+    // C1(b) P201 restore: rename back to "Zeus Renamed Phase II" -> P201 re-send accepted with exact same payloadSha256 & order_date
+    order4Scope.projectName = "Zeus Renamed Phase II";
+    const p201Restored = await adminCaller.production.order.redeliver({
+      orderPublicId: order4.orderPublicId,
+      dispatchPublicId: p201AfterRename.publicId,
+      reason: "Re-send P201 after restoring original project name",
+      confirmation: "REDELIVER",
+      idempotencyKey: "rdlv-288-p201-restored-001",
+    });
+    expect(p201Restored.payloadSha256).toBe(p201AfterRename.payloadSha256);
+    await h.jobs.runAll(PRODUCTION_DELIVERY_JOB);
+    expect(httpCalls[httpCalls.length - 1]!.body).toBe(p201AfterRenameBody);
   });
 });
